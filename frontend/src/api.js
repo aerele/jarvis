@@ -936,6 +936,16 @@ export const getBillingProfile = () => call("jarvis.account.get_billing_profile"
 export const updateBillingDetails = (billing) =>
 	call("jarvis.account.update_billing_details", { billing });
 
+// The status and the server's own sentence, so uploadErrorCopy can name the cause.
+async function _attachError(r) {
+	const body = await r.json().catch(() => null);
+	const said = messageText(firstServerMessage(body && body._server_messages));
+	return Object.assign(new Error(`upload failed (${r.status})`), {
+		status: r.status,
+		messages: said ? [said] : [],
+	});
+}
+
 // File input: upload to Frappe's File doctype, return {file_url, file_name}.
 export async function uploadFile(file) {
 	const fd = new FormData();
@@ -947,7 +957,7 @@ export async function uploadFile(file) {
 		body: fd,
 		credentials: "include",
 	});
-	if (!r.ok) throw new Error(`upload failed (${r.status})`);
+	if (!r.ok) throw await _attachError(r);
 	const data = await r.json();
 	const f = data.message || data;
 	return {

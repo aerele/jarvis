@@ -245,7 +245,7 @@ class JarvisDashboard(NotRenamable, Document):
 			try:
 				used |= check_placeholders(s.tool, spec, declared)
 			except Exception as e:
-				frappe.throw(_("Source '{0}': {1}").format(s.source_name, str(e)))
+				frappe.throw(_("The data source '{0}' was refused: {1}").format(s.source_name, str(e)))
 		unused = sorted(declared - used)
 		if unused:
 			frappe.throw(_("Filter(s) not used by any source: {0}").format(", ".join(unused)))

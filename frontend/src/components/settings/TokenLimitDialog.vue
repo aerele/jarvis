@@ -77,6 +77,14 @@ const hint = computed(() =>
 		: "0 = unlimited. Changing the window restarts it now."
 );
 
+// The server answers a refusal with a code, not a sentence.
+const LIMIT_REFUSALS = {
+	unknown_user: "This user was not found. Choose an existing user, then save again.",
+	invalid_period: "That limit period is not accepted. Choose another period, then save again.",
+	invalid_model:
+		"That model is not available for usage limits. Choose another model, then save again.",
+};
+
 async function save() {
 	const val = Math.max(0, Math.round(Number(limitDraft.value) || 0));
 	saving.value = true;
@@ -85,7 +93,7 @@ async function save() {
 			? await api.adminSetUserModelLimit(props.user, props.model, val)
 			: await api.adminSetUserLimit(props.user, val, periodDraft.value);
 		if (res && res.ok === false) {
-			toast.error(res.reason || "Could not update the limit.");
+			toast.error(LIMIT_REFUSALS[res.reason] || "The usage limit was not saved.");
 			return;
 		}
 		const d = (res && res.data) || {};
@@ -97,7 +105,7 @@ async function save() {
 		toast.success("Limit updated");
 		show.value = false;
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The usage limit was not saved."));
 	} finally {
 		saving.value = false;
 	}

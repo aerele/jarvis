@@ -163,7 +163,9 @@ async function decide(run, row, approve) {
 	try {
 		const result = await call(endpoint + "decide", { name: run.run, row_id: row.id, approve });
 		if (result.ok) row.status = result.status;
-		else error.value = "The review was blocked. Refresh and check the source.";
+		else
+			error.value =
+				"The review was blocked because the record changed, so nothing was applied. Reload the page, then start a new review from the record.";
 	} catch {
 		error.value =
 			"Could not confirm the recorded result. Refresh before you retry. Changed evidence needs a new review.";

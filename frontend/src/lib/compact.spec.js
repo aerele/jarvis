@@ -19,17 +19,19 @@ describe("compactFailureCopy", () => {
 	it("maps reasons to copy", () => {
 		expect(compactFailureCopy("runtime_declined")).toBe("Nothing to compact yet");
 		expect(compactFailureCopy("runtime_failed")).toBe(
-			"Could not compact this chat right now, try again later"
+			"The compact step failed and gave no reason. Wait a minute, then try again."
 		);
 		expect(compactFailureCopy("nothing_to_compact")).toBe("Nothing new to compact yet");
 		expect(compactFailureCopy("conversation_busy")).toBe(
-			"A reply is in progress, try again in a moment"
+			"A reply is in progress. Wait for it to finish, then compact."
 		);
 		expect(compactFailureCopy("bad_hint")).toBe("The hint cannot start with a slash");
 		expect(compactFailureCopy("directive_refused")).toBe(
 			"Model and runtime changes are not available in chat."
 		);
-		expect(compactFailureCopy("whatever")).toBe("Could not compact this chat");
+		expect(compactFailureCopy("whatever")).toBe(
+			"This chat was not compacted. The server gave a reason this page does not know. Try again."
+		);
 	});
 });
 
@@ -42,7 +44,7 @@ describe("compactOutcome", () => {
 		expect(compactOutcome("nothing_to_compact").type).toBe("info");
 		expect(compactOutcome("runtime_failed").type).toBe("error");
 		expect(compactOutcome(undefined)).toEqual({
-			text: "Could not compact this chat",
+			text: "This chat was not compacted. The server gave a reason this page does not know. Try again.",
 			type: "error",
 		});
 	});

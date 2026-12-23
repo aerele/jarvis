@@ -17,7 +17,7 @@
 		     as "you have no connectors" instead of "we couldn't load them". -->
 		<div v-if="loadError" class="flex flex-col items-center gap-3 py-12 text-center">
 			<FeatherIcon name="alert-triangle" class="size-8 text-ink-gray-4" />
-			<span class="text-base text-ink-gray-6">Could not load connectors.</span>
+			<span class="text-base text-ink-gray-6">{{ loadError }}</span>
 			<Button
 				variant="subtle"
 				label="Retry"
@@ -193,7 +193,7 @@ import ConnectorDirectory from "@/components/settings/ConnectorDirectory.vue";
 import ConnectorRow from "@/components/settings/ConnectorRow.vue";
 import { deleteConnector, listConnectors, testConnector, updateConnector } from "@/api";
 import { brand } from "@/branding";
-import { errHtml } from "@/lib/errors";
+import { errHtml, errMessage } from "@/lib/errors";
 import { useShellStore } from "@/stores/shell";
 
 const store = useShellStore();
@@ -201,7 +201,7 @@ const isAdmin = !!window.is_system_manager || !!window.is_jarvis_admin;
 
 const loading = ref(false);
 const loaded = ref(false);
-const loadError = ref(false);
+const loadError = ref("");
 const shared = ref([]);
 const mine = ref([]);
 // The site-wide OAuth callback address (jarvis.chat.connectors_api.oauth_redirect_uri) -
@@ -251,7 +251,7 @@ const filteredMine = computed(() => filterAndSortRows(mine.value));
 async function load({ silent = false } = {}) {
 	if (!silent) {
 		loading.value = true;
-		loadError.value = false;
+		loadError.value = "";
 	}
 	try {
 		const res = await listConnectors();
@@ -261,7 +261,7 @@ async function load({ silent = false } = {}) {
 		catalog.value = res.catalog || [];
 		loaded.value = true;
 	} catch (e) {
-		if (!silent) loadError.value = true;
+		if (!silent) loadError.value = errMessage(e, "Connectors did not load.");
 	} finally {
 		if (!silent) loading.value = false;
 	}
@@ -370,11 +370,14 @@ async function test(row) {
 			toast.success(`Connected, ${n} ${n === 1 ? "action" : "actions"} found`);
 		} else {
 			toast.error(
-				errHtml({ message: (res && res.error && res.error.message) || "" }, "Test failed.")
+				errHtml(
+					{ message: (res && res.error && res.error.message) || "" },
+					"The connector did not pass the test. Check its address, then test again."
+				)
 			);
 		}
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The connector was not tested."));
 	} finally {
 		testingRow.value = "";
 	}
@@ -389,7 +392,7 @@ async function toggleEnabled(row, value) {
 		toast.success(value ? "Connector enabled" : "Connector disabled");
 	} catch (e) {
 		row.enabled = prev;
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The connector was not updated."));
 	} finally {
 		togglingRow.value = "";
 	}
@@ -406,7 +409,7 @@ function confirmDelete(row) {
 				toast.success("Connector deleted");
 				load();
 			} catch (e) {
-				toast.error(errHtml(e));
+				toast.error(errHtml(e, "The connector was not deleted."));
 			}
 		},
 	});
@@ -446,7 +449,7 @@ onMounted(async () => {
 	applySettingsIntent();
 	if (!oauthReturn) return;
 	if (oauthReturn.error) {
-		toast.error("Sign-in didn't complete. Try again.");
+		toast.error("Connector sign-in did not finish. Open the connector and sign in again.");
 		return;
 	}
 	const row = [...shared.value, ...mine.value].find((r) => r.name === oauthReturn.name);

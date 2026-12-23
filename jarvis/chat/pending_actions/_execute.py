@@ -739,7 +739,7 @@ def _claim_and_run(
 	if crash_tb:
 		result = api._error(
 			"InternalError",
-			"the confirmed action failed unexpectedly and was not saved"
+			"the confirmed action crashed and was not saved"
 			if outcome == "failed"
 			else "the confirmed action may have partly run; check before retrying",
 		)

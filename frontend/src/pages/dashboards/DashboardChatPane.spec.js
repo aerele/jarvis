@@ -1200,7 +1200,7 @@ describe("DashboardChatPane Retry on a failed reply", () => {
 			[
 				"maintenance",
 				(p) => p.resolve({ ok: false, reason: "maintenance" }),
-				"Jarvis is temporarily unavailable for maintenance. Try again shortly.",
+				"Jarvis is paused for an upgrade. Wait a few minutes, then send your message again.",
 			],
 			[
 				"error: never the raw exception text",

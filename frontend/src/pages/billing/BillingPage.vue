@@ -674,7 +674,7 @@ async function loadAccount() {
 	try {
 		account.value = (await api.getAccount()) || {};
 	} catch (e) {
-		loadErr.value = errMsg(e);
+		loadErr.value = errMsg(e, "The billing page did not load.");
 	} finally {
 		loading.value = false;
 	}
@@ -772,7 +772,7 @@ async function loadInvoices() {
 	try {
 		invoices.value = (await api.getInvoices()) || [];
 	} catch (e) {
-		invoicesErr.value = errMsg(e);
+		invoicesErr.value = errMsg(e, "Your invoices did not load.");
 	} finally {
 		invoicesLoading.value = false;
 	}
@@ -792,7 +792,7 @@ async function loadBillingProfile() {
 	} catch (e) {
 		// Surface it (this is the customer's tax-invoice party): the card shows the
 		// error + a retry rather than silently vanishing on a transient failure.
-		profileErr.value = errMsg(e);
+		profileErr.value = errMsg(e, "Your invoicing details did not load.");
 	}
 }
 
@@ -819,7 +819,7 @@ async function saveBillingDetails() {
 			}
 		}
 	} catch (e) {
-		billingErr.value = errMsg(e);
+		billingErr.value = errMsg(e, "Could not save your invoicing details.");
 	} finally {
 		billingSaving.value = false;
 	}
@@ -841,7 +841,7 @@ async function onDownloadInvoice(erpName) {
 			setTimeout(() => URL.revokeObjectURL(url), 5000);
 		}
 	} catch (e) {
-		invoicesErr.value = errMsg(e);
+		invoicesErr.value = errMsg(e, "The invoice did not download.");
 	} finally {
 		downloadingErp.value = "";
 	}
@@ -1118,7 +1118,7 @@ async function doStopAutopay() {
 	} catch (e) {
 		// A refusal changed nothing - surface it, leave state exactly as it was, and
 		// never reload (same as every other action here).
-		actionErr.value = errMsg(e);
+		actionErr.value = errMsg(e, "Could not stop auto-retry.");
 	} finally {
 		busy.value = "";
 	}
@@ -1138,7 +1138,7 @@ async function doResume() {
 		}
 		await loadAccount();
 	} catch (e) {
-		actionErr.value = errMsg(e);
+		actionErr.value = errMsg(e, "Could not resume your plan.");
 	} finally {
 		busy.value = "";
 	}
@@ -1210,7 +1210,7 @@ async function doKeepCurrentPlan() {
 		// to guess at any more - the pay page owns the outcome.
 		await settleWithRedirect(data, { retry: doKeepCurrentPlan });
 	} catch (e) {
-		actionErr.value = errMsg(e);
+		actionErr.value = errMsg(e, "Could not cancel your scheduled plan change.");
 	} finally {
 		busy.value = "";
 	}
@@ -1257,7 +1257,7 @@ async function priceThenConfirm({ key, preview, title, describe, start, retry })
 	} catch (e) {
 		closePending();
 		// A pricing failure belongs on the page, not in a dialog that just closed.
-		actionErr.value = errMsg(e);
+		actionErr.value = errMsg(e, "The price for this change did not load.");
 	} finally {
 		busy.value = "";
 	}
@@ -1286,7 +1286,8 @@ async function runPayment({ key, start, retry, raw = false }) {
 						retry,
 					};
 				} else {
-					actionErr.value = verdict.message || errMsg(null);
+					actionErr.value =
+						verdict.message || errMsg(null, "Could not start the payment.");
 				}
 				await loadAccount();
 				return;
@@ -1297,7 +1298,7 @@ async function runPayment({ key, start, retry, raw = false }) {
 		const data = unwrapData(await start());
 		await settleWithRedirect(data, { retry });
 	} catch (e) {
-		actionErr.value = errMsg(e);
+		actionErr.value = errMsg(e, "Could not start the payment.");
 	} finally {
 		busy.value = "";
 	}

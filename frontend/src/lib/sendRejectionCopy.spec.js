@@ -1,13 +1,14 @@
 import { describe, it, expect } from "vitest";
 import { sendRejectionCopy, rejectionCopy } from "./sendRejectionCopy";
 
-const FALLBACK = "Couldn't send your message.";
+const FALLBACK =
+	"Your message was not sent and the server gave no reason. Try again once. If it fails again, report the problem.";
 
 describe("sendRejectionCopy", () => {
 	it("maps usage_limit to the usage-limit copy", () => {
 		const r = sendRejectionCopy("usage_limit", "Jarvis");
 		expect(r.message).toContain("usage limit");
-		expect(r.message).toContain("Jarvis admin");
+		expect(r.message).toContain("Jarvis workspace admin");
 		expect(r.type).toBe("error");
 	});
 
@@ -19,7 +20,7 @@ describe("sendRejectionCopy", () => {
 
 	it("maps workspace_resetting to a warning naming the agent", () => {
 		const r = sendRejectionCopy("workspace_resetting", "Jarvis");
-		expect(r.message).toContain("Jarvis is being reset");
+		expect(r.message).toContain("workspace is being rebuilt");
 		expect(r.type).toBe("warning");
 	});
 
@@ -46,7 +47,8 @@ describe("sendRejectionCopy", () => {
 
 	it("uses maintenance copy even when the caller supplies a fallback", () => {
 		expect(sendRejectionCopy("maintenance", "Jarvis", {}, "Couldn't retry that.")).toEqual({
-			message: "Jarvis is temporarily unavailable for maintenance. Try again shortly.",
+			message:
+				"Jarvis is paused for an upgrade. Wait a few minutes, then send your message again.",
 			type: "warning",
 		});
 	});
@@ -67,20 +69,24 @@ describe("sendRejectionCopy", () => {
 describe("sendRejectionCopy, usage limit window", () => {
 	it("names the window and its reset when the envelope carries one", () => {
 		expect(sendRejectionCopy("usage_limit", "Jarvis", { limit_period: "Daily" }).message).toBe(
-			"You've reached today's usage limit. It resets at midnight."
+			"You reached today's usage limit. It resets at midnight. Wait, or ask your workspace admin to raise it."
 		);
 		expect(
 			sendRejectionCopy("usage_limit", "Jarvis", { limit_period: "Weekly" }).message
-		).toBe("You've reached this week's usage limit. It resets on Sunday.");
+		).toBe(
+			"You reached this week's usage limit. It resets on Sunday. Wait, or ask your workspace admin to raise it."
+		);
 		expect(
 			sendRejectionCopy("usage_limit", "Jarvis", { limit_period: "Monthly" }).message
-		).toBe("You've reached this month's usage limit. It resets on the 1st.");
+		).toBe(
+			"You reached this month's usage limit. It resets on the 1st. Wait, or ask your workspace admin to raise it."
+		);
 	});
 
 	it("keeps the neutral copy without a window (all-time or per-model cap)", () => {
 		for (const envelope of [undefined, {}, { limit_period: "All time" }]) {
 			expect(sendRejectionCopy("usage_limit", "Jarvis", envelope).message).toBe(
-				"You've reached your usage limit. Ask your Jarvis admin to raise it."
+				"You reached your usage limit. Ask your Jarvis workspace admin to raise it."
 			);
 		}
 	});
@@ -89,7 +95,7 @@ describe("sendRejectionCopy, usage limit window", () => {
 describe("rejectionCopy", () => {
 	it("maps a known code and the new busy code", () => {
 		expect(rejectionCopy({ reason: "queue_full" }, "Jarvis").message).toBe(
-			"Jarvis is busy right now. Wait a moment, then send it again."
+			"Jarvis is busy and too many messages are waiting, so yours was not accepted. Wait one minute, then send it again."
 		);
 	});
 	it("shows the server's sentence, never a bare code", () => {

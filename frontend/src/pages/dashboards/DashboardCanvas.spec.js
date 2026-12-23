@@ -848,8 +848,8 @@ describe("DashboardCanvas page error", () => {
 		sendFrameMessage(w, { type: "page-error", message: "todoRows.map is not a function" });
 		await flushPromises();
 		expect(w.find("iframe").exists()).toBe(true);
-		expect(w.find('[role="alert"]').text()).toBe(
-			"This dashboard's page hit an error: todoRows.map is not a function"
+		expect(w.find('[role="alert"]').text()).toContain(
+			"Detail: todoRows.map is not a function"
 		);
 		w.unmount();
 	});

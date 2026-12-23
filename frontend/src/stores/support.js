@@ -203,7 +203,9 @@ async function createTicket(subject, body) {
 			// A 200 with no ticket name is a malformed success — the caller's
 			// "the store toasted" contract must hold, so surface it here rather
 			// than returning null silently (spinner stops, nothing happens).
-			toast.error("The ticket couldn't be created. Please try again.");
+			toast.error(
+				"No ticket number came back. Check your ticket list before you send again. If it is missing, email support."
+			);
 			return null;
 		}
 		// openingComm (null on an older Helpdesk that doesn't auto-mirror the opening
@@ -212,7 +214,7 @@ async function createTicket(subject, body) {
 		// the same as a reply's; see reply()'s `comm` for the established pattern.
 		return { name, openingComm: (r.data && r.data.opening_comm) || null };
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "Could not send your support ticket."));
 		return null;
 	}
 }

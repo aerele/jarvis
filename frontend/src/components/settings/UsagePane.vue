@@ -401,7 +401,7 @@ const meteringLoading = ref(false);
 // SettingsPane's :error, which renders through frappe-ui's ErrorMessage (a text
 // sink), never v-html (see the errHtml/errMessage split in @/lib/errors).
 const meteringErrorMessage = computed(() =>
-	meteringUsageError.value ? "Usage is unavailable right now." : ""
+	meteringUsageError.value ? "Usage did not load. Your saved settings were not changed." : ""
 );
 
 // `proxy_active` means "a Bifrost/cliproxy sidecar is deployed", NOT "this is a

@@ -343,7 +343,7 @@ test("a measured-silent take is RETAINED and actionable — it is never deleted 
 	);
 	assert.match(
 		src,
-		/notify\("Nothing was heard\. Try closer to the microphone\.", \{ type: "info" \}\);/,
+		/notify\("No speech was heard\. Move closer to the microphone, then record again\.", \{\s*type: "info",?\s*\}\);/,
 		"…and the user is still told, in the moment, what happened"
 	);
 	assert.match(

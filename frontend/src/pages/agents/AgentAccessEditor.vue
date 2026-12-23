@@ -314,7 +314,9 @@ async function save() {
 		} else {
 			// Defensive: with apply always requested the server should report
 			// applied. If it ever declines, say so rather than implying it is live.
-			toast.success("Access saved, but not loaded yet. Use Apply catalog changes.");
+			toast.success(
+				"Access is saved but not applied. Open the Agents page and select Apply catalog changes."
+			);
 		}
 	} catch (e) {
 		toast.error(errHtml(e));

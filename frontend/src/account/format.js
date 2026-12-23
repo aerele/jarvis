@@ -200,10 +200,10 @@ const BILLING_TONE = {
 	retrying: "warning",
 };
 const BILLING_TITLE = {
-	expiring: "Plan ending soon",
-	grace: "Payment overdue",
+	expiring: "Your plan ends soon",
+	grace: "Your payment is overdue",
 	expired: "Chat is paused",
-	retrying: "Payment retrying",
+	retrying: "Your payment is being retried",
 };
 
 export function billingBanner(notice, canRenew) {

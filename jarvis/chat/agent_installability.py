@@ -109,8 +109,10 @@ def assert_installable(agent: str) -> None:
 	ok, _reason, detail = evaluate_installability(agent)
 	if not ok:
 		frappe.throw(
-			_("This agent requires {0}; it cannot be installed or run here.").format(detail),
-			title=_("Agent not installable"),
+			_("This agent cannot run here: {0}. Ask your workspace admin to install what is missing.").format(
+				detail
+			),
+			title=_("This agent cannot run here"),
 		)
 
 

@@ -2181,7 +2181,7 @@ describe("private network: network_check_required is a STOP with the rules and a
 			.find((b) => b.attributes("label") === "Test connection")
 			.trigger("click");
 		await flushPromises();
-		expect(w.text()).toContain("Your address reached a different site");
+		expect(w.text()).toContain("Your address reached another system");
 		expect(labels(w)).toContain("Test again");
 		expect(labels(w)).not.toContain("Continue");
 	});

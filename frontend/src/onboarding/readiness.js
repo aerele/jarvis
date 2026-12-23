@@ -233,10 +233,10 @@ export function replacedBanner(notice) {
 	const where = (notice.moved_to || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
 	return {
 		tone: "warning",
-		title: "This site no longer has access to your workspace",
+		title: "Your account moved elsewhere",
 		message: where
-			? `Your Jarvis account is now connected to ${where}. Chat here stopped working when it moved.`
-			: "Your Jarvis account was reconnected on another site. Chat here stopped working when it moved.",
+			? `Your account is now linked to another ERP at ${where}, so chat stopped working here. Ask your workspace admin to reconnect this ERP, or use chat at ${where}.`
+			: "Your account is now linked to another ERP, so chat stopped working here. Ask your workspace admin to reconnect this ERP.",
 		action: "Reconnect this site instead",
 	};
 }

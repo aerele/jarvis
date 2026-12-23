@@ -105,7 +105,10 @@ def may_review(doc, user: str | None = None) -> bool:
 
 def check(doc, *, manage=False):
 	if requester(doc) != frappe.session.user and (manage or not may_review(doc)):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You do not have access to this approval. Ask your workspace admin for access.",
+			frappe.PermissionError,
+		)
 
 
 def reviewers(name: str) -> list[dict]:
@@ -232,7 +235,7 @@ def decide_pending(name: str, decision: str, approve: bool):
 	if not is_chat(doc) or doc.get("sheet") or doc.get("routing") or doc.get("assessment_key"):
 		frappe.throw("Use the approval's own decision controls.", frappe.PermissionError)
 	if doc.status != "Pending":
-		frappe.throw("This question has already been decided.")
+		frappe.throw("This question was already answered. Reload the page to see the result.")
 	a = frappe.qb.DocType(AR)
 	update = (
 		frappe.qb.update(a)

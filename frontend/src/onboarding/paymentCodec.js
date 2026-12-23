@@ -93,7 +93,8 @@ export function decode(res) {
 	if (res.networkError || status === 0) {
 		return verdict({
 			code: CLIENT_OFFLINE,
-			message: "We could not reach the payment service.",
+			message:
+				"We could not reach the payment service. Check your internet connection, then try again.",
 			httpStatus: status,
 		});
 	}

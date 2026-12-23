@@ -73,7 +73,7 @@ _COLLECTING = ("collecting", "This sheet is still being listed: apply it once th
 _INVALID = "Some records or answers need attention: nothing was applied."
 _BUSY_TEXT = "These records are busy: nothing was created. Apply again in a moment."
 _CONFLICT_TEXT = "The apply hit a database conflict: nothing was created. Apply again."
-_CRASHED_TEXT = "The apply hit an unexpected error: nothing was created. Apply again."
+_CRASHED_TEXT = "The server failed during the apply, so nothing was created. Apply again."
 _QUESTIONS_TEXT = "The questions on this sheet changed: nothing was created. Reload it and apply again."
 _IDENTITY_TEXT = "This can no longer run as the person who dropped the file: nothing was created."
 INTERRUPTED_TEXT = "The apply was interrupted: nothing was created. Apply again."
@@ -752,7 +752,7 @@ def _guarded(fn, crashes: list, *, duplicate=None, clean_single=False):
 			return duplicate(e)
 		if tb:
 			crashes.append(tb)
-			raise _Failed("This record hit an unexpected error.") from None
+			raise _Failed("The server failed on this record.") from None
 		raise _Failed(_message(e)) from None
 
 

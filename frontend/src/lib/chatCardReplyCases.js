@@ -240,7 +240,7 @@ export const REPLY_ROWS = [
 			error: {
 				type: "InvalidConfirmation",
 				message:
-					"This card can't be approved as a run - confirm the step on its own instead. Nothing was changed.",
+					"This step needs its own approval. Nothing was changed. Select Confirm on this step alone.",
 			},
 		},
 		server: "actions_api.py _APPROVE_RUN_NOT_RUNNABLE (~1364)",
@@ -383,7 +383,7 @@ export const REPLY_ROWS = [
 			error: {
 				type: "InvalidConfirmation",
 				message:
-					"This automated run is stopping, so that confirmation was withdrawn. Nothing was changed.",
+					"The scheduled task is stopping, so this approval was withdrawn. Nothing was changed.",
 			},
 		},
 		server: "actions_api.py _ARMED_RUN_CONFIRM_WITHDRAWN",

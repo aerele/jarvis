@@ -27,8 +27,8 @@ export function withinSize(list) {
 	if (over.length) {
 		toast.error(
 			over.length === 1
-				? `"${over[0].name}" is larger than 25 MB and wasn't attached.`
-				: `${over.length} files exceed 25 MB and weren't attached.`
+				? `"${over[0].name}" is bigger than the 25 MB limit, so it was not attached. Shrink or split the file.`
+				: `${over.length} files are bigger than the 25 MB limit, so they were not attached. Shrink or split them.`
 		);
 	}
 	return arr.filter((f) => !tooLarge(f));

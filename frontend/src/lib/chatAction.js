@@ -147,5 +147,7 @@ export function draftBlockError(content, action, agentName) {
 					action.verb !== "create" &&
 					action.verb !== "update" &&
 					!GATED_VERBS.has(action.verb))));
-	return bad ? `Couldn't show this draft. Ask ${agentName} to send it again.` : "";
+	return bad
+		? `${agentName} cannot show this draft because it is unreadable. Your data was not changed. Ask ${agentName} to send it again.`
+		: "";
 }

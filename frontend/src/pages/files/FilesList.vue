@@ -469,8 +469,8 @@ async function pinUsable(pin) {
 	if (res && res.available) return true;
 	toast.error(
 		escapeHtml(
-			`The skill “${pin}” is no longer available for File Box, so nothing was added. ` +
-				"Choose another skill (or None) and add the files again."
+			`The skill “${pin}” is no longer available for File Box, so your files were not added. ` +
+				"Pick another skill or None."
 		)
 	);
 	pinnedSkill.value = "";
@@ -555,7 +555,12 @@ async function rerunRow(row) {
 	try {
 		const res = await api.fileboxRerun(row.name);
 		if (res && res.ok === false)
-			toast.error(escapeHtml(res.reason || "Couldn't re-run this file"));
+			toast.error(
+				escapeHtml(
+					res.reason ||
+						"This file was not run again and the server sent no reason. Reload the page, then try again."
+				)
+			);
 		else if (res && res.needs_approval) {
 			// its tagged skill is gone: it waits on a question (the row's own words)
 			const words = res.result || "Waiting for your choice on the Approval Board";

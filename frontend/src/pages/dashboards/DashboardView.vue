@@ -207,7 +207,7 @@ import { DEFAULT_THEME, THEME_OPTIONS, themeKey, themeLabel } from "@/lib/dashbo
 import DashboardCanvas from "./DashboardCanvas.vue";
 import DashboardFilterBar from "./DashboardFilterBar.vue";
 import SaveDashboardDialog from "./SaveDashboardDialog.vue";
-import { errMessage as errMsg, errHtml } from "@/lib/errors";
+import { errHtml } from "@/lib/errors";
 
 const props = defineProps({
 	id: { type: String, required: true },
@@ -243,7 +243,7 @@ async function pickTheme(key) {
 		await saveDashboard({ name: detail.value.name, theme: themeLabel(key) });
 		detail.value.theme = themeLabel(key);
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The theme was not saved."));
 	}
 }
 
@@ -318,7 +318,7 @@ async function load() {
 		if (e && (e.status === 403 || e.exc_type === "PermissionError")) blocked.value = true;
 		else if (e && (e.status === 404 || e.exc_type === "DoesNotExistError"))
 			notFound.value = true;
-		else error.value = errMsg(e);
+		else error.value = errHtml(e, "The dashboard did not load.");
 	} finally {
 		loading.value = false;
 	}
@@ -361,7 +361,7 @@ async function doExport(format) {
 	try {
 		await canvas.value.exportAs(format, detail.value && detail.value.dashboard_title);
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The dashboard was not exported."));
 	} finally {
 		exporting.value = false;
 	}
@@ -388,7 +388,7 @@ const deleteDialogOptions = computed(() => {
 						toast.success("Dashboard deleted");
 						goBack();
 					} catch (e) {
-						toast.error(errHtml(e));
+						toast.error(errHtml(e, "The dashboard was not deleted."));
 					}
 				},
 			},

@@ -276,7 +276,12 @@ def _attach(doctype: str, name: str, resolve, *, context: str) -> dict:
 			return {"attached_file": existing}
 		if copy:
 			if not frappe.has_permission(doctype, "write", doc=name):
-				frappe.throw("Not permitted", frappe.PermissionError)
+				frappe.throw(
+					"You cannot edit this {0}, so the file was not attached. Ask your workspace admin for access.".format(
+						doctype
+					),
+					frappe.PermissionError,
+				)
 			files = [
 				frappe.get_doc("File", src["name"]).create_attachment_copy(
 					doctype, name, ignore_permissions=True
@@ -322,7 +327,10 @@ def _send_inbound(conv: str, file_doc, pinned: str | None, preamble: str | None 
 	except Exception:
 		frappe.db.rollback()
 		frappe.log_error(title="jarvis.file_box.send_failed", message=frappe.get_traceback())
-		res = {"ok": False, "reason": frappe._("something went wrong - try again")}
+		res = {
+			"ok": False,
+			"reason": frappe._("The server failed before this file reached the chat. Try again."),
+		}
 	# filebox_rerun_at: PR-5's claim-first in-flight marker (harmless no-op here for
 	# the ordinary drop_file path, where it is never set) - cleared either way once
 	# this send's outcome is known.
@@ -407,7 +415,10 @@ def drop_file(
 	# Object-level auth: a caller must not be able to feed SOMEONE ELSE'S
 	# private file and have the agent OCR its contents back to them.
 	if not frappe.has_permission("File", doc=fdoc.name):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You do not have access to this file. Upload your own copy and add it again.",
+			frappe.PermissionError,
+		)
 	_refuse_foreign_attachment(fdoc)
 
 	from jarvis.chat.api import create_conversation
@@ -797,7 +808,7 @@ def _load_filters(filters, allowed: set) -> dict:
 	out: dict = {}
 	for k, v in raw.items():
 		if k not in allowed:
-			frappe.throw(f"Unknown filter: {k}")
+			frappe.throw(f"This page does not accept the filter {k}. Remove it, then try again.")
 		if v in (None, ""):
 			continue
 		out[k] = v
@@ -1099,7 +1110,9 @@ def open_waits(conversation: str) -> dict:
 	me = frappe.session.user
 	doc = frappe.get_doc(CONV, conversation)  # DoesNotExistError if missing
 	if doc.owner != me:
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"Only the person who owns this chat can see its waiting approvals.", frappe.PermissionError
+		)
 	# _pending_waits_sql covers File Box conversations only: an ordinary chat has none.
 	waits = frappe.db.sql(
 		f"SELECT w.src, w.item, w.title, w.creation FROM ({_pending_waits_sql()}) w "
@@ -1167,13 +1180,13 @@ def list_inbound_page(
 		try:
 			params["from_date"] = str(getdate(f["from_date"]))
 		except Exception:
-			frappe.throw("Invalid from_date (expected YYYY-MM-DD)")
+			frappe.throw("The from date is not accepted. Enter it as YYYY-MM-DD.")
 		extra_parts.append("AND c.creation >= %(from_date)s")
 	if "to_date" in f:
 		try:
 			params["to_plus"] = str(add_days(getdate(f["to_date"]), 1))
 		except Exception:
-			frappe.throw("Invalid to_date (expected YYYY-MM-DD)")
+			frappe.throw("The to date is not accepted. Enter it as YYYY-MM-DD.")
 		extra_parts.append("AND c.creation < %(to_plus)s")
 	inner = _inbound_inner_sql(" ".join(extra_parts))
 
@@ -1181,7 +1194,7 @@ def list_inbound_page(
 	if "status" in f:
 		status = f["status"]
 		if status not in _STATUSES and status not in _STATUS_ALIASES:
-			frappe.throw("Invalid status filter")
+			frappe.throw("That status filter is not accepted. Pick a status from the list.")
 		params["statuses"] = _STATUS_ALIASES.get(status, (status,))
 		outer = "WHERE t.status IN %(statuses)s"
 
@@ -1335,13 +1348,13 @@ def _intake_filters(filters) -> dict:
 
 	f = _load_filters(filters, _INTAKE_FILTERS)
 	if "status" in f and f["status"] not in _INTAKE_STATUSES:
-		frappe.throw("Invalid status filter")
+		frappe.throw("That status filter is not accepted. Pick a status from the list.")
 	for key in ("from_date", "to_date"):
 		if key in f:
 			try:
 				f[key] = getdate(f[key])
 			except Exception:
-				frappe.throw(f"Invalid {key} (expected YYYY-MM-DD)")
+				frappe.throw(f"The {key} filter is not accepted. Enter the date as YYYY-MM-DD.")
 	return f
 
 
@@ -1404,7 +1417,7 @@ def list_intake_page(
 	search, start, pl = _validate_intake_page_args(search, filters, scope, start, page_length)
 	if scope == "all" and not manager:
 		frappe.throw(
-			"You need the Jarvis Admin or System Manager role to see everyone's files.",
+			"Only admins can see everyone's files. Ask your workspace admin to share the files you need.",
 			frappe.PermissionError,
 		)
 	f = _intake_filters(filters)
@@ -1656,7 +1669,10 @@ def get_intake_detail(activity: str) -> dict:
 		as_dict=True,
 	)
 	if not r or not (r.owner == me or manager):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You do not have access to this file. Only its uploader or a workspace admin can open it.",
+			frappe.PermissionError,
+		)
 
 	trigger = frappe.db.get_value(
 		"Jarvis Trigger",
@@ -1751,23 +1767,28 @@ def retry_intake(activity: str) -> dict:
 		as_dict=True,
 	)
 	if not row or not (row.owner == me or _can_manage(me)):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You do not have access to this file. Only its uploader or a workspace admin can run it again.",
+			frappe.PermissionError,
+		)
 	if row.duplicate_of:
 		frappe.throw(
 			"This file is a duplicate of an earlier upload, so running it again would only repeat it."
 		)
 	if row.summary == UNREADABLE_TYPE_SUMMARY:
-		frappe.throw("This file type can't be read for intake, so running it again would not help.")
+		frappe.throw(
+			"This file type cannot be read for intake, so running it again would not help. Upload a supported file."
+		)
 	if row.summary == FILE_REMOVED_SUMMARY:
-		frappe.throw("The file was removed, so running it again would not help.")
+		frappe.throw("The file was removed, so running it again would not help. Upload it again.")
 	if is_permanent(row.summary):
-		frappe.throw("This file was refused for a reason a new run would not change.")
+		frappe.throw("This file was refused, so running it again would not help. Upload a corrected file.")
 	if row.status not in _INTAKE_RETRYABLE:
-		frappe.throw("Only a failed or skipped file can be run again.")
+		frappe.throw("Only a failed or skipped file can be run again. Check its status in File Box.")
 	if _was_rejected(row.summary) and not _can_manage(me):
 		frappe.throw("A reviewer rejected this file. Ask a manager to run it again.")
 	if (row.draft_doctype, row.draft_name) in live_drafts([row]):
-		frappe.throw("A draft already exists for this file.")
+		frappe.throw("This file already has a draft, so running it again would not help. Open that draft.")
 
 	a = frappe.qb.DocType(ACTIVITY)
 	update = (
@@ -1780,7 +1801,7 @@ def retry_intake(activity: str) -> dict:
 	if row.summary in (worker.NO_IMAGE_SUMMARY, worker.READ_NOTHING_SUMMARY):
 		update = update.set(a.reading_json, "")  # the model must look at the file again
 	if update_rowcount(update) != 1:
-		frappe.throw("This file was already run again.")
+		frappe.throw("This file was already run again. Check its status in File Box.")
 	frappe.enqueue(
 		"jarvis.intake.worker.run_job",
 		queue="default",
@@ -1834,7 +1855,7 @@ def _delete_one(conversation: str, live: int | None = None) -> None:
 	me = frappe.session.user
 	doc = frappe.get_doc(CONV, conversation)  # DoesNotExistError if missing
 	if doc.owner != me:
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw("Only the person who added this file can delete it.", frappe.PermissionError)
 	if not doc.file_box:
 		frappe.throw("Not a File Box conversation")
 	if live is None:
@@ -1858,7 +1879,7 @@ def _delete_one(conversation: str, live: int | None = None) -> None:
 		f"SELECT 1 FROM `tabJarvis Conversation` c WHERE c.name = %s AND {_held_open('c')}", (conversation,)
 	):
 		frappe.throw(
-			"This file is waiting on an approval: decide or skip it on the Approval Board before deleting"
+			"This file is waiting on an approval, so it cannot be deleted yet. Decide or skip it on the Approval Board."
 		)
 	_cascade(conversation)
 
@@ -2049,7 +2070,7 @@ def _rerun_one(conversation: str) -> dict:
 	me = frappe.session.user
 	doc = frappe.get_doc(CONV, conversation)  # DoesNotExistError if missing
 	if doc.owner != me:
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw("Only the person who added this file can run it again.", frappe.PermissionError)
 	if not doc.file_box:
 		frappe.throw("Not a File Box conversation")
 	# Re-validated as the dropper now: the pin may have been disabled or unshared.
@@ -2073,7 +2094,7 @@ def _rerun_one(conversation: str) -> dict:
 		frappe.throw("A resume of this file is on its way: wait for it before re-running")
 	f = _source_file(conversation)
 	if not f:
-		frappe.throw("The original file is no longer available, drop it again")
+		frappe.throw("The first copy of this file is no longer stored. Drop the file into File Box again.")
 	if not requested:
 		_refuse_rerun_of_duplicate(conversation)
 

@@ -112,7 +112,7 @@ describe("humaniseSyncStatus", () => {
 		for (const raw of ["queued", "PARTIAL: 2 of 3", "{'state': 'weird'}", "42"]) {
 			const out = humaniseSyncStatus(raw);
 			expect(out.kind).toBe("unknown");
-			expect(out.text).toBe("Status unavailable");
+			expect(out.text).toBe("Sync status not received");
 			expect(out.detail).toBe("");
 			expect(out.text).not.toContain(raw);
 		}

@@ -236,7 +236,7 @@ async function loadAccount() {
 	try {
 		account.value = (await getAccount()) || {};
 	} catch (e) {
-		accountErr.value = errMsg(e);
+		accountErr.value = errMsg(e, "Your billing details did not load.");
 	} finally {
 		accountLoading.value = false;
 	}
@@ -285,7 +285,7 @@ async function doCancel() {
 		// the truth, and it is a single round-trip.
 		await loadAccount();
 	} catch (e) {
-		accountErr.value = errMsg(e);
+		accountErr.value = errMsg(e, "Could not cancel your plan.");
 	} finally {
 		busy.value = false;
 	}
@@ -315,7 +315,7 @@ async function doResume() {
 		}
 		await loadAccount();
 	} catch (e) {
-		accountErr.value = errMsg(e);
+		accountErr.value = errMsg(e, "Could not resume your plan.");
 	} finally {
 		busy.value = false;
 	}
@@ -330,7 +330,7 @@ async function doCancelDowngrade() {
 		await cancelScheduledDowngrade();
 		await loadAccount();
 	} catch (e) {
-		accountErr.value = errMsg(e);
+		accountErr.value = errMsg(e, "Could not cancel your scheduled plan change.");
 	} finally {
 		busy.value = false;
 	}

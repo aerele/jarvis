@@ -3,7 +3,8 @@ import { describe, it, expect } from "vitest";
 import { ACTION_FIXTURES } from "./actionFixtures";
 import { draftBlockError, GATED_VERBS, normaliseAction } from "./chatAction";
 
-const COPY = "Couldn't show this draft. Ask Jarvis to send it again.";
+const COPY =
+	"Jarvis cannot show this draft because it is unreadable. Your data was not changed. Ask Jarvis to send it again.";
 const wrap = (block) => "Here is the draft.\n```jarvis-action\n" + block + "\n```\n";
 
 // Derive the action the way the view does: parse, normalise, null on failure.
@@ -39,7 +40,7 @@ describe("draftBlockError", () => {
 
 	it("uses the agent name it is given", () => {
 		expect(draftBlockError(wrap("{bad"), null, "Terra")).toBe(
-			"Couldn't show this draft. Ask Terra to send it again."
+			"Terra cannot show this draft because it is unreadable. Your data was not changed. Ask Terra to send it again."
 		);
 	});
 

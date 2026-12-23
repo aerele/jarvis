@@ -18,7 +18,11 @@ test("a refusal keeps the card unless it settled it, and says why", () => {
 	]) {
 		const words = keptCardMessage({ ok: false, reason_code: code });
 		assert.match(words, /\w/, code);
-		assert.notEqual(words, "This action could not be completed.", code);
+		assert.notEqual(
+			words,
+			"The server refused this action and sent no reason. Reload the page to see where it stands.",
+			code
+		);
 	}
 	assert.equal(
 		keptCardMessage({ ok: false, reason_code: "executing", pa_status: "Executing" }),

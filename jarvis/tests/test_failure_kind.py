@@ -799,7 +799,7 @@ class TestTypedBulkEnvelope(FrappeTestCase):
 			out["error"],
 			{
 				"code": "InternalError",
-				"message": "We couldn't complete that confirmation. Reload the chat and try again.",
+				"message": "The confirm step crashed and returned no result. Reload the chat to see if it ran, then confirm again if not.",
 			},
 		)
 

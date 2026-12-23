@@ -958,5 +958,5 @@ class TestBeforeTheMigrate(HoldBase):
 			with self.subTest(verb=verb):
 				with self.assertRaises(frappe.ValidationError) as raised:
 					getattr(macros_admin_api, verb)(macro, **kwargs)
-				self.assertIn("bench migrate", str(raised.exception))
+				self.assertIn("not set up on your workspace", str(raised.exception))
 		self.assertEqual(self._state(macro).enabled, 1)

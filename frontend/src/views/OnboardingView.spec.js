@@ -2409,11 +2409,9 @@ describe("private network: allow the held server, then test, then pay", () => {
 		await buttonByLabel(w, "Test connection").trigger("click");
 		await flushPromises();
 		expect(
-			w
-				.find('banner-stub[title="We couldn’t reach your public address"]')
-				.attributes("message")
+			w.find('banner-stub[title="Jarvis could not reach your ERP"]').attributes("message")
 		).toBe(
-			"Check the inbound rule: allow TCP 443 from 198.51.100.27 to 8.8.8.8. New rules can take a few minutes to apply."
+			"A firewall may be blocking the test. Allow TCP 443 from 198.51.100.27 to 8.8.8.8. New rules can take a few minutes to apply. Then run the test again."
 		);
 		expect(buttonByLabel(w, "Test again")).toBeTruthy();
 		expect(buttonByLabel(w, "Continue to payment")).toBeFalsy();
@@ -2429,9 +2427,7 @@ describe("private network: allow the held server, then test, then pay", () => {
 		const w = await atAllowServer();
 		await buttonByLabel(w, "Test connection").trigger("click");
 		await flushPromises();
-		expect(
-			w.find('banner-stub[title="Your ERPNext can’t reach the Jarvis server"]').exists()
-		).toBe(true);
+		expect(w.find('banner-stub[title="Your ERP cannot reach Jarvis"]').exists()).toBe(true);
 		expect(buttonByLabel(w, "Continue to payment")).toBeFalsy();
 	});
 
@@ -2458,7 +2454,7 @@ describe("private network: allow the held server, then test, then pay", () => {
 		await buttonByLabel(w, "Test connection").trigger("click");
 		await flushPromises();
 		expect(
-			w.find('banner-stub[title="Your server hold has ended"]').attributes("message")
+			w.find('banner-stub[title="Your test address changed"]').attributes("message")
 		).toBe(
 			"We held 198.51.100.27 for 3 days. We’ve set aside a new server for you: 198.51.100.45. Update both rules, then test again."
 		);
@@ -2515,7 +2511,7 @@ describe("private network: allow the held server, then test, then pay", () => {
 		await flushPromises();
 		expect(w.vm.showPrivateServerStep).toBe(true);
 		expect(w.text()).toContain("198.51.100.45");
-		expect(w.find('banner-stub[title="Your server hold has ended"]').exists()).toBe(true);
+		expect(w.find('banner-stub[title="Your test address changed"]').exists()).toBe(true);
 		expect(w.vm.net.state.cleared).toBe(false);
 		expect(assign).not.toHaveBeenCalled();
 	});

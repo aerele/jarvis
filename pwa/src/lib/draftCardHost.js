@@ -18,7 +18,8 @@ import {
 } from "../../../frontend/src/lib/chatCardActions.js";
 
 // The line under a card when the server's own words are missing (a storage reply with no message).
-export const ACTION_FAILED_TEXT = "This action could not be completed.";
+export const ACTION_FAILED_TEXT =
+	"The server refused this action and sent no reason. Reload the page to see where it stands.";
 
 export { cardOfItem, isToolDraftItem };
 

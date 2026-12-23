@@ -21,7 +21,10 @@ export function holdShouldShow(notice) {
 export function holdMessage(notice, brandName = "Jarvis") {
 	const brand = (brandName || "").trim() || "Jarvis";
 	const custom = notice && notice.message ? String(notice.message).trim() : "";
-	return custom || `${brand} is upgrading and will be back shortly.`;
+	return (
+		custom ||
+		`${brand} is paused for an upgrade. Wait a few minutes, then send your message again.`
+	);
 }
 
 // Fold a fresh control-plane payload into the current notice, applying the same

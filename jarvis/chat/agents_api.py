@@ -771,15 +771,27 @@ def _parse_name_list(raw, what: str) -> list[str]:
 		try:
 			parsed = frappe.parse_json(parsed)
 		except Exception:
-			frappe.throw(_("{0} must be a JSON array of names.").format(what))
+			frappe.throw(
+				_(
+					"The list of {0} was not readable, so nothing was saved. Pick them again, then save."
+				).format(what)
+			)
 	if parsed is None:
 		parsed = []
 	if not isinstance(parsed, list):
-		frappe.throw(_("{0} must be a JSON array of names.").format(what))
+		frappe.throw(
+			_("The list of {0} was not readable, so nothing was saved. Pick them again, then save.").format(
+				what
+			)
+		)
 	clean: list[str] = []
 	for item in parsed:
 		if not isinstance(item, str) or not item.strip():
-			frappe.throw(_("{0} must be a JSON array of names.").format(what))
+			frappe.throw(
+				_(
+					"The list of {0} was not readable, so nothing was saved. Pick them again, then save."
+				).format(what)
+			)
 		item = item.strip()
 		if item not in clean:
 			clean.append(item)
@@ -1133,7 +1145,10 @@ def _mark_catalog_dirty(*, strict: bool = False) -> None:
 		if pending and isinstance(e, frappe.QueryDeadlockError):
 			# RES8-1: same exception type (existing catches still match), friendly message.
 			frappe.throw(
-				_("Another change landed at the same moment. Please try again."),
+				_(
+					"Someone else changed this agent at the same moment, so your change was not saved. "
+					"Wait one minute, then try again."
+				),
 				exc=frappe.QueryDeadlockError,
 			)
 		frappe.log_error(title="Jarvis: agent catalog dirty flag failed", message=frappe.get_traceback())
@@ -1168,7 +1183,10 @@ def _lock_catalog_state() -> None:
 		"SELECT `name` FROM `tabJarvis Agent Catalog Lock` WHERE `name`=%(name)s FOR UPDATE", params
 	)
 	if not rows:
-		frappe.throw("The agent catalog lock could not be acquired.", frappe.ValidationError)
+		frappe.throw(
+			"The agent list could not be locked, so your change was not saved. Try again. If it fails again, report the problem.",
+			frappe.ValidationError,
+		)
 
 
 def _locked_catalog_state() -> dict[str, int]:
@@ -1651,9 +1669,11 @@ def set_config(installation: str, config: str) -> dict:
 	try:
 		parsed = frappe.parse_json(config) if config else {}
 	except Exception:
-		frappe.throw(_("Config must be valid JSON."))
+		frappe.throw(_("The advanced settings text is not valid JSON. Fix the text, then save."))
 	if not isinstance(parsed, dict):
-		frappe.throw(_("Config must be a JSON object."))
+		frappe.throw(
+			_("The advanced settings text must be named settings inside curly brackets. Fix it, then save.")
+		)
 	agent_scope.assert_record_scope_supported(registry_supports_record_scope(doc.agent), parsed)
 	if doc.agent == "fefo-expiry-compliance-auditor":
 		from jarvis.chat.fefo_expiry_compliance import validate_configuration_edit
@@ -1820,7 +1840,7 @@ def _delete_installation_preserving_provenance(doc, via_admin: bool) -> None:
 		frappe.delete_doc(INSTALLATION, doc.name, ignore_permissions=via_admin, force=True)
 	except frappe.QueryTimeoutError:
 		frappe.throw(
-			_("This agent is busy right now (a run may still be finishing). Please try again in a moment.")
+			_("This agent is busy right now (a run may still be finishing). Wait a moment, then try again.")
 		)
 
 
@@ -2077,8 +2097,8 @@ def run_agent_now(installation: str, options: str | dict | None = None) -> dict:
 	if not run_as:
 		frappe.throw(
 			_(
-				"This agent has no run-as user, so there is no identity to run it as. Set a "
-				"run-as user on the installation, or disable it."
+				"No user is chosen for this agent, so it could not start. Choose a user on the agent "
+				"installation, or ask your workspace admin to choose one."
 			)
 		)
 	# RBAC: the audit executes AS the RUN-AS user, so it is THAT identity's roles
@@ -2155,7 +2175,7 @@ def run_agent_now(installation: str, options: str | dict | None = None) -> dict:
 	# stored fallback, and with none left the run is refused.
 	model_gate = agent_models.gate_run(doc.agent)
 	if not model_gate["ok"]:
-		frappe.throw(model_gate["message"], title=_("No eligible model"))
+		frappe.throw(model_gate["message"], title=_("No AI model fits this agent"))
 
 	# CX5-2: the Custom App Learning agent's explicit, per-run app authorization.
 	# Refuse the launch outright when the admin named no app — a run with an empty
@@ -2173,8 +2193,8 @@ def run_agent_now(installation: str, options: str | dict | None = None) -> dict:
 		except ValueError as e:
 			frappe.throw(
 				_(
-					"Select which custom apps this run may read before starting it: {0}. "
-					"Their source code is sent to the configured AI model provider."
+					"Choose which apps to share: {0}. This agent sends the code of the chosen apps "
+					"to your AI provider. Then start it again."
 				).format(str(e))
 			)
 		# Persist the validated selection so the SCHEDULED path has a durable, explicit
@@ -2470,9 +2490,8 @@ def _verify_reviewer_two_pack_capacity(customer: str) -> str:
 			return reviewer
 	frappe.throw(
 		_(
-			"No named reviewer for this customer covers two packs. A second live module "
-			"needs a reviewer who is the reviewer-of-record on installations spanning at "
-			"least two distinct packs before the activation ceiling may be raised."
+			"Turning on another agent module needs one reviewer who covers both agent packs. "
+			"Nothing was turned on. Name that reviewer, then turn on the module again."
 		)
 	)
 
@@ -2606,7 +2625,9 @@ def promote_installation(installation: str, justification: str | None = None) ->
 	with redis_lock(f"jarvis_agent_activation:{owner}", timeout_s=30, blocking_timeout_s=10.0) as acquired:
 		if not acquired:
 			frappe.throw(
-				_("Another activation change for this customer is in progress. Please retry in a moment.")
+				_(
+					"Another activation change for this customer is in progress. Wait a moment, then try again."
+				)
 			)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- fresh snapshot under lock
 		doc = frappe.get_doc(INSTALLATION, installation)  # re-read the row under the lock
@@ -3369,7 +3390,7 @@ def _rate_limit_apply() -> None:
 	me = frappe.session.user
 	key = f"jarvis_apply_agents_rl:{me}"
 	if frappe.cache().get_value(key, expires=True):
-		frappe.throw(_("An apply is already in progress. Please wait a moment."))
+		frappe.throw(_("An apply is already in progress. Wait for it to finish."))
 	frappe.cache().set_value(key, "1", expires_in_sec=5)
 
 

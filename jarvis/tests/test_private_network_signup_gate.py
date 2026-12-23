@@ -86,7 +86,7 @@ class TestStartSignupPrivateGate(FrappeTestCase):
 		with a, b, patch.object(admin_client, "signup", side_effect=AssertionError("signed up")):
 			with self.assertRaises(frappe.ValidationError) as caught:
 				self._start()
-		self.assertIn("unreachable", str(caught.exception))
+		self.assertIn("could not contact Jarvis", str(caught.exception))
 		self.assertNotEqual(frappe.local.response["error"]["code"], "PRIVATE_NETWORK_DISABLED")
 
 	def test_a_bare_429_reads_as_too_many_attempts_not_as_off(self):

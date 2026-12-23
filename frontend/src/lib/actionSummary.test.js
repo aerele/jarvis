@@ -757,7 +757,8 @@ test("toolFailureCopy: a refused tool row shows the person's words and the hint"
 		hint: "",
 	});
 	assert.deepEqual(toolFailureCopy("not json"), {
-		message: "This step couldn't be completed.",
+		message:
+			"No cause came back. Other steps may have finished. Check this chat, then ask for the step again.",
 		hint: "",
 	});
 });

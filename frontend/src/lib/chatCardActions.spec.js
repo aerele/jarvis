@@ -22,7 +22,9 @@ describe("chatCardActions copy", () => {
 			reason_code: "failed",
 			error: { message: "Due Date is required" },
 		};
-		expect(chatRefusalMessage(failed)).toBe("Couldn't complete it: Due Date is required");
+		expect(chatRefusalMessage(failed)).toBe(
+			"The approved action was refused: Due Date is required"
+		);
 		const partial = { ok: false, reason_code: "partial", error: { message: "Row 3 failed." } };
 		expect(chatRefusalMessage(partial)).toContain("partly run");
 		const storage = {
@@ -31,12 +33,14 @@ describe("chatCardActions copy", () => {
 		};
 		expect(chatRefusalMessage(storage)).toBe("Try again.");
 		expect(chatRefusalMessage({ ok: false, reason_code: "storage_unavailable" })).toBe(
-			"Couldn't reach confirmation storage. Try again in a moment."
+			"Your approval was not stored. A storage problem stopped it, and nothing changed. Wait one minute, then try again."
 		);
 		expect(chatRefusalMessage({ ok: false, reason_code: "storage_outcome_unknown" })).toBe(
-			"Lost track of whether that went through. Check before retrying."
+			"Unsure if the action ran. The answer was lost. Check the record, and approve again only if nothing changed."
 		);
-		expect(chatRefusalMessage({})).toBe("This action could not be completed.");
+		expect(chatRefusalMessage({})).toBe(
+			"The server refused this action and sent no reason. Reload the page to see where it stands."
+		);
 	});
 
 	it("says what happened after a decision", () => {

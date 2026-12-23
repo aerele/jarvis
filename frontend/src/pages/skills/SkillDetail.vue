@@ -775,15 +775,15 @@ async function save() {
 	if (saving.value || !dirty.value) return;
 	const name = (form.skill_name || "").trim().toLowerCase();
 	if (!name) {
-		toast.error("Skill name is required.");
+		toast.error("Skill name is required before you can save. Fill it in, then save.");
 		return;
 	}
 	if (!(form.description || "").trim()) {
-		toast.error("Description is required.");
+		toast.error("Description is required before you can save. Fill it in, then save.");
 		return;
 	}
 	if (!(form.instructions || "").trim()) {
-		toast.error("Instructions are required.");
+		toast.error("Instructions are required before you can save. Fill them in, then save.");
 		return;
 	}
 	if (rolesEditable.value && !form.allowed_roles.length) {

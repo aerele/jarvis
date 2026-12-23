@@ -321,7 +321,9 @@
 						aria-label="Voice input is not set up on this workspace"
 						@click="
 							toast.info(
-								`Voice input isn't set up on this workspace yet. Ask your administrator.`
+								canConnectModel
+									? 'Voice input is not set up. Turn on speech to text in Settings, then try a voice note.'
+									: 'Voice input is not set up. Ask your workspace admin to turn it on.'
 							)
 						"
 					>
@@ -813,7 +815,7 @@ async function reportError(m) {
 		});
 		if (draft) await router.push({ name: "SupportNew", query: draft });
 	} catch {
-		toast.error("Could not open Support. Try again.");
+		toast.error("Support page did not load. Reload the page, then open Support again.");
 	} finally {
 		reportingError.value = false;
 	}
@@ -1387,7 +1389,8 @@ async function send(gotoMessageId = "") {
 			for (const t of r.tokens || []) removeCard(t);
 			if (r.ok === false)
 				toast.error(
-					(r.error && r.error.message) || "That confirmation is no longer valid."
+					(r.error && r.error.message) ||
+						"That confirmation is no longer valid. Ask me to try the action again."
 				);
 			scheduleRefetch();
 			refreshPending();

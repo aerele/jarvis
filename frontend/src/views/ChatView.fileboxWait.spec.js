@@ -14,7 +14,7 @@ const body = ["captureChatView", "chatViewIsCurrent", "fileboxWaitIsCurrent", "d
 	.map(declaration)
 	.join("\n");
 const RECOVERY =
-	"Decision saved. The source file is unavailable. Select a source file, then send a new message to continue.";
+	"Your decision was saved, but the original file is gone. Upload it again if needed, then send a new message.";
 
 function harness() {
 	const api = { decideApproval: vi.fn() };

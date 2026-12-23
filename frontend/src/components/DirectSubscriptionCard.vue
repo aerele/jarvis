@@ -360,7 +360,8 @@ async function startSignin(providerOverride, modelOverride) {
 		const res = await api.beginPasteSignin(p, m);
 		if (!res || res.ok === false) {
 			err.value =
-				(res && res.error && res.error.message) || "Couldn't start sign-in - try again.";
+				(res && res.error && res.error.message) ||
+				"AI sign-in did not start. Select Open sign-in again.";
 			flowOpen.value = false;
 			return;
 		}
@@ -370,7 +371,7 @@ async function startSignin(providerOverride, modelOverride) {
 		expiresAt.value = Date.now() + (Number(d.expires_in) || 0) * 1000;
 		startTicker();
 	} catch (e) {
-		err.value = _err(e);
+		err.value = _err(e, "AI sign-in did not start.");
 		flowOpen.value = false;
 	} finally {
 		busy.value = false;
@@ -391,9 +392,9 @@ async function submitPasted() {
 		const res = await api.completePasteSignin(nonce.value, pasted);
 		if (!res || res.ok === false) {
 			const code = (res && res.error && res.error.code) || "";
-			err.value = `${code ? code + ": " : ""}${
-				(res && res.error && res.error.message) || "Sign-in failed."
-			}`;
+			err.value =
+				(res && res.error && res.error.message) ||
+				"AI sign-in did not finish. Start the sign-in again.";
 			// A dead nonce can't be retried - drop back to the connected screen.
 			if (code === "expired" || code === "unknown_nonce") resetFlow();
 			return;
@@ -401,7 +402,7 @@ async function submitPasted() {
 		resetFlow();
 		emit("reauthorized", res.data || {});
 	} catch (e) {
-		err.value = _err(e);
+		err.value = _err(e, "AI sign-in did not finish.");
 	} finally {
 		busy.value = false;
 	}
@@ -422,13 +423,15 @@ async function doDisconnect() {
 	try {
 		const res = await api.disconnectSubscription();
 		if (!res || res.ok === false) {
-			err.value = (res && res.error && res.error.message) || "Disconnect failed.";
+			err.value =
+				(res && res.error && res.error.message) ||
+				"The AI service was not disconnected. Try the disconnect again.";
 			return;
 		}
 		resetFlow();
 		emit("disconnected");
 	} catch (e) {
-		err.value = _err(e);
+		err.value = _err(e, "The AI service was not disconnected.");
 	} finally {
 		busy.value = false;
 	}

@@ -454,7 +454,11 @@ def _parse_payload(payload: str) -> dict:
 	except Exception:
 		raw = None
 	if not isinstance(raw, dict):
-		frappe.throw(_("Payload must be a JSON object."))
+		frappe.throw(
+			_(
+				"The dashboard data is not a JSON object, so it cannot be read. Reload the page, then try again."
+			)
+		)
 	out: dict = {}
 	for k, v in raw.items():
 		if k not in _ALLOWED_PAYLOAD_FIELDS:
@@ -476,7 +480,11 @@ def _parse_sources_block(html: str) -> list:
 	except Exception:
 		parsed = None
 	if not isinstance(parsed, dict) or not isinstance(parsed.get("sources"), list):
-		frappe.throw(_('The jarvis-sources block must be JSON of the shape {"sources": [...]}.'))
+		frappe.throw(
+			_(
+				'The dashboard cannot be read: jarvis-sources must be JSON like {"sources": [...]}. Ask to rebuild it.'
+			)
+		)
 	return parsed["sources"]
 
 
@@ -612,7 +620,7 @@ def _validate_source_row(row: dict) -> None:
 	except Exception:
 		spec = None
 	if not isinstance(spec, dict):
-		frappe.throw(_("Source '{0}': spec must be a JSON object.").format(label))
+		frappe.throw(_("The data source '{0}' was refused: its spec must be a JSON object.").format(label))
 
 	if tool == "query":
 		_validate_query_spec(label, spec)
@@ -634,7 +642,7 @@ def _validate_query_spec(label: str, spec: dict) -> None:
 		for dt in _collect_doctypes(spec):
 			_validate_doctype(dt)
 	except InvalidArgumentError as e:
-		frappe.throw(_("Source '{0}': {1}").format(label, str(e)))
+		frappe.throw(_("The data source '{0}' was refused: {1}").format(label, str(e)))
 	if "limit" in spec:
 		limit = spec["limit"]
 		if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 1000):
@@ -649,9 +657,15 @@ def _validate_get_list_spec(label: str, spec: dict) -> None:
 		)
 	doctype = spec.get("doctype")
 	if not isinstance(doctype, str) or not doctype.strip():
-		frappe.throw(_("Source '{0}': doctype is required.").format(label))
+		frappe.throw(
+			_("The data source '{0}' was refused: pick a record type (doctype) for it.").format(label)
+		)
 	if not frappe.db.exists("DocType", doctype):
-		frappe.throw(_("Source '{0}': unknown DocType: {1}").format(label, doctype))
+		frappe.throw(
+			_("The data source '{0}' was refused: {1} is not a record type in your ERP.").format(
+				label, doctype
+			)
+		)
 	if "fields" in spec and not (
 		isinstance(spec["fields"], list) and all(isinstance(x, str) for x in spec["fields"])
 	):
@@ -670,7 +684,7 @@ def _validate_get_list_spec(label: str, spec: dict) -> None:
 		if not isinstance(ob, str) or not _ORDER_BY_RE.match(ob.strip()):
 			frappe.throw(
 				_(
-					"Source '{0}': order_by must be 'fieldname' or "
+					"The data source '{0}' was refused: order_by must be 'fieldname' or "
 					"'fieldname asc|desc' (optionally comma-separated)."
 				).format(label)
 			)
@@ -786,7 +800,10 @@ def _run_bound(tool: str, spec: dict, filter_rows: list[dict], filters: str, sou
 		# has_permission pushes "no access" lines into the message log on the
 		# denied path; clear them so they never ride back in _server_messages.
 		_clear_perm_message_noise()
-		return _error_envelope("PermissionError", str(e) or "permission denied")
+		return _error_envelope(
+			"PermissionError",
+			str(e) or "You do not have access to this data source. Ask your workspace admin for access.",
+		)
 	except InvalidArgumentError as e:
 		return _error_envelope("InvalidArgumentError", str(e))
 	except Exception:
@@ -862,7 +879,9 @@ def resolve_filter_defaults(filter_defs: str) -> dict:
 	try:
 		defs = frappe.parse_json(filter_defs) if filter_defs else []
 	except Exception:
-		return _error_envelope("InvalidArgumentError", _("filter_defs must be JSON."))
+		return _error_envelope(
+			"InvalidArgumentError", _("The dashboard filters cannot be read: filter_defs must be JSON.")
+		)
 	try:
 		rows = normalize_filter_rows(defs)
 		validate_filter_defs(rows)
@@ -885,7 +904,9 @@ def preview_dashboard_source(tool: str, spec: str, filter_defs: str = "", filter
 		parsed = frappe.parse_json(spec or "{}")
 		defs = frappe.parse_json(filter_defs) if filter_defs else []
 	except Exception:
-		return _error_envelope("InvalidArgumentError", _("spec and filter_defs must be JSON."))
+		return _error_envelope(
+			"InvalidArgumentError", _("The dashboard cannot be read: spec and filter_defs must be JSON.")
+		)
 	if not isinstance(parsed, dict):
 		return _error_envelope("InvalidArgumentError", _("spec must be a JSON object."))
 	if not isinstance(defs, list):

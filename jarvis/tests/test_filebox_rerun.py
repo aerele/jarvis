@@ -220,7 +220,7 @@ class TestRerunEligibility(_Base):
 		frappe.db.commit()
 		with as_user(USER), self.assertRaises(frappe.ValidationError) as cm:
 			filebox._rerun_one(conv)
-		self.assertIn("no longer available", str(cm.exception))
+		self.assertIn("no longer stored", str(cm.exception))
 
 
 class TestRerunSends(_Base):

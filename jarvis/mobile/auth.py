@@ -80,7 +80,7 @@ def _throttle_pairing(user: str) -> None:
 		frappe.cache.expire(key, PAIRING_WINDOW_SECONDS)
 	if cint(attempts) > PAIRING_LIMIT:
 		frappe.throw(
-			"Too many pairing attempts. Please try again in a few minutes.",
+			"Too many pairing attempts. Wait a few minutes, then try again.",
 			frappe.RateLimitExceededError,
 		)
 

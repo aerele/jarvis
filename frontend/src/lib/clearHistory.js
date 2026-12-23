@@ -29,8 +29,8 @@ export function keptChatsNotice(kept, deleted) {
 export function retainedCountPlanNotice(retained) {
 	if (!(retained > 0)) return "";
 	return retained === 1
-		? "1 chat was kept because it is linked to a physical count plan. Open Physical count plans to view it."
-		: `${retained} chats were kept because they are linked to a physical count plan. Open Physical count plans to view them.`;
+		? "1 chat belongs to Physical count plans, so clearing history kept it. Open Physical count plans to view it."
+		: `${retained} chats belong to Physical count plans, so clearing history kept them. Open Physical count plans to view them.`;
 }
 
 // A chat the server could not delete (an error, not a reply in progress): waiting
@@ -38,8 +38,8 @@ export function retainedCountPlanNotice(retained) {
 export function failedChatsNotice(failed) {
 	if (!(failed > 0)) return "";
 	return failed === 1
-		? "1 chat could not be deleted. Try Delete my chats again."
-		: `${failed} chats could not be deleted. Try Delete my chats again.`;
+		? "1 chat was not deleted and no reason was sent. Select Delete my chats again. If it fails again, report the problem."
+		: `${failed} chats were not deleted and no reason was sent. Select Delete my chats again. If it fails again, report the problem.`;
 }
 
 // The server deletes chat by chat, so a request that failed may have deleted some.

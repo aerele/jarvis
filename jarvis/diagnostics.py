@@ -39,7 +39,7 @@ def ping_admin() -> dict:
 		return {
 			"ok": False,
 			"kind": "config",
-			"error": "jarvis_admin_api_key is not set; complete onboarding first.",
+			"error": "The account key is missing, so the check cannot run. Finish setup, then run it again.",
 		}
 	try:
 		# Consume the connection to prove reachability + auth, but DISCARD it —
@@ -67,16 +67,28 @@ def ping_agent() -> dict:
 	settings = frappe.get_single("Jarvis Settings")
 	url = (settings.agent_url or "").strip()
 	if not url:
-		return {"ok": False, "kind": "config", "error": "agent_url is not set."}
+		return {
+			"ok": False,
+			"kind": "config",
+			"error": "The assistant address is missing, so the check cannot run. Finish setup, then run it again.",
+		}
 	if not device.has_paired_token(settings):
-		return {"ok": False, "kind": "config", "error": "The chat device is not paired yet."}
+		return {
+			"ok": False,
+			"kind": "config",
+			"error": "Chat is not linked yet. Finish the setup steps, then run the check again.",
+		}
 	try:
 		agent_ws.ping(url)
 		return {"ok": True, "kind": "ok", "connected": True}
 	except AgentUnreachableError as e:
 		return {"ok": False, "kind": "unreachable", "error": str(e)}
 	except Exception as e:
-		return {"ok": False, "kind": "error", "error": f"{type(e).__name__}: {e}"}
+		return {
+			"ok": False,
+			"kind": "error",
+			"error": f"The connection check could not run. ({type(e).__name__}: {e})",
+		}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -271,7 +283,11 @@ def sync_connection_now() -> dict:
 	try:
 		outcome = connection_heal.heal("button", manual=True)["outcome"]
 	except Exception as e:
-		return {"ok": False, "kind": "error", "message": f"Could not reach admin ({type(e).__name__})."}
+		return {
+			"ok": False,
+			"kind": "error",
+			"message": f"The account service did not answer, so the check did not run. ({type(e).__name__})",
+		}
 	ok, kind, message = _SYNC_MESSAGES.get(outcome, (False, "error", f"Unexpected result: {outcome}."))
 	return {"ok": ok, "kind": kind, "message": message}
 
@@ -298,7 +314,11 @@ def reset_agent_pairing() -> dict:
 	settings = frappe.get_single("Jarvis Settings")
 	gateway_url = (settings.agent_url or "").strip().replace("http://", "ws://").replace("https://", "wss://")
 	if not gateway_url:
-		return {"ok": False, "kind": "config", "error": "agent_url is not set."}
+		return {
+			"ok": False,
+			"kind": "config",
+			"error": "The assistant address is missing, so the check cannot run. Finish setup, then run it again.",
+		}
 
 	clear_credentials()
 	try:
@@ -312,7 +332,11 @@ def reset_agent_pairing() -> dict:
 	except AgentUnreachableError as e:
 		return {"ok": False, "kind": "unreachable", "error": str(e)}
 	except Exception as e:
-		return {"ok": False, "kind": "error", "error": f"{type(e).__name__}: {e}"}
+		return {
+			"ok": False,
+			"kind": "error",
+			"error": f"The connection check could not run. ({type(e).__name__}: {e})",
+		}
 
 
 @frappe.whitelist(methods=["POST"])

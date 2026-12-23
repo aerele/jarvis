@@ -80,7 +80,7 @@ class TestScheduleRun(MacroSchedulerBase):
 
 	def test_an_owner_the_scheduler_refuses_is_told_why(self):
 		frappe.set_user("Administrator")
-		with self.assertRaisesRegex(PermissionDeniedError, "cannot run as Administrator"):
+		with self.assertRaisesRegex(PermissionDeniedError, "cannot run scheduled tasks"):
 			schedule_run(run_at=_at().strftime("%Y-%m-%d %H:%M"), prompt="x")
 
 	def _existing(self, tag: str, **values):

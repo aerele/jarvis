@@ -108,12 +108,12 @@ export function recoveryCopy(request, agentName = "Jarvis") {
 			title: "Delivery not confirmed",
 			detail: request.receiptStatus
 				? deliveryDiagnostic(request.receiptStatus)
-				: `${agentName} may already be working. Check delivery or retry the same request safely. Your message and files are preserved in this tab.`,
+				: `Your message may have arrived, but ${agentName} cannot tell yet. Some actions may already be done. Check delivery, or retry the same request safely.`,
 		};
 	if (request.result?.reason === "maintenance")
 		return {
 			title: "Not sent · Maintenance",
-			detail: `Your message and files are preserved. Retry when ${agentName} is available.`,
+			detail: `${agentName} is paused for an upgrade. Your message and files are kept. Wait a few minutes, then retry.`,
 		};
 	if (request.result?.reason === "release_update_required")
 		return {

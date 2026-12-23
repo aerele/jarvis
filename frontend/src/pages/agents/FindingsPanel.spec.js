@@ -118,6 +118,7 @@ vi.mock("@/markdown", () => ({ renderMarkdown: (s) => s }));
 vi.mock("@/lib/errors", () => ({
 	errMessage: (e) => (e && e.message) || String(e),
 	errHtml: (e) => (e && e.message) || String(e),
+	escapeHtml: (v) => String(v),
 }));
 
 import FindingsPanel from "./FindingsPanel.vue";
@@ -858,7 +859,7 @@ describe("Discuss in chat honors ok/reason, not just conversation (jarvis#1062 p
 		await expandAndDiscuss(w);
 		expect(router.push).not.toHaveBeenCalled();
 		const { toast } = await import("frappe-ui");
-		expect(toast.error).toHaveBeenCalledWith("Could not open this finding in chat.");
+		expect(toast.error).toHaveBeenCalledWith("The result did not open. Try again.");
 	});
 
 	it("navigates to the conversation when ok is true", async () => {

@@ -618,7 +618,7 @@ async function onCanvas({ message_id, items, restore }) {
 		// A restore is best-effort background work the user did not ask for -
 		// a deleted/expired artifact must not raise a toast on page load.
 		if (restore) restoreFailed(message_id);
-		else toast.error(errHtml(e));
+		else toast.error(errHtml(e, "The dashboard did not load on the canvas."));
 		return false;
 	}
 }
@@ -841,12 +841,12 @@ async function openDashboardConversationId(id, { force = false } = {}) {
 		const data = (await listDashboardConversations(id)) || {};
 		const row = (data.rows || []).find((item) => item && item.name === id);
 		if (!row) {
-			toast.error("That dashboard chat is unavailable.");
+			toast.error("That dashboard chat did not open. Reopen the dashboard from the list.");
 			return;
 		}
 		selectDashboardConversation(row, { force });
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "That dashboard chat did not open."));
 	}
 }
 
@@ -940,7 +940,7 @@ async function loadEdit(name, { deepLink = true } = {}) {
 	} catch (e) {
 		// A restored target that has since been deleted is not the user's doing -
 		// forget it silently instead of toasting on every page load.
-		if (deepLink) toast.error(errHtml(e));
+		if (deepLink) toast.error(errHtml(e, "The saved dashboard did not load."));
 		else editingSticky.value = "";
 		settle();
 	}
@@ -1200,11 +1200,11 @@ async function promoteFromChat(conversation, messageId, { fallback = null, dash 
 		const d = (await getDashboardConversation(conversation)) || {};
 		frame = builderCanvasFrame(d.messages || [], messageId);
 	} catch (e) {
-		giveUp(errHtml(e));
+		giveUp(errHtml(e, "The dashboard content did not load."));
 		return;
 	}
 	if (!frame) {
-		giveUp("That dashboard is no longer in this chat.");
+		giveUp("That dashboard is no longer in this chat. Open it from the dashboards list.");
 		return;
 	}
 	const accept = async () => {
@@ -1274,7 +1274,9 @@ async function promoteFromChat(conversation, messageId, { fallback = null, dash 
 		// happened instead of failing silently.
 		if (!rendered) {
 			builderHtml.value = "";
-			toast.error("Couldn't load that dashboard's content. It may have expired.");
+			toast.error(
+				"The dashboard did not load. It may have expired. Reopen it from the list, or ask to rebuild it."
+			);
 		}
 		promotionPending.value = false;
 		// Settled: release the re-entrancy key, exactly as giveUp does. It guards

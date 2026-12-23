@@ -680,19 +680,19 @@ def _schedule_block_reason(owner: str) -> str:
 
 	if owner in ("Administrator", "Guest"):
 		return _(
-			"Scheduled macros cannot run as {0}. Create the macro from a named user's "
-			"account to schedule it, or switch the schedule off to save this one."
+			"{0} is a built-in account that cannot run scheduled tasks. "
+			"Schedule this from a named user's account, or switch the schedule off."
 		).format(owner)
 	# The same two checks, in the same order, as macro_scheduler._sweep_one.
 	if not is_valid_unattended_owner(owner):
 		return _(
-			"Scheduled macros cannot run for {0} because the account is disabled or no "
-			"longer exists. Switch the schedule off to save this macro."
+			"{0} is disabled or deleted, so scheduled tasks cannot run as that account. "
+			"Switch the schedule off to save this."
 		).format(owner)
 	if not has_jarvis_access(owner):
 		return _(
-			"Scheduled macros cannot run for {0} because the account no longer has "
-			"access to Jarvis. Switch the schedule off to save this macro."
+			"{0} no longer has access to Jarvis, so scheduled tasks cannot run as that account. "
+			"Switch the schedule off to save this."
 		).format(owner)
 	return ""
 
@@ -1542,7 +1542,7 @@ def summarize_macro(name: str, force: int = 0) -> dict:
 		frappe.db.rollback()
 		frappe.log_error(title=f"jarvis macro summary dispatch failed: {doc.name}", message=traceback)
 		_abandon_summary(doc, conv.name, replaced=pending)
-		frappe.throw(_("The summary could not be started. Please try again in a few minutes."))
+		frappe.throw(_("The summary could not be started. Try again in a few minutes."))
 	# CDX-19: the site's turn queue was momentarily full, so the merge turn was NOT dispatched
 	# (its seed was cleaned up). Roll back the "pending" mark set above — there is no summary
 	# turn coming for it to wait on (get_macro_merge would poll pending forever otherwise).

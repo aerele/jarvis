@@ -52,6 +52,8 @@ const api = vi.hoisted(() => ({
 vi.mock("@/api", () => api);
 
 import UsageAdminPane from "./UsageAdminPane.vue";
+import TokenLimitDialog from "./TokenLimitDialog.vue";
+import { toast } from "frappe-ui";
 
 function weeklyUser() {
 	return {
@@ -134,5 +136,23 @@ describe("UsageAdminPane, token limit dialog", () => {
 			50000
 		);
 		expect(w.text()).toContain("50k monthly");
+	});
+});
+
+describe("TokenLimitDialog refusals", () => {
+	it.each([
+		["unknown_user", "This user was not found."],
+		["invalid_period", "That limit period is not accepted."],
+		["invalid_model", "That model is not available for usage limits."],
+		["something_else", "The usage limit was not saved."],
+	])("says what %s means instead of the code", async (reason, sentence) => {
+		toast.error.mockClear();
+		api.adminSetUserLimit.mockResolvedValueOnce({ ok: false, reason });
+		const w = mount(TokenLimitDialog, {
+			props: { modelValue: true, user: "a@example.test" },
+		});
+		await w.vm.save();
+		expect(toast.error.mock.calls[0][0]).toContain(sentence);
+		expect(toast.error.mock.calls[0][0]).not.toContain(reason);
 	});
 });

@@ -38,7 +38,7 @@ export function sendAgainOutcome(res, agentName = "Jarvis", observedRuns = {}) {
 			message: rejectionCopy(
 				res,
 				agentName,
-				"Couldn't send that again. Try once more in a moment."
+				"Your message was not sent again. Tap Send again to resend it."
 			).message,
 			maintenance: res?.reason === "maintenance",
 		};

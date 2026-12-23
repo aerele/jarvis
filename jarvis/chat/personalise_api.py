@@ -134,11 +134,14 @@ def _require_system_user() -> None:
 
 	user = frappe.session.user
 	if not user or user == "Guest":
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(_("Sign in to use Personalise."), frappe.PermissionError)
 	if user == "Administrator":
 		return
 	if frappe.db.get_value("User", user, "user_type") != "System User":
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("Your account cannot use Personalise. Ask your workspace admin for a desk user account."),
+			frappe.PermissionError,
+		)
 	require_jarvis_access(user)
 
 
@@ -308,7 +311,7 @@ def list_questions_page(
 	status = (status or "").strip()
 	if status:
 		if status not in _QUESTION_STATUSES:
-			frappe.throw(_("Invalid status filter."))
+			frappe.throw(_("That status filter is not accepted. Pick a status from the list."))
 		filters["status"] = status
 
 	search = (search or "").strip()[:_SEARCH_MAX]
@@ -390,7 +393,10 @@ def get_question(name: str) -> dict:
 		as_dict=True,
 	)
 	if not row:
-		frappe.throw(_("Question not found."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This question no longer exists. Go back to the list and pick another."),
+			frappe.DoesNotExistError,
+		)
 	if row.user != me:
 		frappe.throw(_("Not your question."), frappe.PermissionError)
 	if row.status == "Deleted":
@@ -421,7 +427,7 @@ def answer_question(
 	me = frappe.session.user
 	row = frappe.db.get_value(QUESTION, name, ["user", "status"], as_dict=True)
 	if not row:
-		frappe.throw(_("Question not found."))
+		frappe.throw(_("This question no longer exists. Go back to the list and pick another."))
 	if row.user != me:
 		frappe.throw(_("Not your question."), frappe.PermissionError)
 	if row.status == "Deleted":
@@ -467,7 +473,7 @@ def ignore_question(name: str) -> dict:
 	me = frappe.session.user
 	row = frappe.db.get_value(QUESTION, name, ["user", "status"], as_dict=True)
 	if not row:
-		frappe.throw(_("Question not found."))
+		frappe.throw(_("This question no longer exists. Go back to the list and pick another."))
 	if row.user != me:
 		frappe.throw(_("Not your question."), frappe.PermissionError)
 	if row.status == "Deleted":
@@ -491,7 +497,7 @@ def delete_question(name: str) -> dict:
 	me = frappe.session.user
 	owner_user = frappe.db.get_value(QUESTION, name, "user")
 	if not owner_user:
-		frappe.throw(_("Question not found."))
+		frappe.throw(_("This question no longer exists. Go back to the list and pick another."))
 	if owner_user != me:
 		frappe.throw(_("Not your question."), frappe.PermissionError)
 	frappe.db.set_value(QUESTION, name, "status", "Deleted", update_modified=False)
@@ -560,7 +566,10 @@ def _validate_and_resolve_attachment(file_url: str) -> str:
 			record_row = row.name
 	if record_row:
 		return record_row
-	frappe.throw(_("Not permitted."), frappe.PermissionError)
+	frappe.throw(
+		_("You do not have access to this file. Upload your own copy and add it again."),
+		frappe.PermissionError,
+	)
 
 
 def _extract_attachment_text(file_name: str | None) -> str:
@@ -767,7 +776,7 @@ def list_notes_page(
 	status = (status or "").strip()
 	if status:
 		if status not in _NOTE_STATUSES:
-			frappe.throw(_("Invalid status filter."))
+			frappe.throw(_("That status filter is not accepted. Pick a status from the list."))
 		filters["status"] = status
 
 	search = (search or "").strip()[:_SEARCH_MAX]

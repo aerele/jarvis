@@ -980,11 +980,12 @@ function save() {
 		try {
 			base = JSON.parse(raw);
 		} catch (e) {
-			advancedError.value = "Advanced JSON is not valid: " + e.message;
+			advancedError.value = `The advanced settings text has a mistake: ${e.message}. Fix it, then save.`;
 			return;
 		}
 		if (!base || typeof base !== "object" || Array.isArray(base)) {
-			advancedError.value = "Advanced JSON must be an object ({...}).";
+			advancedError.value =
+				"The advanced settings text must be inside curly brackets ({...}). Fix it, then save.";
 			return;
 		}
 	}

@@ -969,7 +969,7 @@ class TestSetEnabledUnsafeAttributes(_TriggersApiTestCase):
 		frappe.set_user(ADMIN_USER)
 		with self.assertRaises(frappe.ValidationError) as cm:
 			set_trigger_enabled(name, 1)
-		self.assertIn("Invalid Condition:", str(cm.exception))
+		self.assertIn("The condition has a mistake", str(cm.exception))
 		self.assertEqual(int(frappe.db.get_value(TRIGGER, name, "enabled")), 0)
 
 	def test_toggle_on_refuses_script_trigger_with_clean_script_and_bad_stored_condition(self):
@@ -978,7 +978,7 @@ class TestSetEnabledUnsafeAttributes(_TriggersApiTestCase):
 		frappe.set_user(ADMIN_USER)
 		with self.assertRaises(frappe.ValidationError) as cm:
 			set_trigger_enabled(name, 1)
-		self.assertIn("Invalid Condition:", str(cm.exception))
+		self.assertIn("The condition has a mistake", str(cm.exception))
 		self.assertEqual(int(frappe.db.get_value(TRIGGER, name, "enabled")), 0)
 
 	def test_toggle_on_llm_trigger_ignores_leftover_script_body(self):

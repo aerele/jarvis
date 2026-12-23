@@ -294,7 +294,7 @@ class JarvisTrigger(NotRenamable, Document):
 
 	def _validate_target_doctype(self):
 		if not self.target_doctype:
-			frappe.throw(_("Target DocType is required."))
+			frappe.throw(_("The record type is missing. Pick an existing record type from the list."))
 		self._check_doctype_usable(self.target_doctype)
 
 	def _check_doctype_usable(self, doctype, intake=False):
@@ -303,32 +303,41 @@ class JarvisTrigger(NotRenamable, Document):
 		denylist. ``intake`` only changes the wording."""
 		row = frappe.db.get_value("DocType", doctype, ["issingle", "istable"], as_dict=True)
 		if not row:
-			frappe.throw(_("DocType '{0}' does not exist.").format(doctype))
+			frappe.throw(
+				_(
+					"The record type {0} does not exist in your ERP. Pick an existing record type from the list."
+				).format(doctype)
+			)
 		if cint(row.issingle):
 			frappe.throw(
-				_("Triggers cannot target single DocTypes ('{0}' is a Single).").format(doctype)
+				_("{0} has only one record, so a trigger cannot watch it. Pick another record type.").format(
+					doctype
+				)
 				if not intake
-				else _("Intake cannot use single DocTypes ('{0}' is a Single).").format(doctype)
+				else _("{0} has only one record, so intake cannot use it. Pick another record type.").format(
+					doctype
+				)
 			)
 		if cint(row.istable):
 			frappe.throw(
 				_(
-					"Triggers cannot target child tables ('{0}'). Target the parent "
-					"DocType instead. Child rows ride its events."
+					"{0} is a part of another record, so a trigger cannot watch it. "
+					"Pick the main record type instead."
 				).format(doctype)
 				if not intake
-				else _("Intake cannot use child tables ('{0}'). Use the parent DocType instead.").format(
-					doctype
-				)
+				else _(
+					"{0} is a part of another record, so intake cannot use it. Pick the main record type instead."
+				).format(doctype)
 			)
 		if doctype in DENYLISTED_DOCTYPES:
 			frappe.throw(
 				_(
-					"Triggers on '{0}' are not allowed. They could loop on their own "
-					"logs or fire on internal plumbing."
+					"{0} is used only inside the system, so a trigger cannot watch it. Pick another record type."
 				).format(doctype)
 				if not intake
-				else _("Intake on '{0}' is not allowed. It is an internal DocType.").format(doctype)
+				else _(
+					"{0} is used only inside the system, so intake cannot use it. Pick another record type."
+				).format(doctype)
 			)
 		if intake and guards.refused_doctype(doctype):
 			# Drafts of config and access doctypes are live records, not drafts.
@@ -371,10 +380,8 @@ class JarvisTrigger(NotRenamable, Document):
 		if self.action_type == "LLM" and in_txn:
 			frappe.throw(
 				_(
-					"LLM actions run in the background after the save commits, so "
-					"they cannot attach to '{0}' (an in-transaction event). Use a "
-					"Script action to block a save, or pick a post-event like "
-					"After Save."
+					"AI actions run after saving, but '{0}' happens during the save. "
+					"Pick an event like After Save, or choose a script action instead."
 				).format("', '".join(in_txn))
 			)
 
@@ -386,7 +393,9 @@ class JarvisTrigger(NotRenamable, Document):
 		else:
 			self._validate_intake_record()
 		if not self.intake_target_doctype:
-			frappe.throw(_("Pick the DocType the drafts are created in."))
+			frappe.throw(
+				_("The record type for the drafts is missing. Pick an existing record type from the list.")
+			)
 		self._check_doctype_usable(self.intake_target_doctype, intake=True)
 		intake_spec.validate(intake_spec.load(self))
 		self._check_intake_duplicates()
@@ -439,7 +448,12 @@ class JarvisTrigger(NotRenamable, Document):
 		a DocType another rule watches back) would queue the same photo again."""
 		record, target = self.intake_record_doctype, self.intake_target_doctype
 		if record == target:
-			frappe.throw(_("The drafts cannot be the same DocType as the records being watched."))
+			frappe.throw(
+				_(
+					"Saving a draft of {0} would start this rule again, over and over. "
+					"Pick a different record type for the drafts."
+				).format(record)
+			)
 		if not cint(self.enabled):
 			return
 		# System context: rules are site-wide.
@@ -480,7 +494,7 @@ class JarvisTrigger(NotRenamable, Document):
 	def _validate_intake_record(self):
 		doctype = self.intake_record_doctype
 		if not doctype:
-			frappe.throw(_("Record DocType is required."))
+			frappe.throw(_("The record type is missing. Pick an existing record type from the list."))
 		self._check_doctype_usable(doctype, intake=True)
 		meta = frappe.get_meta(doctype)
 		for fieldname in (self.intake_status_field, self.intake_link_field):
@@ -531,7 +545,11 @@ class JarvisTrigger(NotRenamable, Document):
 			# fieldname) fall through to the throw below and are still rejected.
 			pass
 		except Exception as e:
-			frappe.throw(_("Invalid Condition: {0}").format(str(e)))
+			frappe.throw(
+				_("The condition has a mistake, so it was not saved. Fix it, then save. Details: {0}").format(
+					str(e)
+				)
+			)
 
 	def _unsafe_check_due(self, field: str) -> bool:
 		"""Whether the sandbox-attribute check must run on ``field`` for this save.
@@ -558,7 +576,7 @@ class JarvisTrigger(NotRenamable, Document):
 		for field in fields:
 			if field == "condition":
 				code, mode = (self.condition or "").strip(), "eval"
-				lead_in, title = _("Invalid Condition:"), _("Condition cannot run")
+				lead_in, title = _("The condition has a mistake:"), _("Condition cannot run")
 			elif field == "script_body":
 				if self.action_type != "Script":
 					continue  # leftover body of a non-Script trigger is not code
@@ -600,10 +618,8 @@ class JarvisTrigger(NotRenamable, Document):
 		):
 			frappe.throw(
 				_(
-					"A Script action runs a Server Script with full privileges, so it "
-					"needs the Script Manager role and permission to create Server "
-					"Scripts. Use an LLM action, or ask an administrator to set up the "
-					"Script trigger."
+					"Your role cannot create scripts, so this script action was refused. Use an AI action, "
+					"or ask your workspace admin to set up the script action."
 				),
 				frappe.PermissionError,
 			)
@@ -615,9 +631,8 @@ class JarvisTrigger(NotRenamable, Document):
 		if not is_safe_exec_enabled():
 			frappe.throw(
 				_(
-					"Server scripts are not enabled on this bench "
-					"(server_script_enabled). Deterministic trigger actions need "
-					"it; LLM actions work without it."
+					"Scripts are turned off in your ERP. AI actions still work. Choose an AI action, "
+					"or ask your workspace admin to turn on server scripts."
 				)
 			)
 		from frappe.utils.safe_exec import FrappeTransformer
@@ -628,14 +643,20 @@ class JarvisTrigger(NotRenamable, Document):
 		except Exception as e:
 			# Frappe core only msgprint-warns on Server Script compile errors;
 			# a trigger script that cannot compile can never run, so throw.
-			frappe.throw(_("Script does not compile: {0}").format(str(e)))
+			frappe.throw(
+				_("The script has a mistake, so it was not saved. Fix it, then save. Details: {0}").format(
+					str(e)
+				)
+			)
 		if self._unsafe_check_due("script_body"):
 			self.check_unsafe_attributes(("script_body",))
 
 	def _validate_llm(self):
 		instruction = (self.llm_instruction or "").strip()
 		if not instruction:
-			frappe.throw(_("LLM instruction is required for an LLM action."))
+			frappe.throw(
+				_("An AI action needs an instruction that says what to do. Type the instruction, then save.")
+			)
 		if len(instruction) > MAX_LLM_INSTRUCTION_LEN:
 			frappe.throw(_("LLM instruction must be at most {0} characters.").format(MAX_LLM_INSTRUCTION_LEN))
 		self.llm_instruction = instruction

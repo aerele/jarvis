@@ -27,11 +27,11 @@ export function sendRefusalMessage(reason, brandName = "Jarvis", envelope) {
     return `A new ${brand} version is required. Please ask your administrator to update.`;
   }
   if (reason === "maintenance") {
-    return `${brand} is upgrading and will be back shortly.`;
+    return `${brand} is paused for an upgrade. Wait a few minutes, then send your message again.`;
   }
   return (
     refusalCopy(reason, brand, envelope) ||
-    "That couldn't be sent. Please try again."
+    "Your message was not sent and the server gave no reason. Try again once. If it fails again, report the problem."
   );
 }
 

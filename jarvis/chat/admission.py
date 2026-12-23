@@ -74,7 +74,7 @@ QUEUED_MAX_AGE_S = 15 * 60
 
 # Durable transcript marker copy (SUXI-4).
 USER_CANCEL_REASON = "You cancelled this message before it was answered."
-AGE_OUT_REASON = "Waited too long in the queue and was cancelled. Please try again."
+AGE_OUT_REASON = "Waited too long in the queue and was cancelled. Send your message again."
 
 # Crashed-enqueue guard: a dispatching turn whose enqueue was lost is returned
 # to the queue after this many seconds. Deliberately >> the worker turn timeout

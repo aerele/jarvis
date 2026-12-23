@@ -53,7 +53,9 @@ def _owned(conversation):
 
 	doc = frappe.get_doc(CONV, conversation)
 	if doc.owner != frappe.session.user:
-		frappe.throw(_("Not permitted"), frappe.PermissionError)
+		frappe.throw(
+			_("This file belongs to another user. Ask its owner to share it."), frappe.PermissionError
+		)
 	require_legacy_conversation(conversation)
 	if not doc.file_box:
 		frappe.throw(_("Not a File Box conversation"))
@@ -126,7 +128,9 @@ def _check_reference(conversation, message, item, file_url):
 		"Jarvis Chat Message", message, ["conversation", "role", "canvas"], as_dict=True
 	)
 	if not msg or msg.conversation != conversation or msg.role != "user":
-		frappe.throw(_("Not permitted"), frappe.PermissionError)
+		frappe.throw(
+			_("This file is not part of this chat. Reload the page, then try again."), frappe.PermissionError
+		)
 	try:
 		canvas = json.loads(msg.canvas or "[]")
 	except (TypeError, ValueError):
@@ -188,7 +192,9 @@ def _referenced_file(conversation, message, item, file_url, *, lock=True, meta=N
 		)
 		file = rows[0] if rows else None
 	if not file or not frappe.has_permission("File", "read", doc=file.name):
-		frappe.throw(_("Not permitted"), frappe.PermissionError)
+		frappe.throw(
+			_("You do not have access to this file. Ask an admin for read access."), frappe.PermissionError
+		)
 	if file.attached_to_name:
 		if file.attached_to_doctype != CONV or file.attached_to_name != conversation:
 			frappe.throw(

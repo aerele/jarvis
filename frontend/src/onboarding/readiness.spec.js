@@ -551,7 +551,7 @@ describe("replaced-site banner", () => {
 	});
 
 	it("still explains itself without a destination", () => {
-		expect(replacedBanner({ replaced: true }).message).toContain("another site");
+		expect(replacedBanner({ replaced: true }).message).toContain("another ERP");
 	});
 
 	it("stays silent when nothing moved", () => {

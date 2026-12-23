@@ -1828,7 +1828,7 @@ class TestAgentsMarketplace(unittest.TestCase):
 			frappe.set_user("Administrator")
 			admin_client.post_agent_run = orig_run
 
-		self.assertIn("run-as user", str(ctx.exception))
+		self.assertIn("No user is chosen", str(ctx.exception))
 		# Refused BEFORE anything is written — no orphan conversation, no orphan Run.
 		self.assertEqual(frappe.db.count("Jarvis Conversation"), convs_before)
 		self.assertEqual(frappe.get_all(RUN, filters={"installation": inst_name}, pluck="name"), [])
@@ -1848,7 +1848,7 @@ class TestAgentsMarketplace(unittest.TestCase):
 			frappe.set_user("Administrator")
 			admin_client.post_agent_run = orig_run
 
-		self.assertIn("run-as user", str(ctx.exception))
+		self.assertIn("No user is chosen", str(ctx.exception))
 		self.assertEqual(frappe.get_all(RUN, filters={"installation": inst_name}, pluck="name"), [])
 
 	def test_scheduler_refuses_blank_run_as_user_and_consumes_the_slot(self):
