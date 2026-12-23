@@ -889,7 +889,11 @@ describe("RoutineRunDrawer: Right or Wrong for a try", () => {
 	});
 
 	it("says plainly when the try found nothing to act on, and offers no verdict for a real run", async () => {
-		const empty = await open(finished({ changes: [], changes_total: 0, notices: [] }));
+		const empty = await open(
+			finished({ will: ["Create ToDo"], changes: [], changes_total: 0, notices: [] })
+		);
+		const readOnly = await open(finished({ will: [], changes: [], changes_total: 0 }));
+		expect(readOnly.find("[data-try-empty]").exists()).toBe(false);
 		expect(empty.find("[data-try-empty]").text()).toContain("found nothing to act on");
 		expect((await open(finished())).find("[data-try-empty]").exists()).toBe(false);
 		expect((await open(run("completed"))).find("[data-try-verdict]").exists()).toBe(false);

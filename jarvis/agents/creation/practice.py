@@ -36,6 +36,8 @@ WRITE_STEPS = {
 FAILED_STATUSES = ("failed", "stopped")
 STEP_STATE = {"ok": "ok", "error": "wrong"}
 TRY_FIRST = "Try it once first. This routine makes changes on its own."
+# write steps the runner always asks about, whatever "Ask me first" says (``runner._prepare``)
+ALWAYS_ASKS = ("erp.send_email",)
 
 
 # -- storage ------------------------------------------------------------------- #
@@ -243,11 +245,15 @@ def mark_try(routine: str, run: str, verdict: str) -> dict:
 # -- the rule: a routine that acts by itself needs one try marked right -------- #
 def acts_by_itself(steps, ask_first) -> bool:
 	"""It makes a change or sends something with no question first: a write step
-	(``step_registry.WRITE_STEPS``) and "Ask me first" off. The same pair the agent's routine
-	list words with ``step_words.changes_words``."""
+	(``step_registry.WRITE_STEPS``) and "Ask me first" off, the pair the agent's routine list words
+	with ``step_words.changes_words``. An email step is left out: the runner asks before every
+	mail whatever the setting (W70, ``alwaysAsks`` on the routine page). An app change stays in:
+	"apps by itself" can let it run with no question."""
 	from jarvis.agents import step_registry
 
-	return not cint(ask_first) and any((s.get("step") in step_registry.WRITE_STEPS) for s in steps or [])
+	return not cint(ask_first) and any(
+		s.get("step") in step_registry.WRITE_STEPS and s.get("step") not in ALWAYS_ASKS for s in steps or []
+	)
 
 
 def try_passed(item: dict | None, version) -> bool:
@@ -282,14 +288,17 @@ def switch_on_refusal(doc) -> str:
 	before = doc.get_doc_before_save()
 	if not before:
 		return ""  # a new routine is saved off
-	if cint(before.enabled):
-		same = acts_by_itself(before.get("steps"), before.ask_first) and _writes(before) == _writes(doc)
-		return "" if same else TRY_FIRST
 	raw = frappe.db.get_value(AGENT, doc.agent, "practice_json") if doc.agent else None
 	item = next(
 		(i for i in _data(frappe._dict(practice_json=raw))["routines"] if i.get("routine") == doc.name), None
 	)
-	return "" if try_passed(item, before.get("version")) else TRY_FIRST
+	passed = try_passed(item, before.get("version"))
+	if cint(before.enabled):
+		# Kept on: the same writes as before are fine when it already acted by itself, or when the
+		# version before this save was tried and marked right (a try never asks, so it showed them).
+		same = _writes(before) == _writes(doc)
+		return "" if same and (acts_by_itself(before.get("steps"), before.ask_first) or passed) else TRY_FIRST
+	return "" if passed else TRY_FIRST
 
 
 def try_state(item: dict | None, routine: str, row=None) -> dict:
@@ -336,6 +345,8 @@ def set_included(agent: str, routine: str, on: bool) -> None:
 	off: a draft never runs it. Its mark stays: it counts only for the version that was tried."""
 	row = _own_draft(agent)
 	data = _data(row)
+	if frappe.db.get_value("Jarvis Routine", routine, "routine_owner") != frappe.session.user:
+		frappe.throw(_("This routine was not found on the agent."), frappe.PermissionError)
 	item = next((i for i in data["routines"] if i.get("routine") == routine), None)
 	if item is None:
 		if not on:
@@ -382,10 +393,34 @@ def hold_of(state: dict | None, routine: str, enabled: int) -> dict | None:
 
 
 def _item(data: dict, routine: str) -> dict:
-	for item in data["routines"]:
-		if item.get("routine") == routine:
-			return item
+	"""The practice item of ``routine``, only when the session user owns that routine."""
+	if routine and routine in _mine(data):
+		for item in data["routines"]:
+			if item.get("routine") == routine:
+				return item
 	frappe.throw(_("This routine was not found on the agent."), frappe.PermissionError)
+
+
+def _mine(data: dict) -> set:
+	"""The routines of the list the session user owns. A shared agent's list also holds the tries
+	of the people it is shared with: nobody reads or changes another person's item or run."""
+	names = [i["routine"] for i in data["routines"] if i.get("routine")]
+	if not names:
+		return set()
+	# system context: only the names the session user owns come back
+	return set(
+		frappe.get_all(
+			"Jarvis Routine",
+			filters={"name": ["in", names], "routine_owner": frappe.session.user},
+			pluck="name",
+		)
+	)
+
+
+def _own_items(data: dict) -> list[dict]:
+	"""The items of the session user's own routines, plus plan rows saved with no routine."""
+	mine = _mine(data)
+	return [i for i in data["routines"] if not i.get("routine") or i["routine"] in mine]
 
 
 # -- the report ---------------------------------------------------------------- #
@@ -395,11 +430,12 @@ def report(agent: str) -> dict:
 	data = _data(row)
 	setup = _setup_for(agent, user)
 	rows = _plan_rows(_setups_for(agent, user))
-	routines = [_routine_report(item, _row_of(rows, item), user) for item in data["routines"]]
+	own = {"routines": _own_items(data)}
+	routines = [_routine_report(item, _row_of(rows, item), user) for item in own["routines"]]
 	running = any(r["running"] for r in routines if r["enabled"])
-	started = any(i.get("run") for i in _on(data))
+	started = any(i.get("run") for i in _on(own))
 	error = data.get("error")
-	status = "error" if error else "running" if running else "done" if (started or not _on(data)) else "none"
+	status = "error" if error else "running" if running else "done" if (started or not _on(own)) else "none"
 	return {
 		"status": status,
 		"error": error or None,
@@ -410,9 +446,9 @@ def report(agent: str) -> dict:
 		"reads_as": _reads_as(user, setup),
 		"will_not": _will_not(setup),
 		"routines": [{k: v for k, v in r.items() if k != "running"} for r in routines],
-		"chat_open": _chat_open(data),
-		"routines_on": len(_on(data)),
-		"routines_right": len([r for r in _on(data) if r.get("verdict") == "right"]),
+		"chat_open": _chat_open(own),
+		"routines_on": len(_on(own)),
+		"routines_right": len([r for r in _on(own) if r.get("verdict") == "right"]),
 	}
 
 

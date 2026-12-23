@@ -13,7 +13,7 @@ import frappe
 from jarvis.agents import api_agents, api_routines, routine_store, self_routines
 from jarvis.agents.creation import practice
 from jarvis.tests import test_agents_self_routines as sr
-from jarvis.tests._user_agent_helpers import DOCTYPE, OWNER, _as
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 
 ROUTINE = "Jarvis Routine"
 RUN = "Jarvis Routine Run"
@@ -37,12 +37,17 @@ class TryRuleCase(sr.SelfRoutineCase):
 	def acting(self, title="Acts alone", agent=None, **values) -> str:
 		return self.routine(OWNER, title, agent=agent, steps=[READ, WRITE], **values)
 
-	def tried_right(self, routine: str) -> str:
-		"""The owner tries it from her screen, the try ends, and she marks it right."""
-		with _as(OWNER):
+	def tried(self, routine: str, user=OWNER) -> str:
+		"""``user`` tries her routine from her screen and the try ends."""
+		with _as(user):
 			run = api_routines.try_routine(routine)["data"]["name"]
 		frappe.db.set_value(RUN, run, "status", "completed")
-		with _as(OWNER):
+		return run
+
+	def tried_right(self, routine: str, user=OWNER) -> str:
+		"""The owner tries it from her screen, the try ends, and she marks it right."""
+		run = self.tried(routine, user)
+		with _as(user):
 			api_routines.mark_try(routine, run, "right")
 		return run
 
@@ -106,13 +111,17 @@ class TestAPassAndItsVersion(TryRuleCase):
 		with self.assertRaisesRegex(frappe.ValidationError, REFUSED):
 			self.switch_on(name)
 
-	def test_an_on_routine_cannot_be_made_to_act_by_itself_without_a_new_try(self):
-		"""Ask me first going off on a routine that is on would skip the rule."""
+	def test_an_on_routine_is_made_to_act_by_itself_only_after_a_try_marked_right(self):
+		"""Ask me first going off on a routine that is on would skip the rule; a passed try opens it."""
 		name = self.acting("Asks then not", ask_first=1)
 		self.switch_on(name)
 		with self.assertRaisesRegex(frappe.ValidationError, REFUSED):
 			routine_store.save_routine({"ask_first": 0}, owner=OWNER, name=name)
 		self.assertEqual(frappe.db.get_value(ROUTINE, name, "ask_first"), 1)
+		# after a try of what it writes marked right, the same change goes through and it stays on
+		self.tried_right(name)
+		routine_store.save_routine({"ask_first": 0}, owner=OWNER, name=name)
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, ["ask_first", "enabled"]), (0, 1))
 
 
 class TestDraftAndGoLive(TryRuleCase):
@@ -152,3 +161,36 @@ class TestDraftAndGoLive(TryRuleCase):
 			for i in json.loads(frappe.db.get_value(DOCTYPE, self.draft.name, "practice_json"))["routines"]
 		}
 		self.assertEqual((items[first]["run"], items[second]["verdict"]), ("RUN-ONE", "right"))
+
+
+class TestTriesStayWithTheirOwner(TryRuleCase):
+	def test_on_a_shared_agent_nobody_marks_reads_or_switches_on_another_persons_routine(self):
+		"""The agent's list holds the tries of everyone it is shared with: the agent's owner must not
+		see or mark a sharer's try, and nobody passes the rule with another person's run."""
+		mine = self.acting("Owner's own")
+		run_a = self.tried(mine)
+		theirs = self.routine(OTHER, "Sharer's own", steps=[READ, WRITE])
+		self.tried_right(theirs, OTHER)
+		with _as(OTHER):
+			with self.assertRaises(frappe.PermissionError):
+				api_routines.mark_try(mine, run_a, "right")
+			with self.assertRaisesRegex(frappe.ValidationError, "not a try of this routine"):
+				api_routines.mark_try(theirs, run_a, "right")
+			with self.assertRaises(frappe.PermissionError):
+				api_routines.set_routine_enabled(mine, 1)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "needs_practice", 1)
+		with _as(OWNER):
+			shown = {r["routine"] for r in practice.report(self.agent.name)["routines"]}
+			self.assertNotIn(theirs, shown)
+			for call in (
+				lambda: practice.mark(self.agent.name, theirs, "wrong"),
+				lambda: practice.start(self.agent.name, theirs),
+				lambda: practice.turn_off(self.agent.name, theirs),
+			):
+				with self.assertRaises(frappe.PermissionError):
+					call()
+		items = {
+			i["routine"]: i
+			for i in json.loads(frappe.db.get_value(DOCTYPE, self.agent.name, "practice_json"))["routines"]
+		}
+		self.assertEqual(items[theirs]["verdict"], "right")

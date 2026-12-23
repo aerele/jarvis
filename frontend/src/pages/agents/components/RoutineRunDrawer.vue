@@ -319,7 +319,8 @@ const isFinishedTest = computed(
 // A try that found nothing to change or send: Right still counts, the view says it proves little.
 const tryEmpty = computed(() => {
 	const t = (props.run && props.run.test) || {};
-	return !t.changes_total && !(t.notices || []).length;
+	// only a routine with a change step: a read-only routine never has anything to change
+	return !!(t.will || []).length && !t.changes_total && !(t.notices || []).length;
 });
 const drafts = computed(() => (props.run && props.run.drafts) || []);
 // A draft of a doctype with an approval workflow (or kept by an older run) is opened, not submitted here.
