@@ -135,7 +135,7 @@ export function newStep(type, steps, index, startKind) {
 			input_from: fed,
 			for_each: !!from && ["erp.list", "check.rule", "check.exists"].includes(from.step),
 			output_schema: schemaOf(["message"]),
-			validators: fed.startsWith("context.") ? [FOUND_RULE] : [],
+			validators: [],
 		}),
 		"check.rule": () => ({ rule: "required_fields", fields: [], input_from: fed }),
 		"check.exists": () => ({
@@ -276,9 +276,14 @@ export const words = (key) => {
 };
 
 // Before a save: a think step whose text feeds a change must repeat the record's ID and pass the
-// names check, or the engine refuses the change. Only over records a step read.
+// names check, or the engine refuses the change. A text about what started the run (a web call, an
+// app's message) has no record: each value must be found in that text instead.
 export function prepare(steps) {
 	const out = steps.map((s) => ({ ...s, params: { ...s.params } }));
+	// "found in the text" judges only what started the run, so it goes when the step reads a step
+	for (const s of out.filter((x) => x.step === "think.json" && !fromStart(x)))
+		if ((s.params.validators || []).includes(FOUND_RULE))
+			s.params.validators = s.params.validators.filter((v) => v !== FOUND_RULE);
 	for (const change of out.filter(isChange)) {
 		let ref = sourceRef(change);
 		for (let hop = 0; ref && hop < out.length; hop += 1) {
@@ -306,13 +311,17 @@ export function prepare(steps) {
 							  },
 					},
 				};
-			}
+			} else if (s.step === "think.json" && fromStart(s))
+				out[i].params.validators = [
+					...new Set([...(s.params.validators || []), FOUND_RULE]),
+				];
 			ref = sourceRef(s);
 		}
 	}
 	return out;
 }
 
+const fromStart = (s) => String(s.params.input_from || "").startsWith("context");
 const sourceRef = (s) => s.params.values_from || s.params.input_from || "";
 
 // ── what a step hands on ────────────────────────────────────────────────────────────────

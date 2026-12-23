@@ -68,7 +68,7 @@
 <script setup>
 // The conditions of a read as rows: field, test, value. The rows live here while the person types;
 // the stored filters change only when every row is complete (`ready` tells the page).
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Button, Combobox, Select } from "frappe-ui";
 import StartRowValue from "@/pages/agents/components/StartRowValue.vue";
 import DayValue from "./DayValue.vue";
@@ -124,4 +124,6 @@ watch(
 	},
 	{ immediate: true }
 );
+// a half-filled row goes with this form, so it must not hold the page's Save shut
+onBeforeUnmount(() => emit("ready", true));
 </script>

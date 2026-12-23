@@ -77,7 +77,7 @@ describe("what is saved", () => {
 		expect(think.validators).toEqual(["names_and_numbers_from_input"]);
 	});
 
-	it("adds neither to a text that is only told, nor to one read from outside text", () => {
+	it("judges a text from outside against that text, and one only told not at all", () => {
 		const told = build("erp.list", "think.json", "notify.owner");
 		told[0].params.doctype = "ToDo";
 		expect(toServer(told)[1].params.validators).toEqual([]);
@@ -85,6 +85,14 @@ describe("what is saved", () => {
 		call.push(newStep("erp.create_draft", call, 1, "webhook"));
 		expect(toServer(call)[0].params.validators).toEqual(["found_in_text"]);
 		expect(toServer(call)[0].params.output_schema.required).toEqual(["message"]);
+		// a summary uses its own words, so without a change it is not judged
+		expect(toServer(call.slice(0, 1))[0].params.validators).toEqual([]);
+	});
+
+	it("drops the found-in-text check when the step reads another step now", () => {
+		const steps = build("erp.list", "think.json");
+		steps[1].params.validators = ["found_in_text", "max_length:200"];
+		expect(toServer(steps)[1].params.validators).toEqual(["max_length:200"]);
 	});
 
 	it("hides the added ID when the routine is opened again", () => {

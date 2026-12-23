@@ -10,9 +10,10 @@
 			<AgentAvatar v-if="agentRow" :avatar="agentRow.avatar" size="sm" />
 			<span class="shrink-0 text-base text-ink-gray-7">{{ agentName }}</span>
 			<span class="text-ink-gray-5">/</span>
-			<input
+			<TextInput
 				v-model="title"
-				class="h-7 min-w-0 max-w-72 flex-1 rounded border-0 bg-transparent px-1.5 text-base font-semibold text-ink-gray-9 hover:bg-surface-gray-2 focus:bg-surface-gray-2 focus:ring-0"
+				class="min-w-0 max-w-72 flex-1 font-semibold"
+				variant="ghost"
 				aria-label="Routine name"
 				data-title
 				maxlength="140"
@@ -211,7 +212,15 @@
 // and its own address work at once. Steps are saved together; a refused save marks the step.
 import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRouter } from "vue-router";
-import { Button, FeatherIcon, Switch, TabButtons, toast } from "frappe-ui";
+import {
+	Button,
+	FeatherIcon,
+	Switch,
+	TabButtons,
+	TextInput,
+	confirmDialog,
+	toast,
+} from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import JvSpinner from "@/components/JvSpinner.vue";
 import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
@@ -393,7 +402,6 @@ watch(startOpen, (isOpen) => {
 });
 
 function select(key) {
-	ready.value = ready.value || !current.value;
 	selected.value = key;
 	picking.value = -1;
 }
@@ -506,9 +514,24 @@ function openRun(r) {
 }
 watch(runOpen, (isOpen) => !isOpen && refresh());
 
-const LEAVE = "Your changes are not saved. Leave this page?";
 const back = () => router.push({ name: "AgentsList", query: { agent: props.agent } });
-onBeforeRouteLeave(() => !dirty.value || window.confirm(LEAVE));
+onBeforeRouteLeave((to, from, next) => {
+	if (!dirty.value) return next();
+	let decided = false;
+	confirmDialog({
+		title: "Leave without saving?",
+		message: "Your changes to this routine will be lost.",
+		onConfirm: ({ hideDialog }) => {
+			decided = true;
+			hideDialog();
+			next();
+		},
+		onCancel: () => {
+			if (!decided) next(false);
+			decided = true;
+		},
+	});
+});
 const guard = (e) => dirty.value && e.preventDefault();
 onMounted(() => {
 	window.addEventListener("beforeunload", guard);
