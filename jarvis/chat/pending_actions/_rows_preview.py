@@ -188,16 +188,20 @@ def add_summary(card: dict, docs: list) -> None:
 	types = {d.get("doctype") for d in docs if isinstance(d, dict)}
 	if len(types) != 1 or len(docs) != len(card["records"]):
 		return
-	meta = frappe.get_meta(types.pop())
-	grand = meta.get_field("grand_total")
-	values = [d.get("values") or {} for d in docs]
+	from jarvis.chat import confirm_card
+
+	meta = confirm_card._meta(types.pop())
+	grand = meta.get_field("grand_total") if meta else None
+	if not grand:
+		return  # not totalled, or a DocType that does not exist: the card is drawn as before
+	values = [d.get("values") if isinstance(d.get("values"), dict) else {} for d in docs]
 
 	def pick(names):
 		return next((f for f in names if meta.get_field(f) and any(v.get(f) for v in values)), None)
 
 	party = pick(_PARTY)
 	lines = pick([df.fieldname for df in meta.get_table_fields()])
-	if not grand or grand.fieldtype != "Currency" or not party or not lines:
+	if grand.fieldtype != "Currency" or not party or not lines:
 		return
 	date = pick(_DATES)
 	from jarvis.chat._record_summary import value_row
