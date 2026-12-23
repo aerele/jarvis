@@ -13,6 +13,7 @@ import frappe
 
 from jarvis import _failure_kind
 from jarvis.exceptions import InvalidArgumentError
+from jarvis.tools._secret_guard import is_secret_doctype
 
 _MAX_LIMIT = 20
 
@@ -85,8 +86,9 @@ def _resolve_one(field: str, target_dt: str, value: str, limit: int) -> dict:
 		"status": "missing",
 		"candidates": [],
 	}
-	# Don't turn this into an existence oracle over doctypes the user can't read.
-	if not frappe.has_permission(target_dt, ptype="read"):
+	# Don't turn this into an existence oracle over doctypes the user can't read, or
+	# over credentials doctypes (a Bearer Token is named by its token).
+	if is_secret_doctype(target_dt) or not frappe.has_permission(target_dt, ptype="read"):
 		rec["status"] = "unchecked"
 		return rec
 	try:
