@@ -256,7 +256,7 @@
 											:label="KIND_LABEL[a.kind]"
 										/>
 										<Badge
-											v-if="a.kind === 'held' || a.kind === 'chat'"
+											v-if="['held', 'chat', 'whatsapp'].includes(a.kind)"
 											variant="subtle"
 											theme="gray"
 											:label="actionRowType(a)"
@@ -459,6 +459,13 @@
 						/>
 						<PendingChatDetail
 							v-else-if="selectedKind === 'chat'"
+							:key="selectedKey"
+							ref="actionDetail"
+							:name="selectedName"
+							:on-decided="settleSelected"
+						/>
+						<WhatsappDraftDetail
+							v-else-if="selectedKind === 'whatsapp'"
 							:key="selectedKey"
 							ref="actionDetail"
 							:name="selectedName"
@@ -938,6 +945,7 @@ import {
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import PendingActionDetail from "@/pages/approvals/PendingActionDetail.vue";
 import PendingChatDetail from "@/pages/approvals/PendingChatDetail.vue";
+import WhatsappDraftDetail from "@/pages/approvals/WhatsappDraftDetail.vue";
 import SheetDetail from "@/pages/approvals/SheetDetail.vue";
 import WikiProposalDetail from "@/pages/approvals/WikiProposalDetail.vue";
 import IntakeReviewDetail from "@/pages/approvals/IntakeReviewDetail.vue";
@@ -1071,9 +1079,10 @@ const KIND_LABEL = {
 	held: "New record",
 	sheet: "Approval sheet",
 	chat: "Chat action",
+	whatsapp: "WhatsApp draft",
 	wiki: "Wiki note",
 };
-const KIND_THEME = { held: "gray", sheet: "gray", chat: "blue", wiki: "gray" };
+const KIND_THEME = { held: "gray", sheet: "gray", chat: "blue", whatsapp: "green", wiki: "gray" };
 const actionsOpen = ref(true);
 const isPending = computed(() => (filters.status || "Pending") === "Pending");
 // Pending view only; search narrows the rows (and their type counts), then the type
@@ -1200,7 +1209,7 @@ const railRows = computed(() => {
 // the seed sits outside the server's filtered total - count it explicitly
 const railTotal = computed(() => total.value + (railRows.value.length - rows.value.length));
 
-// A decision row's selection: "held:<pa>" | "sheet:<pa>" | "chat:<pa>" | "wiki:<ar>".
+// A decision row's selection: "held:<pa>" | "sheet:<pa>" | "chat:<pa>" | "whatsapp:<pa>" | "wiki:<ar>".
 // selectedId stays AR-only, so a PA name never reaches get_approval, docmeta or
 // comments.
 const selectedKey = ref("");
