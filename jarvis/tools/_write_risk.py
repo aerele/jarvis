@@ -152,6 +152,8 @@ _ARG_SENSITIVE = {
 	# template mapping decides what every WhatsApp message says.
 	"Jarvis WhatsApp Settings": "settings",
 	"Jarvis WhatsApp Template": "settings",
+	# Which phone number acts as which user.
+	"Jarvis WhatsApp User": "access",
 }
 
 # Skills and learned skills: what later chats are told to do, and who is told it.
