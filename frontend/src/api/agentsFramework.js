@@ -152,6 +152,21 @@ export const getRecordFields = (name, doctype) =>
 	name && name.proposal
 		? post(RE + "get_proposal_record_fields", { proposal: name.proposal, doctype })
 		: post(RE + "get_record_fields", { name, doctype });
+// The "Run a report" form; `name` as in getRecordFields.
+const pageOf = (name) => (name && name.proposal ? { proposal: name.proposal } : { name });
+// -> [{name, about}]
+export const searchReports = (name, query) =>
+	post(RE + "search_reports", { ...pageOf(name), query });
+// -> {report, slow, total, filters: [{fieldname, label, kind, reqd, start, options?, default, link_doctype?, type_from?}]}
+export const getReportSettings = (name, report) =>
+	post(RE + "get_report_settings", { ...pageOf(name), report });
+// Runs the report once. -> {columns: [{fieldname, label, kind}], problem}
+export const getReportColumns = (name, report, filters) =>
+	post(RE + "get_report_columns", {
+		...pageOf(name),
+		report,
+		filters: JSON.stringify(filters || {}),
+	});
 // A new routine the agent proposed in chat, not made yet.
 // -> {editor: EditorDTO, lists, start: StartDTO, saved_as}; saved_as names the routine once saved
 export const getRoutineProposal = (proposal) => post(RE + "get_routine_proposal", { proposal });

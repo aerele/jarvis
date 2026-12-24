@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import frappe
 
-from jarvis.agents import step_registry
+from jarvis.agents import api_routine_editor as editor
+from jarvis.agents import report_forms, step_registry, step_words
 from jarvis.agents.builder import write_scope
 from jarvis.agents.site_templates import api, modules, reach, strip
 from jarvis.agents.steps import report as report_step
@@ -123,6 +124,50 @@ class TestReportStep(_Base):
 		before = frappe.db.count("Prepared Report")
 		self.assertEqual(self.output(self.run_now(routine))["totals"], {"due": TOTAL})
 		self.assertEqual(frappe.db.count("Prepared Report"), before)
+
+	def test_the_form_gives_the_columns_and_never_a_line(self):
+		# Catches: a line of the report on the page, or a run that ignores the day and the filters.
+		name = self.routine(self.step())
+		with _as(OWNER):
+			out = editor.get_report_columns(self.report, {"from_line": 119}, name=name)["data"]
+			none = editor.get_report_columns(self.report, {}, name=name)["data"]
+		self.assertEqual(
+			[(c["fieldname"], c["label"], c["kind"]) for c in out["columns"]],
+			[("party", "Party", "text"), ("due", "Due", "number")],
+		)
+		self.assertNotIn("Party 119", json.dumps(out))
+		self.assertEqual(none["columns"], [])
+		self.assertTrue(none["problem"])
+
+	def test_the_form_offers_only_reports_the_person_may_run(self):
+		shut = self.make_report(roles=[{"role": "Accounts Manager"}])
+		off = self.make_report(disabled=1)
+		name = self.routine(self.step())
+		with _as(OWNER):
+			found = {r["name"] for r in editor.search_reports(name=name, query="AF due")["data"]}
+			for call in (editor.get_report_settings, editor.get_report_columns):
+				with self.subTest(call=call.__name__), self.assertRaises(frappe.PermissionError):
+					call(shut, name=name)
+		self.assertIn(self.report, found)
+		self.assertFalse(found & {shut, off})
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			editor.search_reports(name=name)
+
+	def test_the_form_reads_the_filters_a_standard_report_declares(self):
+		# Catches: a list, a choice or a "record type named by another filter" shown as plain text.
+		found = report_forms.settings("Accounts Payable Summary", "Administrator")
+		by = {f["fieldname"]: f for f in found["filters"]}
+		self.assertEqual((by["company"]["kind"], by["company"]["link_doctype"]), ("link", "Company"))
+		self.assertEqual((by["report_date"]["kind"], by["report_date"]["start"]), ("date", "{{today}}"))
+		self.assertEqual([o["value"] for o in by["ageing_based_on"]["options"]], ["Posting Date", "Due Date"])
+		self.assertEqual((by["party"]["kind"], by["party"]["type_from"]), ("many", "party_type"))
+		self.assertIsNone(by["cost_center"]["start"])
+
+	def test_the_sentence_names_every_picked_value_of_a_list_filter(self):
+		# Catches: a list of two values read as a test and its value ("cost_center A B").
+		params = {"report": self.report, "fields": ["party"], "filters": {"cost_center": ["A", "B"]}}
+		line = step_words.step_line(1, row(1, "erp.report", "o", **params), [])
+		self.assertIn("cost_center is one of A, B", line)
 
 	def test_a_change_never_takes_its_record_from_a_report_line(self):
 		update = {

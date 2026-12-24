@@ -72,7 +72,10 @@
 			<Select
 				class="w-full"
 				:modelValue="p.input_from || 'none'"
-				:options="[{ value: 'none', label: 'Nothing else' }, ...sources(p.input_from)]"
+				:options="[
+					{ value: 'none', label: 'Nothing else' },
+					...sources(p.input_from, whenKind(step) === 'always'),
+				]"
 				@update:modelValue="pickInput"
 			/>
 		</FormRow>
@@ -102,7 +105,7 @@ import { computed } from "vue";
 import { Select, Switch, Textarea } from "frappe-ui";
 import FormRow from "./FormRow.vue";
 import FormWhen from "./FormWhen.vue";
-import { answersOf, stepName, words } from "@/lib/routineBuilder";
+import { answersOf, stepName, whenKind, words } from "@/lib/routineBuilder";
 import { useRoutineForm } from "./useRoutineForm";
 
 const props = defineProps({

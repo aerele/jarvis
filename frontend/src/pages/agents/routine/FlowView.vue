@@ -110,12 +110,14 @@ const emit = defineEmits(["start", "add", "select"]);
 const form = inject(ROUTINE_FORM);
 function whenOf(step, index) {
 	if (whenKind(step) === "always") return "";
-	const { data } = conditionFields(form, index, step.params[sourceKey(step)]);
+	const { data } = conditionFields(form, index, step.params[sourceKey(step)], false);
 	return whenLine(props.steps, index, data);
 }
 
 function filterOf(step) {
-	const { doctype, filters } = step.params;
+	const { doctype, filters, report } = step.params;
+	if (step.step === "erp.report")
+		return filterLine(step, report && form.reports.settings(report)?.data?.filters);
 	const known = doctype && filters ? form.fieldsOf(doctype) : null;
 	return filterLine(step, known?.data?.conditions);
 }

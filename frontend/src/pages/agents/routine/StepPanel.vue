@@ -60,10 +60,11 @@ import { computed } from "vue";
 import { Button, FeatherIcon, TextInput } from "frappe-ui";
 import FormChange from "./FormChange.vue";
 import FormRead from "./FormRead.vue";
+import FormReport from "./FormReport.vue";
 import FormRow from "./FormRow.vue";
 import FormTell from "./FormTell.vue";
 import FormThink from "./FormThink.vue";
-import { NO_FORM, STEP_TYPES, typeOf } from "@/lib/routineBuilder";
+import { STEP_TYPES, typeOf } from "@/lib/routineBuilder";
 
 const props = defineProps({
 	step: { type: Object, required: true },
@@ -75,7 +76,9 @@ const emit = defineEmits(["update", "remove", "close", "ready", "write"]);
 const FORMS = { read: FormRead, think: FormThink, tell: FormTell, change: FormChange };
 const type = computed(() => typeOf(props.step));
 const form = computed(() =>
-	STEP_TYPES[props.step.step] && !NO_FORM.includes(props.step.step)
+	props.step.step === "erp.report"
+		? FormReport
+		: STEP_TYPES[props.step.step]
 		? FORMS[type.value.group]
 		: null
 );

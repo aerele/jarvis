@@ -44,7 +44,7 @@
 				class="w-full"
 				:modelValue="p.for_each ? 'each' : 'all'"
 				:options="EACH"
-				@update:modelValue="(v) => patch({ for_each: v === 'each' })"
+				@update:modelValue="pickEach"
 			/>
 		</FormRow>
 		<FormRow
@@ -262,8 +262,10 @@ import {
 	answersOf,
 	COMPARE,
 	keepIf,
+	linesOf,
 	mayHaveWhen,
 	shortList,
+	whenKind,
 	whenOf,
 	withAnswers,
 	words,
@@ -306,7 +308,12 @@ const BY_COUNT = [
 ];
 const WHOLE = ["group_sum", "total_per", "ageing_buckets", "join_rows"];
 
-const inputs = computed(() => sources(p.value.input_from));
+const inputs = computed(() =>
+	sources(
+		p.value.input_from,
+		props.step.step === "think.json" && !p.value.for_each && whenKind(props.step) === "always"
+	)
+);
 const record = computed(() => form.fieldsOf(p.value.doctype));
 const readOptions = computed(() =>
 	(record.value?.data?.read || []).map((f) => ({ value: f.fieldname, label: f.label }))
@@ -325,10 +332,17 @@ function rename(i, text) {
 	setAnswers(answers.value.map((a, n) => (n === i ? key : a)));
 }
 
+// one for each item: of a report that is one for each line
+const pickEach = (v) =>
+	patch({
+		for_each: v === "each",
+		...(v === "each" ? { input_from: linesOf(form.steps.value, p.value.input_from) } : {}),
+	});
+
 const ruleKind = computed(() => String(p.value.rule || "").split(":")[0]);
 const compare = computed(() => keepIf(p.value.rule) || { field: "", op: ">", number: "0" });
 const numberKeys = computed(() =>
-	keyOptions(p.value.input_from, (k) => !k.doctype || kindOf(k) === "number")
+	keyOptions(p.value.input_from, (k) => (!k.doctype && !kindOf(k)) || kindOf(k) === "number")
 );
 function pickRule(kind) {
 	const rule = {

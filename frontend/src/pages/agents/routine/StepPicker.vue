@@ -38,7 +38,7 @@
 // off with the reason, so nobody looks for it.
 import { computed, ref } from "vue";
 import { Button, FeatherIcon, TextInput } from "frappe-ui";
-import { GROUPS, mayStand, NO_FORM, STEP_TYPES, stepName } from "@/lib/routineBuilder";
+import { GROUPS, mayStand, STEP_TYPES, stepName } from "@/lib/routineBuilder";
 
 const props = defineProps({
 	steps: { type: Array, required: true },
@@ -60,10 +60,7 @@ const groups = computed(() => {
 	const q = query.value.trim().toLowerCase();
 	return GROUPS.map((g) => {
 		const types = Object.entries(STEP_TYPES)
-			.filter(
-				([type, t]) =>
-					t.group === g.key && props.known.includes(type) && !NO_FORM.includes(type)
-			)
+			.filter(([type, t]) => t.group === g.key && props.known.includes(type))
 			.filter(([, t]) => !q || t.label.toLowerCase().includes(q))
 			.map(([type, t]) => ({ ...t, type, ok: mayStand(type, props.steps, props.index) }));
 		const shut = types.some((t) => !t.ok);

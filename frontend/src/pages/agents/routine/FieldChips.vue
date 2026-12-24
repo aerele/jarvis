@@ -18,6 +18,7 @@
 			</span>
 		</div>
 		<Combobox
+			v-if="!bare"
 			class="w-full"
 			:key="modelValue.length"
 			:options="left"
@@ -42,6 +43,7 @@ const props = defineProps({
 	options: { type: Array, default: () => [] },
 	locked: { type: String, default: "" },
 	placeholder: { type: String, default: "Add a field" },
+	bare: { type: Boolean, default: false }, // the chips alone, with no box to add one
 });
 const emit = defineEmits(["update:modelValue"]);
 const left = computed(() => props.options.filter((o) => !props.modelValue.includes(o.value)));

@@ -50,8 +50,6 @@ export const GROUPS = [
 	{ key: "tell", label: "Ask and tell" },
 	{ key: "change", label: "Make changes" },
 ];
-// A report's own form is not on the page yet: a routine that has the step keeps it as it is.
-export const NO_FORM = ["erp.report"];
 const FIRST_LABELS = {
 	manual: { label: "When I run it", icon: "play" },
 	schedule: { label: "On a schedule", icon: "clock" },
@@ -116,7 +114,10 @@ export function newStep(type, steps, index, startKind) {
 	const before = steps.slice(0, index);
 	const t = STEP_TYPES[type];
 	const from = [...before].reverse().find((s) => s.out && !isChange(s));
-	const input = from ? from.out : "";
+	const lines = from && from.step === "erp.report";
+	// a report hands on its lines, its totals and its count: a writing step reads all three
+	const whole = ["think.json", "agent.task", "agent.ask"].includes(type);
+	const input = from ? (lines && !whole ? `${from.out}.rows` : from.out) : "";
 	const step = { key: newKey(), step: type, label: t.label, params: {} };
 	step.out = t.out ? freeOut(t.out, steps) : "";
 	const RECORD = ["document_event", "state_reached"];
@@ -130,6 +131,7 @@ export function newStep(type, steps, index, startKind) {
 			fields: ["name"],
 			...(RECORD.includes(startKind) ? { name_from: "context.docname" } : {}),
 		}),
+		"erp.report": () => ({ report: "", filters: {}, fields: [], limit: MAX_ITEMS }),
 		"think.json": () => ({
 			prompt: "",
 			input_from: fed,
@@ -192,6 +194,8 @@ const repoint = (steps, from, to) =>
 	steps.map((s) => {
 		const params = { ...s.params };
 		for (const k of ["input_from", "values_from"]) if (params[k] === from) params[k] = to;
+		// a writing step may read the whole report, whose lines the check now stands behind
+		if (`${params.input_from}.rows` === from) params.input_from = to;
 		return { ...s, params };
 	});
 export function insertStep(steps, index, step) {
@@ -356,6 +360,7 @@ export function keysOf(steps, index, ref, start) {
 			(k) => k && k.name
 		);
 	}
+	if (s.step === "erp.report") return (p.fields || []).map((name) => ({ name, report: s.key }));
 	if (s.step === "app.read") return (p.fields || []).map((name) => ({ name }));
 	if (s.step === "file.read") return [{ name: "text" }, { name: "file_name" }];
 	if (s.step.startsWith("agent.")) return [{ name: "text" }];
@@ -384,9 +389,26 @@ export function rootOf(steps, index, ref) {
 // How many records the list behind `ref` stops at, when the person set fewer than a run may read.
 export function shortList(steps, index, ref) {
 	const root = rootOf(steps, index, ref);
-	const step = root && steps[root.index];
-	const limit = step && step.step === "erp.list" ? step.params.limit ?? MAX_ITEMS : MAX_ITEMS;
-	return limit < MAX_ITEMS ? { limit, step: root.index + 1 } : null;
+	const at = root ? root.index : reportOf(steps, index, ref);
+	const step = steps[at];
+	const reads = step && ["erp.list", "erp.report"].includes(step.step);
+	const limit = reads ? step.params.limit ?? MAX_ITEMS : MAX_ITEMS;
+	return limit < MAX_ITEMS ? { limit, step: at + 1 } : null;
+}
+// `ref`, or the lines of it when it is a whole report.
+export const linesOf = (steps, ref) =>
+	steps.some((s) => s.step === "erp.report" && s.out === ref && ref) ? `${ref}.rows` : ref;
+// The place of the report whose lines the items of `ref` are, or -1.
+function reportOf(steps, index, ref) {
+	const head = String(ref || "").split(".")[0];
+	const i = steps.slice(0, index).findIndex((s) => s.out && s.out === head);
+	if (i < 0) return -1;
+	const { step, params } = steps[i];
+	if (step === "erp.report") return i;
+	const passes = PASSES.includes(step) || step === "think.json" || step === "code.method";
+	return passes && !CALC_NEW_ROWS.includes(params.method)
+		? reportOf(steps, i, params.input_from)
+		: -1;
 }
 
 // A change takes a text by name, so the writing step `out` must give an answer `name`. The first
@@ -404,12 +426,21 @@ export function giveAnswer(steps, out, name) {
 export const stepName = (steps, i) => `${i + 1}. ${steps[i].label || typeOf(steps[i]).label}`;
 
 // The earlier steps a step may read, as options; the call or event that started it comes first.
-export function sourcesFor(steps, index, startKind, current) {
+// Of a report a step takes the lines; with `whole` it may also take all of it, totals too.
+export function sourcesFor(steps, index, startKind, current, whole = false) {
 	const out = steps
 		.slice(0, index)
 		.map((s, i) => ({ s, i }))
 		.filter(({ s }) => s.out && !isChange(s))
-		.map(({ s, i }) => ({ value: s.out, label: stepName(steps, i) }));
+		.flatMap(({ s, i }) => {
+			const label = stepName(steps, i);
+			if (s.step !== "erp.report") return [{ value: s.out, label }];
+			const lines = {
+				value: `${s.out}.rows`,
+				label: whole ? `${label}, only the lines` : label,
+			};
+			return whole ? [{ value: s.out, label }, lines] : [lines];
+		});
 	if (["webhook", "app_event"].includes(startKind))
 		out.unshift({ value: "context.data", label: "What started the routine" });
 	if (current && !out.some((o) => o.value === current))
@@ -502,6 +533,12 @@ export const pathsBefore = (steps, index, ref) =>
 		.map((s, i) => (s.params.only_when && sourceRef(s) === ref ? i + 1 : 0))
 		.filter(Boolean);
 
+// A value filled when the run starts that is no day, in words; "" for any other value.
+export function filledWords(value) {
+	const m = String(value ?? "").match(/^\{\{\s*(person|settings|ask)\.(\w+)\s*\}\}$/);
+	if (!m) return "";
+	return m[1] === "person" ? `Your own ${words(m[2]).toLowerCase()}` : words(m[2]);
+}
 const DAY_WORDS = {
 	today: () => "the day of the run",
 	after: (n) => `${n} days after the run`,
@@ -530,6 +567,7 @@ const DAY_TEST_WORDS = {
 };
 function valueWords(value, f) {
 	if (Array.isArray(value)) return value.map((v) => valueWords(v, f)).join(", ");
+	if (filledWords(value)) return filledWords(value);
 	const { kind, days } = PLACEHOLDER.test(String(value)) ? dayOf(value) : {};
 	if (DAY_WORDS[kind]) return DAY_WORDS[kind](days);
 	if (f.kind === "number" && Number.isFinite(Number(value)))
@@ -550,17 +588,35 @@ export function whenLine(steps, index, fields) {
 	}
 	const tests = step.params.only_when;
 	const rows = fields && rowsFromFilters(tests, fields);
-	if (!rows || !rows.length) return "Only when";
+	if (!tests.length || (rows && !rows.length)) return "Only when";
 	return tests.map((t) => testWords(t, fields)).join(", and ");
 }
 
 // Which records a step reads, in full, one test on a line, "" when it has no filter. A filter the page has no words for
 // is shown as it is stored, never left out: the person approves what this says.
 export function filterLine(step, fields) {
+	if (step.step === "erp.report") return reportLine(step.params.filters, fields);
 	const tests = filterList(step.params.filters);
 	return tests.length
 		? `Only where ${tests.map((t) => testWords(t, fields)).join("\nand ")}`
 		: "";
+}
+// The set filters in the report's own order (a save sorts them by name), then the unknown ones.
+export function filterOrder(values, fields) {
+	const names = Object.keys(values || {});
+	const known = (fields || []).map((f) => f.fieldname).filter((n) => names.includes(n));
+	return [...known, ...names.filter((n) => !known.includes(n))];
+}
+// A report's filters are its settings, `{field: value}`: "Company is Aerele". A list holds the
+// picked values. `fields` are the report's own filters, once they are read.
+function reportLine(filters, fields) {
+	const said = filterOrder(filters, fields).map((name) => {
+		const value = filters[name];
+		const f = (fields || []).find((x) => x.fieldname === name) || { label: words(name) };
+		const text = value && typeof value === "object" && !Array.isArray(value);
+		return `${f.label} is ${text ? JSON.stringify(value) : valueWords(value, f) || "not set"}`;
+	});
+	return said.length ? `With ${said.join("\nand ")}` : "";
 }
 function testWords(test, fields) {
 	if (!Array.isArray(test) || test.length < 3) return JSON.stringify(test);
@@ -575,6 +631,35 @@ function testWords(test, fields) {
 	const screen = SCREEN[engine];
 	const said = (f.kind === "date" && DAY_TEST_WORDS[screen]) || TEST_WORDS[screen] || op;
 	return `${f.label} ${said} ${valueWords(value, f)}`;
+}
+
+// The filters a report must have that are not there or empty, by label.
+const isEmpty = (v) => v === "" || v == null || (Array.isArray(v) && !v.length);
+export const missingFilters = (values, filters) =>
+	filters.filter((f) => f.reqd && isEmpty(values[f.fieldname])).map((f) => f.label);
+export const emptyFilter = (values) => Object.keys(values || {}).find((k) => isEmpty(values[k]));
+
+const WAY_WORDS = {
+	number: ["smallest first", "largest first"],
+	date: ["oldest first", "newest first"],
+	text: ["A to Z", "Z to A"],
+};
+// Each picked column in both orders: "Outstanding Amount, largest first".
+export function orderChoices(names, columns, current) {
+	const now = String(current || "").split(" ")[0];
+	const all = now && !names.includes(now) ? [...names, now] : names;
+	return [
+		{ value: "none", label: "As in the report" },
+		...all.flatMap((name) => {
+			const c = columns.find((x) => x.fieldname === name) || {};
+			const [up, down] = WAY_WORDS[c.kind] || WAY_WORDS.text;
+			const label = c.label || words(name);
+			return [
+				{ value: `${name} desc`, label: `${label}, ${down}` },
+				{ value: `${name} asc`, label: `${label}, ${up}` },
+			];
+		}),
+	];
 }
 
 // ── days ────────────────────────────────────────────────────────────────────────────────

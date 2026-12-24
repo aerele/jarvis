@@ -9,8 +9,11 @@ import {
 	giveAnswer,
 	insertStep,
 	keysOf,
+	linesOf,
 	mayStand,
+	missingFilters,
 	newStep,
+	orderChoices,
 	removeStep,
 	rootOf,
 	rowsFromFilters,
@@ -234,5 +237,70 @@ describe("the label of a step with a condition", () => {
 			step("found", { otherwise: true }),
 		];
 		expect(whenLine(steps, 3, fields)).toBe("Otherwise: not taken by step 2");
+	});
+});
+
+describe("a report step", () => {
+	const report = (params = {}) => ({
+		...newStep("erp.report", [], 0, "manual"),
+		params: { report: "Dues", filters: {}, fields: ["party", "due"], ...params },
+	});
+
+	it("gives a writing step the whole report and every other step its lines", () => {
+		const steps = [report()];
+		expect(newStep("think.json", steps, 1, "manual").params.input_from).toBe("report");
+		expect(newStep("code.method", steps, 1, "manual").params.input_from).toBe("report.rows");
+		expect(sourcesFor(steps, 1, "manual").map((o) => o.value)).toEqual(["report.rows"]);
+		expect(sourcesFor(steps, 1, "manual", "", true).map((o) => o.value)).toEqual([
+			"report",
+			"report.rows",
+		]);
+		expect(linesOf(steps, "report")).toBe("report.rows");
+		expect(linesOf(steps, "other")).toBe("other");
+		expect(keysOf(steps, 1, "report.rows").map((k) => k.name)).toEqual(["party", "due"]);
+	});
+
+	it("puts a check between the report and the step that read all of it", () => {
+		const steps = [report()];
+		steps.push(newStep("think.json", steps, 1, "manual"));
+		const longer = insertStep(steps, 1, newStep("check.rule", steps, 1, "manual"));
+		expect(longer[2].params.input_from).toBe("checked");
+		expect(removeStep(longer, longer[1].key)[1].params.input_from).toBe("report.rows");
+	});
+
+	it("says when a total covers only the lines the person asked for", () => {
+		expect(shortList([report({ limit: 10 })], 1, "report.rows")).toEqual({
+			limit: 10,
+			step: 1,
+		});
+		expect(shortList([report()], 1, "report.rows")).toBe(null);
+	});
+
+	it("says every filter, a list and one the page does not know too", () => {
+		const filters = {
+			report_date: "{{today}}",
+			party: ["A", "B"],
+			company: "{{person.company}}",
+		};
+		const known = [{ fieldname: "report_date", label: "Report Date", kind: "date" }];
+		expect(filterLine(report({ filters }), known)).toBe(
+			"With Report Date is the day of the run\nand Party is A, B\nand Company is Your own company"
+		);
+	});
+
+	it("names the filters that are needed and still empty", () => {
+		const known = [
+			{ fieldname: "company", label: "Company", reqd: 1 },
+			{ fieldname: "party", label: "Party", reqd: 1 },
+			{ fieldname: "range", label: "Range", reqd: 0 },
+		];
+		expect(missingFilters({ company: "Aerele", party: [] }, known)).toEqual(["Party"]);
+	});
+
+	it("keeps an order on a column that is not read", () => {
+		const columns = [{ fieldname: "due", label: "Due", kind: "number" }];
+		expect(orderChoices(["party"], columns, "due desc").map((o) => o.label)).toContain(
+			"Due, largest first"
+		);
 	});
 });

@@ -100,9 +100,14 @@ def view(proposal: str) -> dict:
 
 def record_fields(proposal: str, doctype: str) -> dict:
 	"""``get_record_fields`` for a step of an open proposal of the caller."""
+	check_open(proposal)
+	return routine_forms.record_fields(doctype, frappe.session.user)
+
+
+def check_open(proposal: str) -> None:
+	"""Refuses a proposal that is not open or not the caller's."""
 	user = frappe.session.user
 	_open(_mine(proposal, user), user)
-	return routine_forms.record_fields(doctype, user)
 
 
 # --------------------------------------------------------------------------- #

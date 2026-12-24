@@ -1,7 +1,7 @@
 // What is still empty or broken in a step, in the words of its form, before the server is asked.
 // The server's own sentence for these cases uses its code names ("needs these inputs: key").
 // Every other rule stays the server's.
-import { isChange, keepIf, words } from "@/lib/routineBuilder";
+import { emptyFilter, isChange, keepIf, words } from "@/lib/routineBuilder";
 
 // The form's label of each input a calculation needs. One name can mean another thing in another
 // calculation, so a calculation may have its own.
@@ -70,6 +70,12 @@ function valueBlank(p) {
 	return empty && `Fill in the value of ${words(empty[0])}, or remove it.`;
 }
 
+export function reportBlank(p) {
+	if (!p.report) return "Pick a report.";
+	const empty = emptyFilter(p.filters);
+	return empty ? `Fill in ${words(empty)}, or remove it.` : "";
+}
+
 const pairBlank = (pairs, doctype) => {
 	const all = Object.entries(pairs || {});
 	return (!all.length || all.some(([, key]) => !key)) && `Say how to find the ${doctype}.`;
@@ -93,6 +99,8 @@ function argBlank(p, lists, kind) {
 
 const BY_TYPE = {
 	"erp.get": (p) => !p.name && !p.name_from && "Pick the record.",
+	"erp.report": (p) =>
+		reportBlank(p) || (!(p.fields || []).length && "Pick the columns to read."),
 	"app.read": (p, lists) =>
 		appBlank(p) ||
 		argBlank(p, lists, "reads") ||

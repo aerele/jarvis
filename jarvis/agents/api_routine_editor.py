@@ -13,7 +13,15 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, api_routines, routine_forms, routine_store, runner, step_registry
+from jarvis.agents import (
+	access,
+	api_routines,
+	report_forms,
+	routine_forms,
+	routine_store,
+	runner,
+	step_registry,
+)
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
 ROUTINE = api_routines.ROUTINE
@@ -114,6 +122,37 @@ def get_record_fields(name: str, doctype: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def search_reports(name: str | None = None, proposal: str | None = None, query: str = "") -> dict:
+	"""The reports a "Run a report" step may name: ``[{name, about}]``. This and the next two are
+	for the caller's own routine ``name``, or the ``proposal`` the agent made for them."""
+	_page(name, proposal)
+	return {"ok": True, "data": report_forms.search(query, frappe.session.user)}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_report_settings(report: str, name: str | None = None, proposal: str | None = None) -> dict:
+	"""The filters of ``report`` and how it runs (``report_forms.settings``)."""
+	_page(name, proposal)
+	return {"ok": True, "data": report_forms.settings(report, frappe.session.user)}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_report_columns(
+	report: str, filters: dict | str | None = None, name: str | None = None, proposal: str | None = None
+) -> dict:
+	"""The columns of ``report``: runs it once as the caller, with ``filters`` (``report_forms.columns``)."""
+	refuse_in_tool_dispatch()
+	_page(name, proposal)
+	return {
+		"ok": True,
+		"data": report_forms.columns(report, frappe.parse_json(filters or {}), frappe.session.user),
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def get_routine_proposal(proposal: str) -> dict:
 	"""A new routine the agent proposed in chat, not made yet (``routine_proposal``). ``data``:
 	``{editor: EditorDTO, lists, start: StartDTO, saved_as}``; ``saved_as`` names the routine a
@@ -183,6 +222,16 @@ def _editor(name: str) -> dict:
 		"seen": str(frappe.db.get_value(ROUTINE, name, "modified")),
 		"busy": int(routine_store.run_in_progress([name])),
 	}
+
+
+def _page(name, proposal) -> None:
+	"""Refuses a page that is not the caller's: a saved routine, or an open proposal."""
+	if not proposal:
+		_own(name)
+		return
+	from jarvis.agents import routine_proposal
+
+	routine_proposal.check_open(proposal)
 
 
 def _own(name: str):

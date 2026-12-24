@@ -99,7 +99,7 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 			params.get("report") or "?", _list(params.get("fields")), limit
 		)
 		# A report's filters are its settings (a company, a date), not a test on records.
-		chosen = filter_words(params["filters"]) if params.get("filters") else ""
+		chosen = _report_filter_words(params["filters"]) if params.get("filters") else ""
 		return _stop(text + (_(", with {0}").format(chosen) if chosen else ""))
 	if step == "think.json":
 		props = list(((params.get("output_schema") or {}).get("properties") or {}).keys())
@@ -368,6 +368,16 @@ def filter_words(filters) -> str:
 	else:
 		return _dated(filters)
 	return "; ".join(parts)
+
+
+def _report_filter_words(filters) -> str:
+	"""A list in a report's filter holds the picked values, never a test and its value."""
+	if not isinstance(filters, dict):
+		return filter_words(filters)
+	return "; ".join(
+		_test_words(field, "in", value) if isinstance(value, list | tuple) else f"{field} = {_dated(value)}"
+		for field, value in filters.items()
+	)
 
 
 def _test_words(field, op, value) -> str:

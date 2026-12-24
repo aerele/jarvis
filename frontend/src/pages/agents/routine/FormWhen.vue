@@ -39,7 +39,7 @@ import { computed } from "vue";
 import { Select } from "frappe-ui";
 import ConditionRows from "./ConditionRows.vue";
 import FormRow from "./FormRow.vue";
-import { pathsBefore, sourceKey, whenKind } from "@/lib/routineBuilder";
+import { linesOf, pathsBefore, sourceKey, whenKind } from "@/lib/routineBuilder";
 import { conditionFields, useRoutineForm } from "./useRoutineForm";
 
 const props = defineProps({
@@ -51,7 +51,8 @@ const props = defineProps({
 const emit = defineEmits(["update", "ready"]);
 const { form, p, patch, without, steps, sources } = useRoutineForm(props, emit);
 
-const source = computed(() => p.value[sourceKey(props.step)] || "");
+// a condition looks at the lines of a report, never at the whole of it
+const source = computed(() => linesOf(steps.value, p.value[sourceKey(props.step)] || ""));
 const kind = computed(() => whenKind(props.step));
 const before = computed(() => pathsBefore(steps.value, props.index, source.value));
 // Tell me has no list yet: the one the nearest step with a condition works on, else the nearest
@@ -90,6 +91,7 @@ function pick(v) {
 	const params = without("only_when", "otherwise");
 	if (v === "only") params.only_when = [];
 	if (v === "otherwise") params.otherwise = true;
+	if (v !== "always" && !props.own) params[sourceKey(props.step)] = source.value;
 	if (props.own) {
 		if (v === "always") delete params.input_from;
 		else params.input_from = offered.value;

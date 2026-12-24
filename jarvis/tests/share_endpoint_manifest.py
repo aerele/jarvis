@@ -371,13 +371,16 @@ _unrelated(
 
 _unrelated(
 	"jarvis.agents.api_routine_editor",
-	"The caller's own routine on its page (routine owner only), keyed by routine and agent names; no conversation lookup.",
+	"The caller's own routine on its page (routine owner only), or an open proposal of the caller (check_open), keyed by routine and agent names; no conversation lookup.",
 	"""
     create_routine
     get_routine_editor
     save_routine_steps
     get_step_lists
     get_record_fields
+    search_reports
+    get_report_settings
+    get_report_columns
     """,
 )
 

@@ -252,7 +252,7 @@ import FlowView from "./FlowView.vue";
 import RoutineRuns from "./RoutineRuns.vue";
 import StepPanel from "./StepPanel.vue";
 import StepPicker from "./StepPicker.vue";
-import { recordFieldStore, ROUTINE_FORM } from "./useRoutineForm";
+import { recordFieldStore, reportStore, ROUTINE_FORM } from "./useRoutineForm";
 
 const props = defineProps({
 	agent: { type: String, required: true },
@@ -339,13 +339,15 @@ const note = computed(() => {
 	return "";
 });
 
+function pageName() {
+	return data.value?.routine.name || (proposal.value ? { proposal: proposal.value } : "");
+}
 provide(ROUTINE_FORM, {
 	steps,
 	start,
 	lists,
-	fieldsOf: recordFieldStore(
-		() => data.value?.routine.name || (proposal.value ? { proposal: proposal.value } : "")
-	),
+	fieldsOf: recordFieldStore(pageName),
+	reports: reportStore(pageName),
 });
 
 function show(answer) {
