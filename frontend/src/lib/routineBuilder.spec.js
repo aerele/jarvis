@@ -278,8 +278,8 @@ describe("a report step", () => {
 
 	it("says every filter, a list and one the page does not know too", () => {
 		const filters = {
-			report_date: "{{today}}",
 			party: ["A", "B"],
+			report_date: "{{today}}",
 			company: "{{person.company}}",
 		};
 		const known = [{ fieldname: "report_date", label: "Report Date", kind: "date" }];
