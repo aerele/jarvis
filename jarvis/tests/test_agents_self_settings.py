@@ -328,6 +328,12 @@ class TestEverySettingOfThePage(SettingsCase):
 		self.assertIn("agent.task", r["data"]["step_types"])
 		self.assertIn("allow_computer", r["data"]["computer_or_web"])
 
+	def test_a_wrong_step_setting_gets_the_right_ones(self):
+		"""Live 2026-12-24: nine calls in a row guessed the settings of one notify step."""
+		call = {"title": "Site check", "steps": [{"step": "notify.owner", "params": {"message": "Hi"}}]}
+		r, _t, _c = self.call("propose_routine", call, conv=self.thread())
+		self.assertIn("body_from", r["data"]["step_settings"]["notify.owner"])
+
 
 class TestOnlyInItsOwnChat(SettingsCase):
 	def test_telegram_a_routine_run_a_scheduled_turn_and_the_main_chat_change_nothing(self):

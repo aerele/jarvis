@@ -889,6 +889,19 @@ def _computer_next(spec: dict) -> dict:
 	return {"next": COMPUTER_NEXT}
 
 
+def _step_settings(spec: dict) -> dict:
+	"""The settings each step takes, when the draft gives one it does not: told only which one is
+	wrong, a model tried ten names one by one."""
+	takes = {}
+	steps = spec.get("steps")
+	for step in steps if isinstance(steps, list) else []:
+		found = step_registry.spec(step.get("step")) if isinstance(step, dict) else None
+		allowed = list((found.params_schema.get("properties") or {}) if found else [])
+		if found and isinstance(step.get("params"), dict) and set(step["params"]) - set(allowed):
+			takes[found.name] = allowed
+	return {"step_settings": takes} if takes else {}
+
+
 def _step_types(spec: dict) -> dict:
 	"""Every step type, when the draft names one that does not exist: a model that was only told
 	"unknown" guessed names, then told the person that a routine cannot use the computer."""
@@ -938,6 +951,7 @@ def propose_routine(**spec) -> dict:
 			"problems": [_plain(e)],
 			**_computer_next(spec),
 			**_step_types(spec),
+			**_step_settings(spec),
 			"plain_steps": [],
 			"note": _NOT_SAVED,
 		}
