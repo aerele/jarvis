@@ -10,6 +10,7 @@ import frappe
 from frappe.query_builder.functions import Coalesce
 from pypika.terms import ExistsCriterion, LiteralValue
 
+from jarvis.notifications import trigger as notices
 from jarvis.permissions import JARVIS_ADMIN_ROLES
 
 AR = "Jarvis Approval Request"
@@ -165,6 +166,7 @@ def change_tag(name: str, user: str, *, remove=False) -> list[dict]:
 	payload = {"kind": "approval:untagged" if remove else "approval:tagged", "name": name}
 	recipients = {user, requester(doc)}
 	frappe.db.after_commit.add(lambda: publish_each(recipients, payload))
+	notices.approval_changed(name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish only the committed explicit grant
 	return reviewers(name)
 

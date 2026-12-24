@@ -23,6 +23,7 @@ from jarvis.chat import approval_reviewers, filebox_skills
 from jarvis.chat.collaboration import is_collaborative
 from jarvis.chat.safe_text import LEAD_IN_CAP, decision_value, safe_line
 from jarvis.jarvis.doctype.jarvis_approval_request import jarvis_approval_request as _ar
+from jarvis.notifications import trigger as notices
 from jarvis.permissions import (
 	JARVIS_ADMIN_ROLES,
 	message_origin,
@@ -1411,6 +1412,7 @@ def dismiss_approval(name: str) -> dict:
 		frappe.throw(f"Approval {name} was decided concurrently")
 	doc.status = "Dismissed"
 	approval_reviewers.queue_settled(doc)
+	notices.approval_changed(name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before resuming agent
 	result = {"ok": True, "status": "Dismissed", "resumed": False}
 	if doc.get("routing"):
@@ -1459,6 +1461,7 @@ def restore_approval(name: str) -> dict:
 		frappe.throw(f"Approval {name} was changed concurrently")
 	doc.status = "Pending"
 	approval_reviewers.queue_settled(doc)
+	notices.approval_changed(name)
 	return {"ok": True, "status": "Pending"}
 
 
@@ -1693,6 +1696,7 @@ def _land_and_record(name: str, doc, dropper: str | None) -> dict:
 			token,
 		),
 	)
+	notices.approval_changed(name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before settle
 	return {
 		"ok": True,
@@ -1806,6 +1810,7 @@ def reject_wiki_write(name: str) -> dict:
 		(name, me),
 	):
 		frappe.throw(f"Proposal {name} was decided concurrently")
+	notices.approval_changed(name)
 	return {"ok": True, "name": name, "status": "Rejected"}
 
 
