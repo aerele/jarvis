@@ -1,4 +1,5 @@
-"""Keep this site in step with admin: connection status, templates and delivery events.
+"""Keep this site in step with admin: connection status, templates, delivery events and
+incoming messages.
 
 Admin holds every Meta secret and the webhook. This site pulls its own events once a
 minute, but only while a number is connected, so sites without WhatsApp cost nothing.
@@ -13,7 +14,7 @@ from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from jarvis._redis_lock import redis_lock
 from jarvis.exceptions import JarvisError
-from jarvis.whatsapp import client, install, mapping
+from jarvis.whatsapp import client, inbound, install, mapping
 from jarvis.whatsapp.db import committed
 from jarvis.whatsapp.times import local_time
 
@@ -25,6 +26,7 @@ _RANK = {"Queued": 0, "Sent": 1, "Delivered": 2, "Read": 3}
 _ORPHAN_TTL_S = 3600
 _LOCK = "jarvis_whatsapp_pull"
 _REFRESH_SAVEPOINT = "whatsapp_template_refresh"
+_MESSAGE_SAVEPOINT = "whatsapp_message"
 STATUS_EVERY_MIN = 60
 PENDING_FOR_H = 24
 _MALFORMED = (KeyError, TypeError, ValueError, AttributeError)
@@ -60,12 +62,16 @@ def pull() -> int:
 def refresh_status() -> dict:
 	"""Ask admin for the numbers' status and remember whether any is Active."""
 	data = client.get_status()
-	active = any(a.get("status") == "Active" for a in data.get("accounts") or [])
+	active = next((a for a in data.get("accounts") or [] if a.get("status") == "Active"), None)
 	if active:
 		install.ensure_opt_in_field()
 	changes = {"connected": 1 if active else 0, "status_checked_at": now_datetime()}
 	if active:
 		changes["connect_pending_since"] = None
+		# People send their code to this number, and most of them may not ask admin for it.
+		changes["business_number"] = active.get("display_phone_number") or ""
+		if not cint(frappe.db.get_single_value(SETTINGS_DT, "connected")):
+			changes["senders_pushed_hash"] = ""  # a new connection: admin may hold no list
 	frappe.db.set_single_value(SETTINGS_DT, changes)
 	return data
 
@@ -169,7 +175,22 @@ def _apply(item: dict) -> bool:
 		_apply_status(item)
 	elif kind in ("template_status", "template_category"):
 		return _apply_template(item)
+	elif kind == "message":
+		_apply_message(item)
 	return True
+
+
+def _apply_message(item: dict) -> None:
+	"""One message that cannot be stored must not hold back the page. The log gets no
+	traceback, because Frappe adds local variables to it: the text or a code."""
+	frappe.db.savepoint(_MESSAGE_SAVEPOINT)
+	try:
+		inbound.record(item)
+	except (*_MALFORMED, frappe.ValidationError, frappe.db.DataError) as exc:
+		frappe.db.rollback(save_point=_MESSAGE_SAVEPOINT)
+		frappe.log_error(
+			title="whatsapp sync: message skipped", message=f"{type(exc).__name__}, event {item.get('seq')}"
+		)
 
 
 def _apply_status(item: dict) -> None:

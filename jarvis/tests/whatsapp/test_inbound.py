@@ -85,15 +85,15 @@ class TestRecord(InboundCase):
 			"unknown number": {},
 			"turned off": {"enabled": 0},
 			"not verified": {"verified": 0},
-			"linked user disabled": {},
 			"assistant off": {},
+			"linked user disabled": {},
 		}
 		for case, over in cases.items():
 			with self.subTest(case):
-				frappe.db.set_value("User", RAVI, "enabled", case != "linked user disabled")
 				frappe.db.set_single_value(SETTINGS_DT, "assistant_enabled", case != "assistant off")
 				if case != "unknown number":
 					make_sender(RAVI_NUMBER, RAVI, **over)
+				frappe.db.set_value("User", RAVI, "enabled", case != "linked user disabled")
 				self.assertIsNone(inbound.record(message()))
 				self.assertEqual(frappe.db.count(INBOUND_DT), 0)
 

@@ -309,7 +309,7 @@ after_migrate = [
 scheduler_events = {
 	"cron": {
 		"* * * * *": [
-			# WhatsApp: pull delivery statuses and template changes from admin. Does nothing
+			# WhatsApp: pull delivery statuses, template changes and messages from admin. Does nothing
 			# until a number is connected.
 			"jarvis.whatsapp.sync.pull_if_connected",
 			# Shared delivery recovery also runs with rollout/admission off.
@@ -323,6 +323,8 @@ scheduler_events = {
 			# sends that never got an answer. Both do nothing on a site without WhatsApp.
 			"jarvis.whatsapp.sync.refresh_status_if_due",
 			"jarvis.whatsapp.recheck.settle_queued",
+			# WhatsApp: send admin the list of allowed numbers again if it did not accept it.
+			"jarvis.whatsapp.senders.push",
 			# Document Intake: start Queued files whose job was lost or found no slot.
 			"jarvis.intake.worker.pump",
 			"jarvis.chat.stale_scan.scan_and_mark_errored",
@@ -575,6 +577,8 @@ scheduler_events = {
 		"jarvis.chat.file_owner_fix.sweep",  # Remove in the chat File owner fix sunset release (OD-DF-7).
 	],
 	"daily": [
+		# WhatsApp: delete incoming messages older than the retention days.
+		"jarvis.whatsapp.inbound.purge_old",
 		"jarvis.onboarding.scheduled_sync_connection",
 		# Settled chat turns and their effects older than keep_finished_turns_days (default
 		# 30), only when no reader can still need them; see jarvis.chat.turn_retention.
@@ -764,6 +768,7 @@ doc_events["User"] = {
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_trash",
 		"jarvis.mobile.push.on_user_trash",
+		"jarvis.whatsapp.senders.on_user_trash",
 	],
 }
 

@@ -2,24 +2,30 @@
 
 Admin forwards only messages from the numbers this site listed. This side checks again,
 because a number may have been removed or turned off since: nothing is stored unless the
-number is on, verified, and linked to an active user, and the assistant is on.
+number is on, verified, and linked to an active Jarvis user, and the assistant is on.
 """
 
 import re
 
 import frappe
+from frappe.utils import add_to_date, now_datetime
 
-from jarvis.permissions import is_valid_unattended_owner
+from jarvis.whatsapp import assistant_settings, senders, verify
+from jarvis.whatsapp.db import committed
 from jarvis.whatsapp.times import local_time
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 USER_DT = "Jarvis WhatsApp User"
 INBOUND_DT = "Jarvis WhatsApp Inbound"
 _NUMBER = re.compile(r"[0-9]{8,15}")
+_SENDER_FIELDS = ["name", "user", "enabled", "verified", "code_hash", "code_expires_at", "code_attempts"]
+_PURGE_BATCH = 500
 
 
 def record(item: dict) -> str | None:
 	"""Store one message and return its row name, or None when it must not be stored.
+
+	A verification code is used up here and never stored.
 
 	Safe to call again with the same message. Never commits: the pull saves the row together
 	with its cursor. Raises KeyError or ValueError for a malformed item.
@@ -28,18 +34,28 @@ def record(item: dict) -> str | None:
 	if not wamid or not _NUMBER.fullmatch(number):
 		raise ValueError("bad message id or sender")
 	sender = _sender(number)
-	if not (sender and sender.verified and _assistant_enabled()):
+	if not sender or verify.take_code(sender, str(item.get("text") or ""), local_time(item.get("timestamp"))):
+		return None
+	if not (sender.verified and _assistant_enabled()):
 		return None
 	existing = frappe.db.get_value(INBOUND_DT, {"wamid": wamid})
 	return existing or _insert(wamid, sender, item)
 
 
+def purge_old() -> None:
+	"""Daily. Deletes for good: a Deleted Document copy would keep the text."""
+	cutoff = add_to_date(now_datetime(), days=-assistant_settings.retention_days())
+	while names := frappe.get_all(
+		INBOUND_DT, filters={"received_at": ("<", cutoff)}, pluck="name", limit=_PURGE_BATCH
+	):
+		with committed():
+			frappe.db.delete(INBOUND_DT, {"name": ("in", names)})
+
+
 def _sender(number: str) -> frappe._dict | None:
 	# Locked: a plain read would miss a number turned off after this pull began.
-	sender = frappe.db.get_value(
-		USER_DT, number, ["name", "user", "enabled", "verified"], as_dict=True, for_update=True
-	)
-	if sender and sender.enabled and is_valid_unattended_owner(sender.user):
+	sender = frappe.db.get_value(USER_DT, number, _SENDER_FIELDS, as_dict=True, for_update=True)
+	if sender and sender.enabled and senders.is_linkable(sender.user):
 		return sender
 	return None
 
