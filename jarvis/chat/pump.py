@@ -4935,6 +4935,7 @@ def _settle_acks_before_handoff(ctx: PumpContext) -> None:
 			_renew_lease(ctx)
 		end = min(started + HANDOFF_ACK_WAIT_S, ctx.hard_deadline)
 		while ctx.pending_acks and _monotonic() < end and not ctx.lease_lost and not ctx.mux.is_closed():
+			txn.fresh_snapshot()  # as in drain_slice: each event starts on the present
 			ctx.mux.dispatch(block_s=SLICE_BLOCK_S)
 			_poll_acks(ctx)
 	except ts.LeaseLostExit:
