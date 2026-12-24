@@ -32,7 +32,9 @@ def name_clashes(name: str, aliases: str) -> list[dict]:
 	"""Names that are also a customer's or a colleague's first name. A message about that
 	person would call the assistant."""
 	clashes = []
-	for word in filter(None, [name, *(aliases or "").split("\n")]):
+	for word in [name, *(aliases or "").splitlines()]:
+		if not word:
+			continue
 		if _is_first_name("Customer", "customer_name", word):
 			clashes.append({"name": word, "with": "Customer"})
 		if _is_first_name("User", "first_name", word):

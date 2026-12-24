@@ -7,7 +7,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_to_date, now_datetime
 
-from jarvis.exceptions import AdminUnreachableError
+from jarvis.exceptions import AdminAmbiguousError, AdminUnreachableError
 from jarvis.tests.whatsapp.test_inbound import (
 	BOSS,
 	INBOUND_DT,
@@ -119,6 +119,44 @@ class TestSenders(AssistantCase):
 		with patch(LIST_CALL, side_effect=meanwhile):
 			senders.push()
 		self.assertTrue(senders.push_state()["pending"])
+
+	def test_a_push_that_timed_out_may_have_landed_so_the_old_list_is_sent_again(self):
+		timeout = AdminAmbiguousError("read timed out")
+		with patch(LIST_CALL, side_effect=timeout):
+			senders.add(RAVI_NUMBER, RAVI)
+		with patch(LIST_CALL) as call:
+			senders.remove(RAVI_NUMBER)
+			call.assert_called_once_with([])
+			senders.add(RAVI_NUMBER, RAVI)
+		with patch(LIST_CALL, side_effect=timeout):
+			senders.update(RAVI_NUMBER, enabled=0)
+		with patch(LIST_CALL) as call:
+			senders.update(RAVI_NUMBER, enabled=1)
+			call.assert_called_once_with([RAVI_NUMBER])
+
+	def test_a_removal_still_waiting_survives_a_new_connection(self):
+		with patch(LIST_CALL):
+			senders.add(RAVI_NUMBER, RAVI)
+		with patch(LIST_CALL, side_effect=AdminUnreachableError("down")):
+			senders.remove(RAVI_NUMBER)
+		account = {"status": "Active", "display_phone_number": "+91 80000 00000"}
+		with patch("jarvis.whatsapp.sync.client.get_status", return_value={"accounts": [account]}):
+			sync.refresh_status()
+		with patch(LIST_CALL) as call:
+			self.assertTrue(senders.push())
+		call.assert_called_once_with([])
+
+	def test_the_list_is_sent_again_after_a_reconnect_no_check_saw_as_disconnected(self):
+		account = {"status": "Active", "display_phone_number": "+91 80000 00000"}
+		with patch(LIST_CALL):
+			senders.add(RAVI_NUMBER, RAVI)
+		for pending_since, calls in ((None, 0), (now_datetime(), 1)):
+			frappe.db.set_single_value(SETTINGS_DT, {"connected": 1, "connect_pending_since": pending_since})
+			with patch("jarvis.whatsapp.sync.client.get_status", return_value={"accounts": [account]}):
+				sync.refresh_status()
+			with patch(LIST_CALL) as call:
+				senders.push()
+			self.assertEqual(call.call_count, calls)
 
 	def test_a_site_that_never_listed_a_number_makes_no_call(self):
 		with patch(LIST_CALL) as call:
@@ -296,6 +334,11 @@ class TestPull(AssistantCase):
 		make_sender(RAVI_NUMBER, RAVI)
 		self.assertEqual(self._pull(message()), [1])
 
+	def test_messages_that_share_a_seq_are_all_stored_and_a_repeat_is_not(self):
+		make_sender(RAVI_NUMBER, RAVI)
+		first, second = message("wamid.1"), message("wamid.2")
+		self.assertEqual(self._pull(first, second, first), [2])
+
 	def test_a_bad_message_is_skipped_and_its_text_is_not_logged(self):
 		make_sender(RAVI_NUMBER, RAVI)
 		title = "whatsapp sync: message skipped"
@@ -334,6 +377,8 @@ class TestPull(AssistantCase):
 			sync.refresh_status()
 		self.assertFalse(senders.push_state()["pending"])
 		self.assertEqual(self._as(RAVI, assistant_api.my_numbers)["business_number"], "+91 80000 00000")
+		frappe.db.set_single_value(SETTINGS_DT, "connected", 0)
+		self.assertEqual(self._as(RAVI, assistant_api.my_numbers)["business_number"], "")
 
 
 class TestSettings(AssistantCase):

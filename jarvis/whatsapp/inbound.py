@@ -30,8 +30,8 @@ def record(item: dict) -> str | None:
 	Safe to call again with the same message. Never commits: the pull saves the row together
 	with its cursor. Raises KeyError or ValueError for a malformed item.
 	"""
-	wamid, number = str(item["wamid"]), str(item["from"])
-	if not wamid or not _NUMBER.fullmatch(number):
+	wamid, number = item["wamid"], str(item["from"])
+	if not (wamid and isinstance(wamid, str)) or not _NUMBER.fullmatch(number):
 		raise ValueError("bad message id or sender")
 	sender = _sender(number)
 	if not sender or verify.take_code(sender, str(item.get("text") or ""), local_time(item.get("timestamp"))):

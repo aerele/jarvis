@@ -95,7 +95,8 @@ def my_numbers() -> dict:
 	)
 	settings = frappe.db.get_singles_dict(SETTINGS_DT)
 	return {
-		"business_number": settings.business_number or "",
+		# Without a connection this site reads no messages, so a code sent now would be lost.
+		"business_number": (cint(settings.connected) and settings.business_number) or "",
 		"assistant_name": settings.assistant_name or "",
 		"numbers": [
 			{"number": row.name, "state": "verified" if row.verified else verify.code_state(row)}

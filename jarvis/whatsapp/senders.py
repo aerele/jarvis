@@ -21,6 +21,8 @@ SETTINGS_DT = "Jarvis WhatsApp Settings"
 USER_DT = "Jarvis WhatsApp User"
 INBOUND_DT = "Jarvis WhatsApp Inbound"
 MAX_SENDERS = 200  # admin's limit
+# Stored in place of the fingerprint while nobody knows which list admin holds.
+UNKNOWN = "unknown"
 _LOCK = "jarvis_whatsapp_senders"
 
 
@@ -57,6 +59,10 @@ def push() -> bool:
 		numbers = allowed_numbers()
 		if _is_pushed(numbers):
 			return True
+		with committed():
+			# A call that times out may still have reached admin. Going back to the old list
+			# must then not look as if admin had it.
+			frappe.db.set_single_value(SETTINGS_DT, "senders_pushed_hash", UNKNOWN)
 		try:
 			client.set_allowed_senders(numbers)
 		except JarvisError as exc:
