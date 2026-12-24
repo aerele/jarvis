@@ -34,7 +34,7 @@ import frappe
 from frappe.query_builder import Case, Order
 from frappe.utils import cint, flt
 
-from jarvis.agents import contract, date_forms, step_registry
+from jarvis.agents import calculations, contract, date_forms, step_registry
 from jarvis.agents.stacks import lint, model, semver
 
 AGENT = "Jarvis User Agent"
@@ -864,11 +864,9 @@ def numeric_places(snapshot: dict) -> set[str]:
 			base = f"{where}.steps.{n}.params"
 			out.add(f"{base}.limit")
 			for name in FILTER_PROBLEMS:
-				meta = _meta(_filter_doctype(routine, n, name, params))
-				if meta is None:
-					continue
 				for fieldname, _value, path in _filter_items(params.get(name)):
-					df = meta.get_field(fieldname) if isinstance(fieldname, str) else None
+					meta = _meta(_filter_doctype(routine, n, name, params, fieldname))
+					df = meta.get_field(fieldname) if meta and isinstance(fieldname, str) else None
 					if df is not None and df.fieldtype in NUMBER_FIELD_TYPES:
 						out.add(f"{base}.{name}.{path}")
 	return out
@@ -1139,21 +1137,52 @@ def _link_defaults(doctype, defaults, prefix: str = "", fixed_only: bool = True)
 	return found
 
 
-def _filter_doctype(routine: dict, n: int, name: str, params: dict):
-	"""The record type the fields of ``filters`` or ``only_when`` of step ``n`` belong to: the
-	step's own, or that of the list its condition tests."""
+def _filter_doctype(routine: dict, n: int, name: str, params: dict, fieldname=None):
+	"""The record type ``fieldname`` of ``filters`` or ``only_when`` of step ``n`` belongs to: the
+	step's own, or for a condition that of the read its list comes from. None when a step on the way
+	made the field (an answer of the model, a looked up customer) or the list (a report, a child
+	table): the record type does not know what such a field holds."""
 	if name != "only_when":
 		return params.get("doctype")
 	steps = [s for s in (routine.get("steps") or [])[: n - 1] if isinstance(s, dict)]
 	ref = params.get("input_from") or params.get("values_from")
 	for _hop in steps:
-		head = ref.partition(".")[0] if isinstance(ref, str) else ""
-		made = next((s for s in steps if head and s.get("out") == head), None)
+		made = next((s for s in steps if isinstance(ref, str) and ref and s.get("out") == ref), None)
 		before = made.get("params") if made and isinstance(made.get("params"), dict) else {}
-		if before.get("doctype") and made.get("step") != "check.exists":
-			return before["doctype"]
+		step = made.get("step") if made else None
+		if step in step_registry.FETCH_STEPS:
+			meta = _meta(before.get("doctype"))
+			known = meta and (fieldname in _RECORD_FIELDS or meta.get_field(fieldname))
+			return before["doctype"] if known else None
+		calc = calculations.get(before.get("method")) if step == "code.method" else None
+		if step not in step_registry.CHECK_STEPS and not (
+			calc and calc.per_item and before.get("keep") != fieldname
+		):
+			return None
 		ref = before.get("input_from")
 	return None
+
+
+def _tested_records(routine: dict, n: int, name: str, params: dict, paths: bool = False) -> list[str]:
+	"""``_record_filters`` for ``filters``, and the same for ``only_when``. A field that is of no
+	record type (``_filter_doctype``) cannot be asked what it holds, so every text a condition
+	compares it with may name a record."""
+	tests = params.get(name)
+	if name != "only_when":
+		return _record_filters(params, tests, paths=paths)
+	found = []
+	for fieldname, (op, value), path in _filter_items(tests if isinstance(tests, list) else []):
+		if not isinstance(fieldname, str):
+			continue
+		if doctype := _filter_doctype(routine, n, name, params, fieldname):
+			hit = _link_filters(doctype, {fieldname: [op, value]}, paths=paths)
+		else:
+			values = value if isinstance(value, list) else [value]
+			hit = op not in _NO_RECORD_OPS and any(isinstance(v, str) for v in values)
+			hit = hit and (paths or (_fixed(value) and not _says_no_record(value)))
+		if hit:
+			found.append(path if paths else fieldname)
+	return found
 
 
 def _filter_items(filters):
@@ -1167,26 +1196,6 @@ def _filter_items(filters):
 		for n, f in enumerate(filters, start=1):
 			if isinstance(f, list | tuple) and len(f) in (3, 4):
 				yield f[-3], list(f[-2:]), str(n)
-
-
-def _tested_records(routine: dict, n: int, name: str, params: dict, paths: bool = False) -> list[str]:
-	"""``_record_filters`` for ``filters``, and the same for ``only_when``. A list with no record type
-	(the lines of a report, a text from outside) cannot be asked what a field holds, so every text
-	a condition compares there may name a record."""
-	tests = params.get(name)
-	if name != "only_when":
-		return _record_filters(params, tests, paths=paths)
-	doctype = _filter_doctype(routine, n, name, params)
-	if doctype:
-		return _link_filters(doctype, tests, paths=paths)
-	found = []
-	for fieldname, (op, value), path in _filter_items(tests if isinstance(tests, list) else []):
-		values = value if isinstance(value, list) else [value]
-		if op in _NO_RECORD_OPS or not any(isinstance(v, str) for v in values):
-			continue
-		if paths or (_fixed(value) and not _says_no_record(value)):
-			found.append(path if paths else fieldname)
-	return found
 
 
 def _record_filters(params: dict, filters, paths: bool = False) -> list[str]:

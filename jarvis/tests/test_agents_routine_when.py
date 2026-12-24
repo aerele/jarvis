@@ -291,12 +291,32 @@ class TestSaveRules(WhenCase):
 
 	def test_a_template_never_carries_a_record_of_this_site(self):
 		# Catches: a customer or person named in a condition that leaves the site with a template.
-		todos = {"step": "erp.list", "out": "todos", "params": {"doctype": "ToDo", "fields": ["name"]}}
+		todos = {
+			"step": "erp.list",
+			"out": "todos",
+			"params": {"doctype": "ToDo", "fields": ["name", "allocated_to"]},
+		}
 		# the lines of a report have no record type to ask
 		owed = {"step": "erp.report", "out": "owed", "params": {"report": "x", "fields": ["party"]}}
-		for step, source, field in ((todos, "todos", "allocated_to"), (owed, "owed.rows", "party")):
+		# a field another step made is no field of the ToDo, also when the ToDo has one of that name
+		look = {"method": "match_customer", "input_from": "todos", "keep": "status"}
+		found_one = {"step": "code.method", "out": "known", "params": look}
+		says = {"input_from": "todos", "for_each": True, "output_schema": {"properties": {"who": TEXT}}}
+		think = {"step": "think.json", "out": "text", "params": says}
+		cases = (
+			([todos], "todos", "allocated_to"),
+			([owed], "owed.rows", "party"),
+			([todos, found_one], "known", "status"),
+			([todos, think], "text", "who"),
+			([todos], "todos.lines", "item"),
+		)
+		for before, source, field in cases:
 			tell = {"template": "x", "input_from": source, "only_when": [[field, "=", OWNER]]}
-			steps = [step, {"step": "notify.owner", "params": tell}]
+			steps = [*before, {"step": "notify.owner", "params": tell}]
 			with self.subTest(source=source):
 				found = strip.problems_of({"routines": [{"key": "r1", "title": "T", "steps": steps}]})
-				self.assertEqual([p["where"] for p in found], [f"routines.r1.steps.2.only_when.{field}"])
+				where = f"routines.r1.steps.{len(steps)}.only_when.{field}"
+				self.assertEqual([p["where"] for p in found], [where])
+		plain = {"template": "x", "input_from": "known", "only_when": [["priority", "=", "High"]]}
+		steps = [todos, found_one, {"step": "notify.owner", "params": plain}]
+		self.assertEqual(strip.problems_of({"routines": [{"key": "r1", "title": "T", "steps": steps}]}), [])
