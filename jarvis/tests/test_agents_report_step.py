@@ -156,6 +156,20 @@ class TestReportStep(_Base):
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
 			editor.search_reports(name=name)
 
+	def test_a_custom_role_of_a_report_takes_the_place_of_its_own_roles_in_the_list(self):
+		# Catches: a report shown by its old roles after the site changed who may run it.
+		closed = self.make_report(roles=[{"role": "All"}])
+		opened = self.make_report(roles=[{"role": "Accounts Manager"}])
+		for name, role in ((closed, "Accounts Manager"), (opened, "All")):
+			frappe.get_doc(
+				{"doctype": "Custom Role", "report": name, "ref_doctype": "ToDo", "roles": [{"role": role}]}
+			).insert(ignore_permissions=True)
+		with _as(OWNER):
+			found = {r["name"] for r in report_forms.search("AF due", OWNER)}
+			may = {name: report_step.may_run(name, OWNER) for name in (closed, opened)}
+		self.assertEqual(may, {closed: False, opened: True})
+		self.assertEqual(found & {closed, opened}, {opened})
+
 	def test_the_form_reads_the_filters_a_standard_report_declares(self):
 		# Catches: a list, a choice or a "record type named by another filter" shown as plain text.
 		found = report_forms.settings("Accounts Payable Summary", "Administrator")
