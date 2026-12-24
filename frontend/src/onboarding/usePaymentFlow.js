@@ -410,12 +410,16 @@ export function createPaymentFlow(deps) {
 				return { sent: false };
 			}
 			if (my !== token) return { sent: false };
+			const before = state.value;
 			const code = absorb(decoded);
+			// The reducer hands back the SAME state when it drops an answer (a
+			// superseded generation, a signup that is already paid).
+			const accepted = state.value !== before;
 			// Only a genuine re-arm of THIS screen counts as a send: a failure, a
-			// rate limit, or an answer that moved the machine elsewhere (verified
-			// out from under the resend, a terminal code) starts no cooldown and
-			// claims nothing sent.
-			if (decoded.ok && code === CODES.SIGNUP_VERIFICATION_REQUIRED) {
+			// rate limit, a dropped answer, or an answer that moved the machine
+			// elsewhere (verified out from under the resend, a terminal code) starts
+			// no cooldown and claims nothing sent.
+			if (decoded.ok && accepted && code === CODES.SIGNUP_VERIFICATION_REQUIRED) {
 				state.value = noteVerificationResent(state.value, now());
 				return { sent: true };
 			}
