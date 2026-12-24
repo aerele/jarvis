@@ -108,6 +108,30 @@ class TestReads(SelfRoutineCase):
 		r, _t, _c = self.call("propose_routine", {"action": "runs", "routine": self.mine}, conv=conv)
 		(run,) = r["data"]["runs"]
 		self.assertEqual(run["state"], "Waiting to start.")
+		self.assertEqual(run["told"], "", "nothing was told before the run ends")
+
+	def test_runs_give_back_what_an_ended_run_told_the_person(self):
+		"""She asks later, in any chat, about the message a run sent her: the agent must be able to read it."""
+		conv = self.thread()
+		r, _t, _c = self.call("save_routine", {"action": "run", "routine": "Daily sales summary"}, conv=conv)
+		name = frappe.db.get_value("Jarvis Routine Run", {"routine": self.mine}, "name")
+		frappe.db.set_value(
+			"Jarvis Routine Run", name, {"status": "completed", "finished_at": frappe.utils.now()}
+		)
+		sent = "I replicated 1 of the 5 bugs. #34 is replicated."
+		frappe.get_doc(
+			{
+				"doctype": "Jarvis Routine Run Step",
+				"run": name,
+				"step_no": 9,
+				"step": "notify.owner",
+				"status": "ok",
+				"output_json": frappe.as_json({"sent_to": "x", "text": sent}),
+			}
+		).insert(ignore_permissions=True)
+		r, _t, _c = self.call("propose_routine", {"action": "runs", "routine": self.mine}, conv=conv)
+		(run,) = r["data"]["runs"]
+		self.assertIn("#34 is replicated", run["told"])
 
 	def test_a_waiting_run_says_how_many_items_wait(self):
 		words = self_routines.run_words(

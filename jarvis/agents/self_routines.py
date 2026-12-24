@@ -47,6 +47,7 @@ NO_CARD = ("run", "off", "stop", "ask_first")
 CARD = ("on", "schedule", "delete", "send_to", "by_itself", "apps_by_itself")
 CHANGE_ACTIONS = NO_CARD + CARD
 MAX_RUNS = 5
+TOLD_CAP = 2000  # characters of a run's own message kept in the answer
 MAX_LIST = 20
 NOT_HERE = "I can manage routines only in my own chat in Jarvis, with the person at the screen."
 # The same refusal in the main chat, where a routine is still built (no ``action``): the bare
@@ -294,7 +295,19 @@ def last_runs(agent: str, routine: str | None, limit: int = MAX_RUNS) -> list[di
 	if routine:
 		condition = condition & (run.routine == routine)
 	rows = api_routines._run_dtos(api_routines._own_runs(condition, limit))
-	return [run_words(r) for r in rows]
+	return [{**run_words(r), "told": told(r)} for r in rows]
+
+
+def told(dto: dict) -> str:
+	"""What the run told the person when it ended (the message she got in the app or on Telegram),
+	so she can ask about it later in any chat. Empty while the run has not ended. One read of the
+	run's own steps per run, at most ``MAX_RUNS`` runs."""
+	from jarvis.agents import run_reply
+
+	if not dto.get("finished_at"):
+		return ""
+	lines = run_reply.report_lines(dto["name"], dto.get("error") or "")
+	return "\n".join(lines)[:TOLD_CAP]
 
 
 def run_words(dto: dict) -> dict:
