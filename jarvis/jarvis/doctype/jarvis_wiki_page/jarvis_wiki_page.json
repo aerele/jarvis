@@ -17,7 +17,6 @@
     "ref_name",
     "summary",
     "body_md",
-    "sensitivity",
     "status",
     "sources",
     "last_confirmed_at",
@@ -103,13 +102,6 @@
       "fieldname": "body_md",
       "fieldtype": "Long Text",
       "label": "Body (Markdown)"
-    },
-    {
-      "fieldname": "sensitivity",
-      "fieldtype": "Select",
-      "label": "Sensitivity",
-      "options": "A\nB\nC",
-      "default": "A"
     },
     {
       "fieldname": "status",
