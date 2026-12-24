@@ -722,7 +722,7 @@ class TestPlainWords(unittest.TestCase):
 		]
 		report, orders, issues, plain = step_words.plain_steps(rows)
 		self.assertEqual(report, "1. Run the report Dues: party, with company = Aerele (Demo).")
-		self.assertIn("only records where grand_total > 1000; customer in ", orders)
+		self.assertIn("only records where grand_total > 1000; customer is one of Customer 0, ", orders)
 		self.assertIn("Customer 19", orders)
 		self.assertTrue(issues.endswith("only records where status = Open."), issues)
 		self.assertEqual(plain, "4. Find ToDo records: name.")

@@ -29,15 +29,6 @@ describe("routine card steps", () => {
 		"You approve the bill",
 	];
 
-	it("keeps the text of a filter as it is", async () => {
-		const step = "Dues: Run the report Due: party_name, with invoice_no = SINV_001.";
-		const w = mount(PendingCard, { props: { card: card([step]) } });
-		await w.get("[data-step-details-toggle]").trigger("click");
-		expect(w.get("[data-step-detail]").text()).toBe(
-			"Run the report Due: party name, with invoice_no = SINV_001."
-		);
-	});
-
 	it("shows labels as titles and hides the technical part until Show details", async () => {
 		const w = mount(PendingCard, { props: { card: card(steps) } });
 		const titles = w.findAll("[data-step-title]").map((t) => t.text());
@@ -55,6 +46,23 @@ describe("routine card steps", () => {
 		expect(details[0]).toContain("amount, bill no from the record");
 		expect(details[1]).toContain("match supplier");
 		expect(w.get("[data-step-details-toggle]").text()).toBe("Hide details");
+	});
+
+	it("shows a step's filter without a click, with its value as it is stored", () => {
+		// Catches: a routine approved for the wrong company, named only behind Show details.
+		const w = mount(PendingCard, {
+			props: {
+				card: card([
+					"Read dues: Run the report Dues: party_name, with invoice_no = SINV_001.",
+					"Find bills: Find Sales Invoice records: name, only records where status is one of Overdue, Unpaid.",
+				]),
+			},
+		});
+		expect(w.findAll("[data-step-filter]").map((f) => f.text())).toEqual([
+			"With invoice_no = SINV_001.",
+			"Only records where status is one of Overdue, Unpaid.",
+		]);
+		expect(w.find("[data-step-detail]").exists()).toBe(false);
 	});
 
 	it("keeps an unlabelled step whole and offers no toggle when nothing is hidden", () => {

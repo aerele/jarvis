@@ -166,10 +166,12 @@ function splitStep(raw) {
 			.match(/^(.*?)(, (?:with|only records where) .*)?$/s);
 		return {
 			title: text.slice(0, at),
-			detail: words.replace(/([a-z0-9])_(?=[a-z0-9])/gi, "$1 ") + (filters || ""),
+			detail: words.replace(/([a-z0-9])_(?=[a-z0-9])/gi, "$1 "),
+			// always shown: which records the step works on is what the person approves
+			filter: filters ? filters[2].toUpperCase() + filters.slice(3) : "",
 		};
 	}
-	return { title: text, detail: "" };
+	return { title: text, detail: "", filter: "" };
 }
 const routineSteps = computed(() => (props.card.steps || []).map(splitStep));
 const hasStepDetails = computed(() => routineSteps.value.some((s) => s.detail));
@@ -1342,6 +1344,13 @@ function tableNote(t) {
 					<span class="jv-pcard-stepnum">{{ i + 1 }}</span>
 					<div class="jv-pcard-stepbody">
 						<div class="text-p-sm text-ink-gray-8" data-step-title>{{ st.title }}</div>
+						<div
+							v-if="st.filter"
+							class="break-words text-p-xs text-ink-gray-7"
+							data-step-filter
+						>
+							{{ st.filter }}
+						</div>
 						<div
 							v-if="stepDetailsOpen && st.detail"
 							class="text-p-xs text-ink-gray-5"

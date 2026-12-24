@@ -355,19 +355,26 @@ def filter_words(filters) -> str:
 	if isinstance(filters, dict):
 		for field, cond in filters.items():
 			if isinstance(cond, list | tuple) and len(cond) == 2 and isinstance(cond[0], str):
-				parts.append(f"{field} {cond[0]} {_dated(cond[1])}")
+				parts.append(_test_words(field, *cond))
 			else:
 				parts.append(f"{field} = {_dated(cond)}")
 	elif isinstance(filters, list):
 		for item in filters:
 			if isinstance(item, list | tuple) and len(item) in (3, 4):
 				field, op, value = item[-3], item[-2], item[-1]
-				parts.append(f"{field} {op} {_dated(value)}")
+				parts.append(_test_words(field, op, value))
 			else:
 				parts.append(_dated(item))
 	else:
 		return _dated(filters)
 	return "; ".join(parts)
+
+
+def _test_words(field, op, value) -> str:
+	said = {"in": _("is one of"), "not in": _("is not one of")}.get(str(op).lower())
+	if said and isinstance(value, list | tuple):
+		return f"{field} {said} {', '.join(_dated(v) for v in value)}"
+	return f"{field} {op} {_dated(value)}"
 
 
 def _dated(value) -> str:
