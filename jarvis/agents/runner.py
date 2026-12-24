@@ -309,6 +309,12 @@ def start(
 		return existing
 	_keep_waiting(trigger, waiting)
 	step_rows = _routine_steps(routine)
+	if trigger == MANUAL and not cint(row.enabled):
+		# "Run now" on a routine that is off is a real run: the try rule of the switch holds here too.
+		from jarvis.agents.creation import practice
+
+		if refusal := practice.run_now_refusal(routine, row, step_rows):
+			frappe.throw(_(refusal))
 	if not step_rows:
 		# the routine page saves an empty routine; a run of it would only use up the day's budget
 		frappe.throw(_(routine_store.NO_STEPS))
@@ -1400,6 +1406,7 @@ def _routine_row(routine: str):
 			"max_model_calls",
 			"enabled",
 			"trigger_type",
+			"ask_first",
 		],
 		as_dict=True,
 	)

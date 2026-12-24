@@ -95,6 +95,19 @@ class TestEverySwitchOnPath(TryRuleCase):
 				self.assertEqual(self.switch_on(name)["enabled"], 1)
 
 
+class TestRunNowIsARealRun(TryRuleCase):
+	def test_run_now_on_an_off_acting_routine_waits_for_a_try_marked_right(self):
+		"""Run now writes for real: without this an off, untried routine changed records at one press."""
+		name = self.acting()
+		with _as(OWNER), self.assertRaisesRegex(frappe.ValidationError, REFUSED):
+			api_routines.run_routine_now(name)
+		self.assertFalse(frappe.db.exists(RUN, {"routine": name, "trigger": "manual"}))
+		self.tried_right(name)
+		with _as(OWNER):
+			run = api_routines.run_routine_now(name)["data"]["name"]
+		self.assertEqual(frappe.db.get_value(RUN, run, "trigger"), "manual")
+
+
 class TestAPassAndItsVersion(TryRuleCase):
 	def test_right_lets_it_on_a_rename_keeps_it_and_a_new_write_needs_a_new_try(self):
 		"""A mark counts for what was tried: a new title keeps it, a changed write does not."""
