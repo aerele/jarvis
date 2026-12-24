@@ -878,10 +878,28 @@ def _computer_next(spec: dict) -> dict:
 	agent = (user_agents.agent_context() or {}).get("agent")
 	steps = spec.get("steps")
 	params = [s.get("params") for s in (steps if isinstance(steps, list) else []) if isinstance(s, dict)]
-	mine = any(isinstance(p, dict) and p.get("allow_computer") and p.get("agent") == agent for p in params)
+	mine = any(
+		isinstance(p, dict)
+		and p.get("allow_computer")
+		and agent in (p.get("agent"), _step_agent(p.get("agent"), frappe.session.user))
+		for p in params
+	)
 	if not agent or not mine or frappe.db.get_value(user_agents.DOCTYPE, agent, "computer_in_routines"):
 		return {}
 	return {"next": COMPUTER_NEXT}
+
+
+def _step_types(spec: dict) -> dict:
+	"""Every step type, when the draft names one that does not exist: a model that was only told
+	"unknown" guessed names, then told the person that a routine cannot use the computer."""
+	steps = spec.get("steps")
+	named = [s.get("step") for s in (steps if isinstance(steps, list) else []) if isinstance(s, dict)]
+	if all(step_registry.spec(name) for name in named):
+		return {}
+	return {
+		"step_types": {name: s.label for name, s in step_registry.STEPS.items()},
+		"computer_or_web": COMPUTER_STEP,
+	}
 
 
 def propose_routine(**spec) -> dict:
@@ -919,6 +937,7 @@ def propose_routine(**spec) -> dict:
 			"valid": False,
 			"problems": [_plain(e)],
 			**_computer_next(spec),
+			**_step_types(spec),
 			"plain_steps": [],
 			"note": _NOT_SAVED,
 		}
@@ -1494,6 +1513,12 @@ def _try_reasons(exceptions) -> list[str]:
 	return lines
 
 
+# What an agent may call itself in a step of its own routine.
+SELF_WORDS = ("me", "myself", "self", "yourself")
+COMPUTER_STEP = (
+	"To open a page, search the web or use the computer in a routine, use one agent.task step: agent "
+	"'me', task (what to do and what to give back) and allow_computer true if it opens the computer."
+)
 COMPUTER_NEXT = (
 	"Call my_settings with action on and what computer_in_routines now: your "
 	"owner confirms one card. Then call propose_routine again. Do not send them to the settings."
@@ -1719,6 +1744,7 @@ def routine_rows(user: str, spec: dict, agent: str, holder=None, settings=()) ->
 	checks. ``holder``: an agent not saved yet (a template make, TPL-2 S3), whose tools the
 	steps are checked against; else the steps are checked against the saved ``agent``."""
 	steps, trigger, title, ask_first = _plan(spec)
+	steps = [_with_agent_id(s, user) for s in steps]
 	_check_kind(trigger.get("type") or "manual")  # the model's, a template's or the stored one
 	rows = [
 		{
@@ -1801,6 +1827,28 @@ def _require_agent(agent: str, user: str) -> str:
 			return named
 		frappe.throw(_("Switch this agent on first. A routine can only be added to an agent that is on."))
 	frappe.throw(_(ROUTINE_AGENT_NOT_FOUND), frappe.PermissionError)
+
+
+def _with_agent_id(step: dict, user: str) -> dict:
+	"""The step with its agent as the row name the engine reads. The checks ask for the agent's NAME,
+	so a name works here: the caller's own agent's, or "me" for the agent whose chat this is."""
+	params = step.get("params")
+	if step.get("step") not in step_registry.AGENT_STEPS or not isinstance(params, dict):
+		return step
+	found = _step_agent(params.get("agent"), user)
+	return {**step, "params": {**params, "agent": found}} if found else step
+
+
+def _step_agent(given, user: str) -> str:
+	"""The row name of the agent ``given`` names, else "" (the checks then say what is wrong)."""
+	if not isinstance(given, str) or not given.strip():
+		return ""
+	wanted = given.strip().casefold()
+	if own := (user_agents.agent_context() or {}).get("agent"):
+		row = frappe.db.get_value(api_agents.DOCTYPE, own, ["agent_name", "agent_id"], as_dict=True)
+		if wanted in (*SELF_WORDS, (row.agent_name or "").strip().casefold(), row.agent_id):
+			return own
+	return _own_agent_by_name(given, user)
 
 
 def _own_agent_by_name(name: str, user: str) -> str:

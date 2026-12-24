@@ -297,6 +297,36 @@ class TestEverySettingOfThePage(SettingsCase):
 		conv = self.thread()
 		r, _t, _c = self.call("propose_routine", {"title": "Site check", "steps": [step]}, conv=conv)
 		self.assertEqual(r["data"].get("next"), builder.COMPUTER_NEXT, r)
+		step["params"]["agent"] = "me"
+		r, _t, _c = self.call("propose_routine", {"title": "Site check", "steps": [step]}, conv=conv)
+		self.assertEqual(r["data"].get("next"), builder.COMPUTER_NEXT, r)
+
+	def test_a_step_names_its_agent_by_name(self):
+		"""Live 2026-12-24: the check asked for the agent's name, then refused the name it got."""
+		self.put(computer=1, computer_in_routines=1)
+		conv = self.thread()
+		name = frappe.db.get_value(DOCTYPE, self.agent.name, "agent_name")
+		for given in ("me", name.upper()):
+			with self.subTest(given=given):
+				params = {
+					"agent": given,
+					"allow_computer": True,
+					"task": "Open example.com and say if it loads.",
+				}
+				call = {"title": "Site check", "steps": [{"step": "agent.task", "params": params}]}
+				r, _t, _c = self.call("propose_routine", call, conv=conv)
+				self.assertTrue(r["data"]["valid"], r)
+		other = self.make_agent(owner=OTHER, agent_name="Not hers", enabled=1)
+		params["agent"] = other.agent_name
+		r, _t, _c = self.call("propose_routine", call, conv=conv)
+		self.assertFalse(r["data"]["valid"], r)
+
+	def test_an_unknown_step_gets_the_list_of_step_types(self):
+		"""Live 2026-12-24: told only "unknown", the agent said a routine cannot use the computer."""
+		call = {"title": "Site check", "steps": [{"step": "computer.open", "params": {}}]}
+		r, _t, _c = self.call("propose_routine", call, conv=self.thread())
+		self.assertIn("agent.task", r["data"]["step_types"])
+		self.assertIn("allow_computer", r["data"]["computer_or_web"])
 
 
 class TestOnlyInItsOwnChat(SettingsCase):
