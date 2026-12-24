@@ -48,7 +48,6 @@ CARD = ("on", "schedule", "delete", "send_to", "by_itself", "apps_by_itself")
 CHANGE_ACTIONS = NO_CARD + CARD
 MAX_RUNS = 5
 TOLD_CAP = 2000  # characters of a run's own message kept in the answer
-OUTSIDE_TRIGGERS = ("webhook", "app_event")
 TOLD_IN_OWN_CHAT = "What a run told the person is read in her own chat with the agent, not in a group."
 MAX_LIST = 20
 NOT_HERE = "I can manage routines only in my own chat in Jarvis, with the person at the screen."
@@ -327,9 +326,10 @@ def told(dto: dict) -> str:
 
 
 def _read_outside(dto: dict) -> bool:
-	"""The run was started by something outside (a web address, an app event) or has an app step."""
-	return dto.get("trigger") in OUTSIDE_TRIGGERS or any(
-		str(s.get("step") or "").startswith("app.") for s in dto.get("steps") or []
+	"""The run holds text from outside, by the engine's own lists: an outside start (a web address,
+	an app event) or a step that reads an app or a file."""
+	return dto.get("trigger") in step_registry.OUTSIDE_STARTS or any(
+		s.get("step") in step_registry.OUTSIDE_STEPS for s in dto.get("steps") or []
 	)
 
 
