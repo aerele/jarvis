@@ -186,7 +186,7 @@ class TestNeverTwicePerItem(FrappeTestCase):
 
 	def test_an_app_read_item_is_traced_like_a_fetched_record(self):
 		state = self.state()
-		ctx = SimpleNamespace(state=state, max_items=50, items=lambda ref: state.get(ref) or [])
+		ctx = SimpleNamespace(state=state, max_items=50, view=None, items=lambda ref: state.get(ref) or [])
 		self.assertEqual(plan.sources(ctx, "mails"), [[["mails", 0]], [["mails", 1]], [["mails", 2]]])
 
 	def test_an_item_is_held_back_only_when_all_its_app_items_were_handled(self):
