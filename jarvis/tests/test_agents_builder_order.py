@@ -306,7 +306,8 @@ class TestASecondRoutineOfTheSameDesign(OutsideCase):
 
 	def test_the_list_says_an_off_routine_does_not_run(self):
 		self.save()
-		with _as(OWNER), patch.object(self_routines, "chat_scope", return_value=(self.agent.name, OWNER)):
+		scope = frappe._dict(agent=self.agent.name, user=OWNER, telegram=None)
+		with _as(OWNER), patch.object(self_routines, "person_scope", return_value=scope):
 			out = self_routines.read("list")
 		self.assertEqual(out["note"], self_routines.LIST_NOTE)
 		for words in ("on false is switched off", "does not run", "make a new one"):
