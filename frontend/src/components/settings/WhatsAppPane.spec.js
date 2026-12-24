@@ -119,12 +119,13 @@ describe("WhatsAppPane", () => {
 		await flushPromises();
 		expect(wrapper.text()).toContain("isn't set up");
 		expect(button(wrapper, "Connect WhatsApp").exists()).toBe(false);
+		expect(wrapper.find(".assistant").exists()).toBe(false);
 	});
 
 	it("keeps the assistant's people in reach when the server cannot be asked for the status", async () => {
 		api.whatsappStatus.mockRejectedValue(new Error("down"));
 		const wrapper = mount(WhatsAppPane);
-		expect(wrapper.find(".assistant").exists()).toBe(false);
+		expect(wrapper.find(".assistant").exists()).toBe(true);
 		await flushPromises();
 		expect(wrapper.text()).toContain("Could not load WhatsApp.");
 		expect(wrapper.find(".assistant").exists()).toBe(true);

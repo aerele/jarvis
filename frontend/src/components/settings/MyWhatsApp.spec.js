@@ -129,8 +129,13 @@ describe("MyWhatsApp", () => {
 		api.whatsappCreateCode.mockResolvedValue({ code: "012345", valid_minutes: 15 });
 		await button(wrapper, "Get code").trigger("click");
 		await flushPromises();
+		// Closed while a question is still out: its answer must not start the next one.
+		let answer;
+		api.whatsappMyNumbers.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+		await vi.advanceTimersByTimeAsync(5000);
 		const calls = api.whatsappMyNumbers.mock.calls.length;
 		wrapper.unmount();
+		answer(info("pending"));
 		await vi.advanceTimersByTimeAsync(20000);
 		expect(api.whatsappMyNumbers.mock.calls.length).toBe(calls);
 	});

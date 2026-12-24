@@ -283,8 +283,8 @@
 			/>
 		</div>
 		<!-- Outside the states above: a manager must be able to turn a person off while the
-		     Jarvis server, and so the number's status, cannot be reached. -->
-		<WhatsAppAssistant v-if="loaded && (loadFailed || status.available)" class="mt-7" />
+		     Jarvis server, and so the number's status, is slow or cannot be reached. -->
+		<WhatsAppAssistant v-if="!loaded || loadFailed || status.available" class="mt-7" />
 		<!-- Confirm for delete and disconnect: a frappe-ui Dialog like the others here, so it
 			     opens on top of the Settings dialog. -->
 		<Dialog v-model="confirmOpen" :options="{ title: pending?.title || '' }">

@@ -112,6 +112,8 @@ const busy = ref("");
 const code = ref(null);
 const copied = ref(false);
 let timer = null;
+// False while the pane is closed or hidden: an answer that comes in then starts no new wait.
+let watching = true;
 
 const shown = (n) => code.value?.number === n.number && n.state === "pending";
 
@@ -164,7 +166,7 @@ function watchForMessage() {
 	timer = setTimeout(async () => {
 		const asked = code.value;
 		await load();
-		if (!asked || asked !== code.value) return;
+		if (!watching || !asked || asked !== code.value) return;
 		const row = numbers.value.find((n) => n.number === asked.number);
 		if (row && shown(row)) return watchForMessage();
 		code.value = null;
@@ -182,9 +184,17 @@ async function copy() {
 	}
 }
 
+function stopWatching() {
+	watching = false;
+	clearTimeout(timer);
+}
+
 onMounted(load);
 // Settings keeps General alive in the background: do not poll there.
-onDeactivated(() => clearTimeout(timer));
-onActivated(() => code.value && watchForMessage());
-onBeforeUnmount(() => clearTimeout(timer));
+onDeactivated(stopWatching);
+onActivated(() => {
+	watching = true;
+	if (code.value) watchForMessage();
+});
+onBeforeUnmount(stopWatching);
 </script>

@@ -14,7 +14,7 @@ from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from jarvis._redis_lock import redis_lock
 from jarvis.exceptions import JarvisError
-from jarvis.whatsapp import client, inbound, install, mapping
+from jarvis.whatsapp import client, inbound, install, mapping, senders
 from jarvis.whatsapp.db import committed
 from jarvis.whatsapp.times import local_time
 
@@ -72,8 +72,11 @@ def refresh_status() -> dict:
 		changes["connect_pending_since"] = None
 		# People send their code to this number, and most of them may not ask admin for it.
 		changes["business_number"] = active.get("display_phone_number") or ""
-		if not cint(frappe.db.get_single_value(SETTINGS_DT, "connected")):
-			changes["senders_pushed_hash"] = ""  # a new connection: admin may hold no list
+		old = frappe.db.get_singles_dict(SETTINGS_DT)
+		# Admin drops the list with a customer's last number. After a quick reconnect `connected`
+		# was never seen off, so a pending connect counts as a new connection too.
+		if old.senders_pushed_hash and (old.connect_pending_since or not cint(old.connected)):
+			changes["senders_pushed_hash"] = senders.UNKNOWN
 	frappe.db.set_single_value(SETTINGS_DT, changes)
 	return data
 
