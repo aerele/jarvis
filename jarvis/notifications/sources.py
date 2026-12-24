@@ -97,6 +97,14 @@ class ChatCard(PendingCard):
 	"""A confirm card in the user's own chat. It reaches the bell only once it has
 	waited as long as the board badge does; the chat already pops it up."""
 
+	def is_open(self, doc) -> bool:
+		from jarvis.chat.approvals_api import _safe_chat_badge_rows
+
+		# The board's own admission rule: it hides a card whose close fences are stale.
+		return doc.status == "Pending" and any(
+			row.name == doc.name for row in _safe_chat_badge_rows(doc.owner_user)
+		)
+
 	def is_due(self, doc) -> bool:
 		from jarvis.chat.approvals_api import BOARD_BADGE_DELAY_S
 

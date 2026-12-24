@@ -42,6 +42,7 @@ from jarvis.chat.pending_actions._store import (
 	rowcount,
 )
 from jarvis.exceptions import InvalidFieldValueError, JarvisError, SandboxCodeError
+from jarvis.notifications import trigger as notices
 
 SHEET_TOOL = "file_box_sheet"
 SHEET_MAX_RECORDS = 250
@@ -1015,11 +1016,13 @@ def file_questions(tool: str, args: dict, conversation: str) -> dict:
 	created to the sheet."""
 	from jarvis import api
 
-	result = api.dispatch_confirmed(tool, args, provenance="auto_apply", uncarded=True)
-	if tool in held_parties.CREATE_TOOLS and result.get("ok"):
-		names = [n for dt, n in held_edit.created_refs(tool, args, result) if dt == AR and n]
-		if names and link_to_sheet(conversation, names) and isinstance(result.get("data"), dict):
-			result["data"]["note"] = _QUESTION_NOTE
+	# Committed before it is linked: a notice in between would be a false one.
+	with notices.hold():
+		result = api.dispatch_confirmed(tool, args, provenance="auto_apply", uncarded=True)
+		if tool in held_parties.CREATE_TOOLS and result.get("ok"):
+			names = [n for dt, n in held_edit.created_refs(tool, args, result) if dt == AR and n]
+			if names and link_to_sheet(conversation, names) and isinstance(result.get("data"), dict):
+				result["data"]["note"] = _QUESTION_NOTE
 	return result
 
 

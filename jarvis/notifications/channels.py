@@ -51,6 +51,19 @@ def notified_users(doctype: str, name: str) -> set[str]:
 	)
 
 
+def _items(filters: dict) -> set[tuple[str, str]]:
+	rows = frappe.get_all(LOG, filters=filters, fields=["document_type", "document_name"])
+	return {(row.document_type, row.document_name) for row in rows}
+
+
+def notified_items() -> set[tuple[str, str]]:
+	return _items({"name": ["like", PREFIX + "%"]})
+
+
+def items_of(user: str) -> set[tuple[str, str]]:
+	return _items({"name": ["like", PREFIX + "%"], "for_user": user})
+
+
 def add_bell(user: str, doctype: str, name: str, title: str, link: str) -> bool:
 	"""False when this person already has the notice. ``Alert`` sends no email and
 	is kept even when the recipient is the one who caused it."""

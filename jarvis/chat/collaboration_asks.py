@@ -12,6 +12,7 @@ from jarvis.chat.collaboration_bindings import require_live, require_settlement
 from jarvis.chat.collaboration_context import validate_request
 from jarvis.chat.collaboration_turn import binding_for_run
 from jarvis.chat.scrub import scrub_for_share
+from jarvis.notifications import trigger as notices
 
 APPROVAL = "Jarvis Approval Request"
 IDENTITY = (
@@ -227,6 +228,8 @@ def answer(conversation: str, name: str, decision: str):
 			current = frappe.db.get_value(APPROVAL, name, ["status", "decision"], as_dict=True)
 			if not current or current.status != "Answered" or current.decision != decision:
 				frappe.throw("This question has already been answered. Reload the shared chat.")
+		if result.get("ok"):
+			notices.approval_changed(name)
 		return result
 	finally:
 		frappe.local.jarvis_shared_continuation_ids = previous
@@ -235,6 +238,16 @@ def answer(conversation: str, name: str, decision: str):
 def resolve_on_user_message(conversation: str, actor: str):
 	"""Server-only admission hook. Another actor's ordinary message answers none."""
 	frappe.db.get_value(c.CONVERSATION, conversation, "name", for_update=True)
+	# Read before the bulk update, which does not say which rows it took.
+	answered = (
+		frappe.get_all(
+			APPROVAL,
+			filters={"conversation": conversation, "actor": actor, "status": "Pending", "source": "Chat"},
+			pluck="name",
+		)
+		if notices.enabled()
+		else []
+	)
 	# APPROVAL is a fixed internal DocType; actor, conversation and time stay bound.
 	frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 		f"""UPDATE `tab{APPROVAL}` SET status='Answered', decision='(answered in chat)',
@@ -243,3 +256,5 @@ def resolve_on_user_message(conversation: str, actor: str):
 		AND source='Chat' AND COALESCE(collaboration_binding,'')<>''""",
 		{"actor": actor, "conversation": conversation, "now": frappe.utils.now_datetime()},
 	)
+	for name in answered:
+		notices.approval_changed(name)

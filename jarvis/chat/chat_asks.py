@@ -37,6 +37,7 @@ import frappe
 from jarvis.chat.events import publish_to_user
 from jarvis.chat.latency import get_logger
 from jarvis.chat.safe_text import LEAD_IN_CAP, safe_line
+from jarvis.notifications import trigger as notices
 
 APPROVAL = "Jarvis Approval Request"
 CONV = "Jarvis Conversation"
@@ -536,6 +537,8 @@ def resolve_on_user_message(conversation: str, seed_message: str | None = None) 
 			"names": tuple(rows),
 		},
 	)
+	for name in rows:
+		notices.approval_changed(name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before realtime publish
 	from jarvis.chat.approval_reviewers import log_bounded, notify_settled
 
