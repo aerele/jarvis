@@ -148,6 +148,9 @@ class TestReportStep(_Base):
 			for call in (editor.get_report_settings, editor.get_report_columns):
 				with self.subTest(call=call.__name__), self.assertRaises(frappe.PermissionError):
 					call(shut, name=name)
+			# the list and the step must agree on every report
+			both = {n: report_step.may_run(n, OWNER) for n in (self.report, shut)}
+		self.assertEqual(both, {self.report: True, shut: False})
 		self.assertIn(self.report, found)
 		self.assertFalse(found & {shut, off})
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):

@@ -265,7 +265,7 @@ describe("a report step", () => {
 		steps.push(newStep("think.json", steps, 1, "manual"));
 		const longer = insertStep(steps, 1, newStep("check.rule", steps, 1, "manual"));
 		expect(longer[2].params.input_from).toBe("checked");
-		expect(removeStep(longer, longer[1].key)[1].params.input_from).toBe("report.rows");
+		expect(removeStep(longer, longer[1].key)[1].params.input_from).toBe("report");
 	});
 
 	it("says when a total covers only the lines the person asked for", () => {

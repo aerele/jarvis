@@ -88,6 +88,11 @@ class TestReads(ProposalCase):
 		for fn, args in (("get_routine_proposal", (token,)), ("get_proposal_record_fields", (token, "ToDo"))):
 			with self.subTest(fn=fn), self.assertRaises(frappe.PermissionError):
 				self.page(fn, *args, user=OTHER)
+		# the report calls take a proposal by name, and judge it by the same rule
+		with _as(OWNER):
+			self.assertIsInstance(api_routine_editor.search_reports(proposal=token)["data"], list)
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			api_routine_editor.search_reports(proposal=token)
 		with self.assertRaises(frappe.PermissionError):
 			self.save(token, user=OTHER)
 		self.assertEqual(self.made(), [])

@@ -143,7 +143,6 @@ def get_report_columns(
 	report: str, filters: dict | str | None = None, name: str | None = None, proposal: str | None = None
 ) -> dict:
 	"""The columns of ``report``: runs it once as the caller, with ``filters`` (``report_forms.columns``)."""
-	refuse_in_tool_dispatch()
 	_page(name, proposal)
 	return {
 		"ok": True,
@@ -226,6 +225,7 @@ def _editor(name: str) -> dict:
 
 def _page(name, proposal) -> None:
 	"""Refuses a page that is not the caller's: a saved routine, or an open proposal."""
+	refuse_in_tool_dispatch()
 	if not proposal:
 		_own(name)
 		return

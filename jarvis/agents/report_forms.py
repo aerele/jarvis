@@ -18,7 +18,6 @@ from jarvis.tools.get_report_filters import get_report_filters
 from jarvis.tools.run_report import live_rows, run_report
 
 MAX_FOUND = 20
-MAX_LOOKED_AT = 100
 MAX_COLUMNS = 200
 MAX_WHY = 300
 CANNOT_USE = "You cannot use that report in a routine."
@@ -40,17 +39,50 @@ def search(query, user: str) -> list[dict]:
 	filters = {"disabled": 0, "report_type": ["in", _TYPES]}
 	if text:
 		filters["name"] = ["like", f"%{text}%"]
-	# system context: a person may lack the right to list reports; ``may_run`` judges each one
+	# system context: a person may lack the right to list reports; ``_roles_of`` and the rights on
+	# the record type judge each one, by the rules of ``report.may_run``
 	rows = frappe.get_all(
-		"Report", filters=filters, fields=["name", "ref_doctype"], order_by="name asc", limit=MAX_LOOKED_AT
+		"Report", filters=filters, fields=["name", "ref_doctype"], order_by="name asc", limit=0
 	)
+	needs, mine, may = _roles_of([r.name for r in rows]), set(frappe.get_roles(user)), {}
 	found = []
 	for row in rows:
-		if report.may_run(row.name, user):
+		if needs.get(row.name) and not needs[row.name] & mine:
+			continue
+		if row.ref_doctype not in may:
+			may[row.ref_doctype] = bool(frappe.has_permission(row.ref_doctype, "report", user=user))
+		if may[row.ref_doctype]:
 			found.append({"name": row.name, "about": row.ref_doctype or ""})
 		if len(found) == MAX_FOUND:
 			break
 	return found
+
+
+def _roles_of(names: list[str]) -> dict[str, set[str]]:
+	"""The roles that may run each report. A Custom Role of a report takes the place of its own
+	roles; a report with no role at all is open."""
+	if not names:
+		return {}
+	role, custom = frappe.qb.DocType("Has Role"), frappe.qb.DocType("Custom Role")
+	own = (
+		frappe.qb.from_(role)
+		.select(role.parent, role.role)
+		.where((role.parenttype == "Report") & role.parent.isin(names))
+	).run()
+	instead = (
+		frappe.qb.from_(custom)
+		.join(role)
+		.on((role.parent == custom.name) & (role.parenttype == "Custom Role"))
+		.select(custom.report, role.role)
+		.where(custom.report.isin(names))
+	).run()
+	out = {}
+	for pairs in (own, instead):
+		part = {}
+		for name, allowed in pairs:
+			part.setdefault(name, set()).add(allowed)
+		out.update(part)
+	return out
 
 
 def settings(name, user: str) -> dict:

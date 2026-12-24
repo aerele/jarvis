@@ -74,6 +74,9 @@ export function conditionFields(form, index, ref, read = true) {
 	const operators = form.lists.value?.operators;
 	if (record?.error) return { data: null, error: record.error };
 	if (!operators || (type && !record.data)) return { data: null, error: "" };
+	// a number test needs to know the column is a number, so wait for the report
+	if (keys.some((k) => k.report && reportColumn(form, k, read) === undefined))
+		return { data: null, error: "" };
 	const known = record?.data.conditions.fields || [];
 	const fields = keys.map((k) => {
 		if (k.report) {
@@ -91,11 +94,12 @@ export function conditionFields(form, index, ref, read = true) {
 	return { data: { operators, fields: fields.filter(Boolean) }, error: "" };
 }
 
-// The column a key of a report step stands for, null until the report ran. With `read` a quick
+// The column a key of a report step stands for, undefined while the report runs, null when unknown. With `read` a quick
 // report runs once by itself, so a later step has the names even when the report's form was shut.
 function reportColumn(form, key, read) {
 	const { report, filters } = form.steps.value.find((s) => s.key === key.report)?.params || {};
 	const now = form.reports.columns(report);
+	if (now?.loading && !now.data) return undefined;
 	const settings = read && !now ? form.reports.settings(report)?.data : null;
 	if (settings && !settings.slow) form.reports.run(report, filters || {});
 	return now?.data?.find((c) => c.fieldname === key.name) || null;

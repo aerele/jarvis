@@ -36,10 +36,22 @@
 				:bare="!columnOptions.length"
 				@update:modelValue="(fields) => patch({ fields })"
 			/>
+			<TextInput
+				v-if="columns?.problem"
+				class="mt-2"
+				data-column-names
+				placeholder="Or type the column names, with a comma between them"
+				:modelValue="(p.fields || []).join(', ')"
+				@change="(e) => patch({ fields: names(e.target.value) })"
+			/>
 			<div
 				v-if="note || button"
 				class="flex flex-col items-start gap-2"
-				:class="(p.fields || []).length || columnOptions.length ? 'mt-2' : ''"
+				:class="
+					(p.fields || []).length || columnOptions.length || columns?.problem
+						? 'mt-2'
+						: ''
+				"
 				data-columns-note
 			>
 				<p
@@ -94,7 +106,7 @@ import FieldChips from "./FieldChips.vue";
 import FormRow from "./FormRow.vue";
 import ReportFilters from "./ReportFilters.vue";
 import { useLinkSearch } from "@/composables/useLinkSearch";
-import { missingFilters, orderChoices } from "@/lib/routineBuilder";
+import { answerKey, missingFilters, orderChoices } from "@/lib/routineBuilder";
 import { reportBlank } from "@/lib/routineBlanks";
 import { useRoutineForm } from "./useRoutineForm";
 
@@ -188,6 +200,16 @@ onBeforeUnmount(() => {
 	clearTimeout(timer);
 	search.cleanup();
 });
+
+// the names as the report has them, for a report the page cannot run
+const names = (text) => [
+	...new Set(
+		text
+			.split(",")
+			.map((x) => (/^[A-Za-z_]\w*$/.test(x.trim()) ? x.trim() : answerKey(x)))
+			.filter(Boolean)
+	),
+];
 
 const orders = computed(() => orderChoices(p.value.fields || [], list.value, p.value.order_by));
 const order = computed(() => {

@@ -110,13 +110,14 @@ export function mayStand(type, steps, index) {
 	return !steps.slice(0, index).some(isChange);
 }
 
+const TAKES_ALL = ["think.json", "agent.task", "agent.ask"];
 export function newStep(type, steps, index, startKind) {
 	const before = steps.slice(0, index);
 	const t = STEP_TYPES[type];
 	const from = [...before].reverse().find((s) => s.out && !isChange(s));
 	const lines = from && from.step === "erp.report";
 	// a report hands on its lines, its totals and its count: a writing step reads all three
-	const whole = ["think.json", "agent.task", "agent.ask"].includes(type);
+	const whole = TAKES_ALL.includes(type);
 	const input = from ? (lines && !whole ? `${from.out}.rows` : from.out) : "";
 	const step = { key: newKey(), step: type, label: t.label, params: {} };
 	step.out = t.out ? freeOut(t.out, steps) : "";
@@ -204,12 +205,25 @@ export function insertStep(steps, index, step) {
 	const moved = PASSES.includes(step.step) && from ? repoint(after, from, step.out) : after;
 	return [...steps.slice(0, index), step, ...moved];
 }
+// A step that writes about a report reads all of it again, totals too, once the check is gone.
+function wholeAgain(before, s) {
+	const { input_from: ref, for_each } = s.params;
+	const report = before.find((x) => x.step === "erp.report" && `${x.out}.rows` === ref);
+	const whole = report && TAKES_ALL.includes(s.step) && !for_each && whenKind(s) === "always";
+	return whole ? { ...s, params: { ...s.params, input_from: report.out } } : s;
+}
 export function removeStep(steps, key) {
 	const index = steps.findIndex((s) => s.key === key);
 	const { step, out, params } = steps[index];
 	const after = steps.slice(index + 1);
 	const closed = PASSES.includes(step) ? repoint(after, out, params.input_from) : after;
-	return [...steps.slice(0, index), ...closed];
+	const before = steps.slice(0, index);
+	return [
+		...before,
+		...closed.map((s, i) =>
+			s.params.input_from === after[i].params.input_from ? s : wholeAgain(before, s)
+		),
+	];
 }
 
 // The newest text an earlier step wrote for the person: a notice sends one text, never a list.
@@ -643,6 +657,7 @@ const WAY_WORDS = {
 	number: ["smallest first", "largest first"],
 	date: ["oldest first", "newest first"],
 	text: ["A to Z", "Z to A"],
+	unknown: ["lowest first", "highest first"],
 };
 // Each picked column in both orders: "Outstanding Amount, largest first".
 export function orderChoices(names, columns, current) {
@@ -652,7 +667,7 @@ export function orderChoices(names, columns, current) {
 		{ value: "none", label: "As in the report" },
 		...all.flatMap((name) => {
 			const c = columns.find((x) => x.fieldname === name) || {};
-			const [up, down] = WAY_WORDS[c.kind] || WAY_WORDS.text;
+			const [up, down] = WAY_WORDS[c.kind] || WAY_WORDS.unknown;
 			const label = c.label || words(name);
 			return [
 				{ value: `${name} desc`, label: `${label}, ${down}` },
