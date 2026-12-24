@@ -2367,7 +2367,6 @@ def get_wiki_page(slug: str) -> dict:
 		"ref_name": doc.ref_name,
 		"summary": doc.summary,
 		"body_md": doc.body_md,
-		"sensitivity": doc.sensitivity,
 		"status": doc.status,
 		"scope": doc.get("scope") or "Org",
 		"target_role": doc.get("target_role"),
