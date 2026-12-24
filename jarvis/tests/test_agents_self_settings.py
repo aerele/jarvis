@@ -240,7 +240,9 @@ class TestEverySettingOfThePage(SettingsCase):
 		"""Off is the wider side of this switch: every other ``off`` runs at once."""
 		self.put(computer=1, computer_ask_first=1)
 		args = {"action": "off", "what": "ask_before_computer"}
-		token, _card = self.parked(args)
+		token, card = self.parked(args)
+		self.assertIn("Switch off the question before the computer", card["headline"])
+		self.assertIn("Switch off", self_settings.describe(args))
 		self.assertEqual(self.value("computer_ask_first"), 1)
 		self.assertTrue(self.confirm(token)["ok"])
 		self.assertEqual(self.value("computer_ask_first"), 0)
