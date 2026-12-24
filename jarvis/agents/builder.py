@@ -1516,8 +1516,9 @@ def _try_reasons(exceptions) -> list[str]:
 # What an agent may call itself in a step of its own routine.
 SELF_WORDS = ("me", "myself", "self", "yourself")
 COMPUTER_STEP = (
-	"To open a page, search the web or use the computer in a routine, use one agent.task step: agent "
-	"'me', task (what to do and what to give back) and allow_computer true if it opens the computer."
+	"A routine CAN open a web page, search the web and use your computer, on any schedule: one agent.task "
+	"step with agent 'me', task (what to do and what to give back) and allow_computer true if it opens "
+	"the computer, then notify.owner. If a switch is off, the check of your steps says which one to show."
 )
 COMPUTER_NEXT = (
 	"Call my_settings with action on and what computer_in_routines now: your "
@@ -1573,13 +1574,13 @@ GUIDE_NEW_STEPS = (
 	"erp.upsert {doctype, values_from, key {record field: item key}, fields, defaults, when_found: "
 	"use | update} finds each record by key, else creates it; update only when the key comes from "
 	"records a step read. erp.create_draft and erp.upsert take rows {table, rows_from: an item key "
-	"that holds a list, fields} for item rows. Two steps use the person's own agents (its row name). "
-	"agent.task {agent, task, input_from, output_schema, allow_computer} HANDS ONE JOB to one of them: "
+	"that holds a list, fields} for item rows. Two steps use the person's own agents, by name; 'me' is you. "
+	"agent.task {agent, task, input_from, output_schema, allow_computer} HANDS ONE JOB to one of them, you included: "
 	"it runs one turn by its own rules, its changes wait as cards for the person in its chat, and its "
 	'answer comes back as values (out.text, or the keys of output_schema). Use it for "every Friday give '
 	'Dunning the task to list the 5 biggest unpaid invoices and send me its answer" (agent.task, then '
-	"notify.owner). allow_computer only when that agent has the computer on in routines. The routine itself stays on "
-	"the agent the person is talking to or setting up; only the step names the other agent. agent.ask "
+	"notify.owner). allow_computer true: it may open its computer. The routine itself stays on "
+	"the agent the person is talking to or setting up; only the step names another agent. agent.ask "
 	"{agent, question, input_from, output_schema} puts ONE question and waits for a read-only answer; "
 	"the agent must allow being asked. Either answer: only "
 	"notify.owner and think.json may read it, a change step never. A later change on the same items uses what an "
@@ -1621,6 +1622,7 @@ def routine_guide() -> dict:
 	return {
 		"trigger": GUIDE_TRIGGER,
 		"steps": GUIDE_STEPS,
+		"computer_or_web": COMPUTER_STEP,
 		"more_steps": GUIDE_NEW_STEPS,
 		"placeholders": GUIDE_PLACEHOLDERS,
 		"calculations": calculation_lines(),
