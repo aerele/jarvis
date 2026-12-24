@@ -288,7 +288,15 @@ def _park(conversation: str, message: str, content: str, a: dict, call=None, fen
 	note = _note(call[0] if call else None, res, asked, user=owner)
 	_swap(message, claimed, _sub(content, note, fence))
 	if asked and created:
-		publish_to_user(owner, {"kind": "approval:new", "conversation_id": conversation, "name": asked})
+		publish_to_user(
+			owner,
+			{
+				"kind": "approval:new",
+				"conversation_id": conversation,
+				"name": asked,
+				"link": f"/jarvis/approvals/{asked}",
+			},
+		)
 	return note
 
 

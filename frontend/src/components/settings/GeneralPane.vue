@@ -54,6 +54,27 @@
 				/>
 			</div>
 
+			<template v-if="approvalNotices">
+				<hr class="my-8" />
+
+				<h3 class="text-base font-semibold text-ink-gray-9">Approval notifications</h3>
+				<p class="mt-1 text-p-sm text-ink-gray-6">
+					Choose what the bell tells you about. Everything still shows on the Approval
+					Board.
+				</p>
+				<div class="mt-2">
+					<ToggleRow
+						v-for="n in NOTICE_GROUPS"
+						:key="n.field"
+						:title="n.title"
+						:help="n.help"
+						:modelValue="noticePrefs[n.field]"
+						:disabled="!noticePrefsLoaded || !!noticeSaving"
+						@update:modelValue="(v) => onToggleNotice(n.field, v)"
+					/>
+				</div>
+			</template>
+
 			<!-- Shows itself, rule included, only for a user with a linked number. -->
 			<MyWhatsApp />
 
@@ -192,6 +213,7 @@ import {
 	clearHistoryFailedNotice,
 	clearHistoryOutcome,
 } from "@/lib/clearHistory";
+import { noticesOn } from "@/notify/notices";
 
 const store = useShellStore();
 const { confirm } = useConfirm();
@@ -213,6 +235,33 @@ const holidayTouchesSaving = ref(false);
 const suggestReplies = ref(true);
 const suggestRepliesLoaded = ref(false);
 const suggestRepliesSaving = ref(false);
+// Which Approval Board items reach the bell (#3226). Off a group, the board is unchanged.
+const approvalNotices = noticesOn();
+const NOTICE_GROUPS = [
+	{
+		field: "notify_my_chats",
+		title: "My chats",
+		help: "Questions and confirmations from your own chats.",
+	},
+	{
+		field: "notify_my_documents",
+		title: "My documents",
+		help: "Files you added that need an approval.",
+	},
+	{
+		field: "notify_reviews",
+		title: "Reviews assigned to me",
+		help: "Items where someone named you as a reviewer.",
+	},
+	{
+		field: "notify_manager_items",
+		title: "Items I can answer as a manager",
+		help: "Other people's items that your role lets you answer.",
+	},
+];
+const noticePrefs = ref(Object.fromEntries(NOTICE_GROUPS.map((n) => [n.field, true])));
+const noticePrefsLoaded = ref(false);
+const noticeSaving = ref("");
 
 async function loadSettings() {
 	// Roam notify/activity-detail prefs from the server row, falling back to the
@@ -230,6 +279,9 @@ async function loadSettings() {
 			suggestReplies.value = !!res.data.suggest_replies;
 			suggestRepliesOn.value = suggestReplies.value;
 		}
+		for (const { field } of NOTICE_GROUPS)
+			if (res.data[field] !== undefined) noticePrefs.value[field] = !!res.data[field];
+		noticePrefsLoaded.value = true;
 		return true;
 	} catch (e) {
 		/* prefs stay on the localStorage cache */
@@ -304,6 +356,21 @@ async function onToggleHolidayTouches(value) {
 		toast.error(errHtml(e));
 	} finally {
 		holidayTouchesSaving.value = false;
+	}
+}
+
+async function onToggleNotice(field, value) {
+	if (noticeSaving.value) return;
+	const previous = noticePrefs.value[field];
+	noticePrefs.value[field] = !!value;
+	noticeSaving.value = field;
+	try {
+		await api.updateMySettings({ [field]: value ? 1 : 0 });
+	} catch (e) {
+		noticePrefs.value[field] = previous;
+		toast.error(errHtml(e));
+	} finally {
+		noticeSaving.value = "";
 	}
 }
 

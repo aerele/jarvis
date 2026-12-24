@@ -808,6 +808,9 @@ def _notify(owner: str, conversation: str, title: str, name: str) -> None:
 				"conversation_id": conversation,
 				"origin_page": "",
 				"name": name,
+				"link": f"/jarvis/approvals?held={name}"
+				if frappe.db.exists("Jarvis Pending Action", name)
+				else f"/jarvis/approvals/{name}",
 				"question": title,
 			},
 		)

@@ -5,7 +5,11 @@ const { defineConfig } = require("@playwright/test");
 // Playwright ESM loader stalling on Node 24 during test discovery.
 module.exports = defineConfig({
   testDir: "./tests/e2e",
-  testMatch: ["approval-layout.spec.cjs", "usage-layout.spec.cjs"],
+  testMatch: [
+    "approval-layout.spec.cjs",
+    "usage-layout.spec.cjs",
+    "approval-notices.spec.cjs",
+  ],
   timeout: 45000,
   workers: 1,
   reporter: "list",

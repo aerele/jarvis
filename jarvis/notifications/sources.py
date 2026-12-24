@@ -196,12 +196,6 @@ class Request(Source):
 	def link(self, doc, user: str) -> str:
 		return f"{APP}/approvals/{doc.name}"
 
-	def already_popped(self, doc, user: str) -> bool:
-		return bool(
-			cint(_conversation_value(doc.conversation, "file_box"))
-			and user == _conversation_value(doc.conversation, "owner")
-		)
-
 
 class ChatQuestion(Request):
 	"""The requester and the reviewers tagged on it."""
@@ -246,9 +240,6 @@ class SharedQuestion(Request):
 	def link(self, doc, user: str) -> str:
 		return _shared_link(doc.conversation, user)
 
-	def already_popped(self, doc, user: str) -> bool:
-		return False
-
 
 class AgentReview(Request):
 	"""The one reviewer named on the assessment."""
@@ -267,9 +258,6 @@ class AgentReview(Request):
 
 	def group(self, doc, user: str) -> str:
 		return REVIEWS
-
-	def already_popped(self, doc, user: str) -> bool:
-		return False
 
 
 class TicketTriage(AgentReview):
@@ -306,9 +294,6 @@ class WikiPage(Request):
 	def link(self, doc, user: str) -> str:
 		return f"{APP}/approvals?wiki={doc.name}"
 
-	def already_popped(self, doc, user: str) -> bool:
-		return False
-
 
 class Intake(Request):
 	# The rule owner may have no Jarvis access and decides on the desk form.
@@ -338,9 +323,6 @@ class Intake(Request):
 		if has_jarvis_access(user):
 			return super().link(doc, user)
 		return f"/app/jarvis-approval-request/{doc.name}"
-
-	def already_popped(self, doc, user: str) -> bool:
-		return False
 
 
 def _request_source(doc) -> Source:
