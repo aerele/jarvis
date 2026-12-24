@@ -7,15 +7,15 @@ events (harmless: statuses only move forward) and never loses one.
 """
 
 import json
-from datetime import UTC, datetime
 
 import frappe
-from frappe.utils import add_to_date, cint, convert_utc_to_system_timezone, get_datetime, now_datetime
+from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from jarvis._redis_lock import redis_lock
 from jarvis.exceptions import JarvisError
 from jarvis.whatsapp import client, install, mapping
 from jarvis.whatsapp.db import committed
+from jarvis.whatsapp.times import local_time
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 MESSAGE_DT = "Jarvis WhatsApp Message"
@@ -181,7 +181,7 @@ def _apply_status(item: dict) -> None:
 	status = str(item["status"]).capitalize()
 	if status != "Failed" and _RANK.get(status, -1) <= _RANK.get(current, 0):
 		return  # statuses arrive out of order and never move backwards
-	changes = {"status": status, "status_at": _local_time(item.get("timestamp"))}
+	changes = {"status": status, "status_at": local_time(item.get("timestamp"))}
 	if status == "Failed":
 		changes.update(error_code=item.get("error_code") or "", error_message=item.get("error_message") or "")
 	frappe.db.set_value(MESSAGE_DT, name, changes)
@@ -252,12 +252,3 @@ def _note(error: str) -> None:
 
 def _orphan_key(wamid: str) -> str:
 	return f"jarvis:whatsapp:orphan:{wamid}"
-
-
-def _local_time(epoch) -> str:
-	try:
-		return str(
-			convert_utc_to_system_timezone(datetime.fromtimestamp(int(epoch), tz=UTC)).replace(tzinfo=None)
-		)
-	except (TypeError, ValueError, OverflowError):
-		return str(now_datetime())

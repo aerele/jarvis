@@ -860,6 +860,9 @@ ignore_links_on_delete = [
 	# A write-ledger row (tool_write_ledger) is a 7-day record of how an agent write ended;
 	# it must never block deleting the chat it names.
 	"Jarvis Tool Write",
+	# An incoming WhatsApp message is kept only for the retention days, so it must never
+	# block deleting the chat, the user or the number it names.
+	"Jarvis WhatsApp Inbound",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1334,6 +1337,12 @@ persistent_cache_keys = [
 	"jarvis:activity_seen:",  # The 24 h app-action health counters (activity_actions) must survive it too.
 	"jarvis:report_snapshot",  # Report snapshot rows, meta, index, reload lock and rate survive the 5-minute full cache clear.
 ]
+
+# Incoming WhatsApp messages are private to the user their number is linked to. The rows are
+# written by a background job, so they are scoped by `user`, not by owner.
+_WA_INBOUND = "jarvis.jarvis.doctype.jarvis_whatsapp_inbound.jarvis_whatsapp_inbound"
+permission_query_conditions["Jarvis WhatsApp Inbound"] = f"{_WA_INBOUND}.get_permission_query_conditions"
+has_permission["Jarvis WhatsApp Inbound"] = f"{_WA_INBOUND}.has_permission"
 
 # Durable background export state is owner-scoped, including direct REST reads.
 permission_query_conditions["Jarvis Export Job"] = (
