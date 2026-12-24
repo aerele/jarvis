@@ -1074,7 +1074,7 @@ const {
 	wikiTotal,
 	load: loadActions,
 	remove: removeAction,
-} = useActionRows();
+} = useActionRows(() => (actionLink()?.wiki ? actionLink().name : ""));
 const KIND_LABEL = {
 	held: "New record",
 	sheet: "Approval sheet",
@@ -1258,10 +1258,19 @@ function actionLink() {
 // of it (a sheet's reopens as one), and a later refresh that lists it as a chat
 // card or a sheet reopens it as one.
 let guessedHeld = "";
+let askedWiki = "";
 function syncActionFromRoute() {
 	const link = actionLink();
 	if (!link) return;
-	if (link.wiki) return selectAction("wiki:" + link.name);
+	if (link.wiki) {
+		const listed = actionRows.value.some((r) => r.key === "wiki:" + link.name);
+		if (!listed && actionsLoaded.value && askedWiki !== link.name) {
+			// a note beyond the loaded page, linked while the board was already open
+			askedWiki = link.name;
+			loadActions();
+		}
+		return selectAction("wiki:" + link.name);
+	}
 	if (selectedKey.value && selectedKind.value !== "wiki" && selectedName.value === link.name)
 		return;
 	if (!actionsLoaded.value) return;
@@ -1854,13 +1863,16 @@ const ACCESS_KINDS = new Set([
 	"approval:untagged",
 	"action:settled",
 	"approval:continuation_failed",
+	"notice:new",
+	"notice:closed",
 ]);
 let syncing = false;
 let syncAgain = false;
 let syncSelected = false;
 async function onAccessEvent(p) {
 	if (!p || !ACCESS_KINDS.has(p.kind)) return;
-	if (!p.name || p.name === selectedId.value) syncSelected = true;
+	const name = p.name || p.item_name;
+	if (!name || name === selectedId.value) syncSelected = true;
 	if (syncing) {
 		syncAgain = true;
 		return;

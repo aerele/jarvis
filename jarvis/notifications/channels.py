@@ -16,6 +16,7 @@ from jarvis.chat import events
 LOG = "Notification Log"
 SETTINGS = "Jarvis User Settings"
 PREFIX = "jarvis-appr-"
+SUBJECT_PREFIX = "Approval needed: "
 
 
 def _digest(value: str, length: int) -> str:
@@ -75,7 +76,7 @@ def add_bell(user: str, doctype: str, name: str, title: str, link: str) -> bool:
 				"for_user": user,
 				"type": "Alert",
 				# Both desks render the title as HTML.
-				"subject": escape_html(f"Approval needed: {title}"[:140]),
+				"subject": escape_html(f"{SUBJECT_PREFIX}{title}"[:140]),
 				"document_type": doctype,
 				"document_name": name,
 				"link": link,
@@ -87,8 +88,12 @@ def add_bell(user: str, doctype: str, name: str, title: str, link: str) -> bool:
 	return True
 
 
-def remove_bell(user: str, doctype: str, name: str) -> None:
-	frappe.db.delete(LOG, {"name": notice_name(doctype, name, user)})
+def remove_bell(user: str, doctype: str, name: str) -> bool:
+	"""True when the notice was still unread: an open desk tab counts those itself."""
+	row = notice_name(doctype, name, user)
+	unread = frappe.db.get_value(LOG, row, "read") == 0
+	frappe.db.delete(LOG, {"name": row})
+	return unread
 
 
 def show_in_app(user: str, doctype: str, name: str, title: str, link: str, *, toast: bool) -> None:
@@ -97,6 +102,7 @@ def show_in_app(user: str, doctype: str, name: str, title: str, link: str, *, to
 		user,
 		{
 			"kind": "notice:new",
+			"notice": notice_name(doctype, name, user),
 			"item_doctype": doctype,
 			"item_name": name,
 			"title": title[:140],
@@ -106,5 +112,14 @@ def show_in_app(user: str, doctype: str, name: str, title: str, link: str, *, to
 	)
 
 
-def close_in_app(user: str, doctype: str, name: str) -> None:
-	events.publish_to_user(user, {"kind": "notice:closed", "item_doctype": doctype, "item_name": name})
+def close_in_app(user: str, doctype: str, name: str, *, was_unread: bool) -> None:
+	events.publish_to_user(
+		user,
+		{
+			"kind": "notice:closed",
+			"notice": notice_name(doctype, name, user),
+			"item_doctype": doctype,
+			"item_name": name,
+			"was_unread": was_unread,
+		},
+	)

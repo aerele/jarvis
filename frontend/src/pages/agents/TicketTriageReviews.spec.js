@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 const api = vi.hoisted(() => ({ call: vi.fn() }));
+const route = vi.hoisted(() => ({ query: {} }));
+vi.mock("vue-router", () => ({ useRoute: () => route }));
 vi.mock("frappe-ui", () => ({
 	call: api.call,
 	Breadcrumbs: { template: "<span />" },
@@ -28,6 +30,7 @@ const row = () => ({
 });
 beforeEach(() => {
 	api.call.mockReset();
+	route.query = {};
 });
 it("confirms exactly one typed proposal and displays its recorded outcome", async () => {
 	api.call
@@ -76,4 +79,37 @@ it("preserves the list when a refresh fails", async () => {
 	await flushPromises();
 	expect(wrapper.text()).toContain("Ticket 0001");
 	expect(wrapper.get('[role="alert"]').text()).toContain("Could not load reviews");
+});
+
+it("leads with the linked proposal, even one beyond the first page, once", async () => {
+	route.query = { proposal: "AR-OLD" };
+	api.call.mockImplementation(async (method, args) =>
+		method.endsWith("get_ticket_triage_proposal")
+			? { ...row(), name: args.name, ticket: "0099" }
+			: args.start
+			? {
+					rows: [{ ...row(), name: "AR-OLD", ticket: "0099" }],
+					next_start: 2,
+					has_more: false,
+			  }
+			: { rows: [row()], next_start: 1, has_more: true }
+	);
+	const wrapper = mount(Reviews);
+	await flushPromises();
+	const tickets = () => wrapper.findAll("a").map((a) => a.text());
+	expect(tickets()).toEqual(["Ticket 0099", "Ticket 0001"]);
+	await wrapper.get('[data-label="Load more"]').trigger("click");
+	await flushPromises();
+	expect(tickets()).toEqual(["Ticket 0099", "Ticket 0001"]);
+});
+it("keeps the list usable when the linked proposal cannot be opened", async () => {
+	route.query = { proposal: "AR-GONE" };
+	api.call.mockImplementation(async (method) => {
+		if (method.endsWith("get_ticket_triage_proposal")) throw new Error("no");
+		return { rows: [row()], next_start: 1, has_more: false };
+	});
+	const wrapper = mount(Reviews);
+	await flushPromises();
+	expect(wrapper.text()).toContain("Ticket 0001");
+	expect(wrapper.get('[role="alert"]').text()).toContain("could not be opened");
 });

@@ -18,6 +18,8 @@ const REFRESH_KINDS = new Set([
 	"approval:new",
 	"action:confirmed",
 	"action:settled",
+	"notice:new",
+	"notice:closed",
 ]);
 // a sheet's apply starting, ending or bouncing (not each progress step)
 const refreshes = (p) =>
@@ -124,7 +126,9 @@ export function filterActionRows(rows, { search = "", document_type = "" } = {})
 	);
 }
 
-export function useActionRows() {
+// `linkedWiki()` names the note a ?wiki= link opens: it is listed even when it is
+// beyond the page.
+export function useActionRows(linkedWiki = () => "") {
 	const socket = inject("$socket", null);
 	const laneRows = ref([]);
 	const wikiRows = ref([]);
@@ -175,9 +179,18 @@ export function useActionRows() {
 		const id = ++wikiReq;
 		try {
 			const res = (await listWikiWriteProposals(WIKI_QUERY)) || {};
+			const found = Array.isArray(res.rows) ? [...res.rows] : [];
+			const linked = linkedWiki();
+			if (linked && !found.some((r) => r.name === linked)) {
+				// best effort: failing to find the linked note must not hide the others
+				const one = await listWikiWriteProposals({ ...WIKI_QUERY, name: linked }).catch(
+					() => null
+				);
+				found.push(...((one && one.rows) || []));
+			}
 			if (id < wikiOnScreen) return;
 			wikiOnScreen = id;
-			wikiRows.value = undecided((Array.isArray(res.rows) ? res.rows : []).map(wikiRow), id);
+			wikiRows.value = undecided(found.map(wikiRow), id);
 			wikiTotal.value = Number(res.total) || wikiRows.value.length;
 			wikiError.value = "";
 		} catch (e) {
