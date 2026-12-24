@@ -9,7 +9,7 @@ export function fmtTokens(n) {
 	return String(n);
 }
 
-/** What GeneralPane and UsagePane's "This chat" / "Context" row shows, from
+/** What UsagePane's "This chat" row shows, from
  * get_usage()'s per-conversation `usage.context` block. `fresh` is a live
  * reading; otherwise the context has not been measured yet. */
 export function contextReading(usage) {

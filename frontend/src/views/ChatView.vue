@@ -5588,7 +5588,6 @@ watch(
 		}
 	}
 );
-// Load usage stats whenever the dialog opens (was openSettings()).
 watch(
 	() => store.settingsOpen,
 	async (open) => {
@@ -5634,6 +5633,15 @@ watch(
 		// flag from the section the dialog is opening on instead of relying on a
 		// change event that may never come.
 		aiModelsPaneVisited = store.settingsSection === SETTINGS_READINESS_SECTION;
+	}
+);
+// get_usage reads every message the user has, and only the Usage pane shows a
+// number from it here (avgTokensPerMsg), so fetch when that pane is shown, not on
+// every Settings open. "billing" is SettingsDialog's legacy alias for Usage.
+watch(
+	() => store.settingsOpen && ["usage", "billing"].includes(store.settingsSection),
+	async (usageShown) => {
+		if (!usageShown) return;
 		try {
 			usage.value = await api.getUsage(currentId.value);
 		} catch (e) {
@@ -15151,8 +15159,6 @@ watchEffect(() => {
 			starredCount: starredCount.value,
 			toolCount: toolCount.value,
 		},
-		modelLabel: modelLabel.value,
-		ui: ui.value,
 	});
 });
 onMounted(() => {

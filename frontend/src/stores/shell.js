@@ -123,8 +123,7 @@ const paletteOpen = ref(false);
 // the shell-level settings panes can read the current conversation's live stats
 // and degrade gracefully (—/empty) on non-chat routes. Shape when set:
 //   { conversationId, sessionStats:{ msgCount,userMsgCount,assistantMsgCount,
-//       avgTokensPerMsg,convCount,starredCount,toolCount },
-//     modelLabel, ui }
+//       avgTokensPerMsg,convCount,starredCount,toolCount } }
 // Tool-call counts are deliberately NOT here: they are read from the persisted
 // rows (jarvis.chat.api.get_tool_activity), not from this live snapshot (#551).
 const chatContext = ref(null);
@@ -742,7 +741,7 @@ function requestNewChat(router) {
 // back to "general" so old call-sites keep opening the dialog harmlessly.
 //
 // Guarded here (jarvis#810), not at each call site, so EVERY caller is
-// covered without auditing them one by one. GeneralPane/UserMenu/ChatView
+// covered without auditing them one by one. UserMenu/ChatView
 // only ever call this post-onboarding anyway, but AppShell's openSettingsFromQuery()
 // reads a `?settings=` deep link on mount with no onboarding check of its own,
 // which let a never-onboarded workspace open the dialog straight over the
@@ -751,8 +750,8 @@ function requestNewChat(router) {
 // already in flight or resolved by the time any real caller fires.
 //
 // Also guarded on settingsApplying (jarvis#821 review): this is a second writer
-// of settingsSection alongside SettingsDialog's rail go() - GeneralPane's "AI
-// models" buttons, UserMenu, ChatView and AppShell's deep-link handler all reach
+// of settingsSection alongside SettingsDialog's rail go() -
+// UserMenu, ChatView and AppShell's deep-link handler all reach
 // settingsSection through here, not through go(), so a lock enforced only in
 // go() left every one of those callers free to switch away from AiModelsPane
 // mid-apply. settingsApplying can only be true while the dialog is already open
