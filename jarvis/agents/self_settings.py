@@ -4,19 +4,24 @@ One tool, ``my_settings``, with an ``action``:
 
 * reads, no card: ``show`` (its settings in plain words) and ``apps`` (the apps on this agent's
   list, the person's connected apps that are not on it, and the link where the person connects one);
-* narrowing, no card, owner only: ``off`` (switch off an extra: routines, memory, the computer,
-  the web; ``off`` ``apps`` with ``app`` takes that app off the list, without ``app`` every app)
-  and ``sites`` when the new list only removes sites;
+* narrowing, no card, owner only: ``off`` (a switch of ``SWITCHES``; ``off`` ``apps`` with ``app``
+  takes that app off the list, without ``app`` every app) and ``sites`` when the new list only
+  removes sites. A switch of ``OFF_ASKS`` protects the person, so its ``off`` asks on a card;
 * the person's own sign-in, no card: ``disconnect`` (end their sign-in to one app);
 * widening or changing what later chats do, a confirm card for the owner: ``on`` (an extra;
   ``on`` ``apps`` with ``app`` adds one of the person's connected apps to the list, Amendments 34),
-  ``sites`` that adds a site or opens every public site, ``change`` (name, instructions, model).
+  ``sites`` that adds a site or opens every public site, ``change`` (the values of
+  ``CHANGE_FIELDS``: name, instructions, model, effort, company notes, money cap, teammates, look).
+
+Every setting of the settings page has a row in ``parity.TABLE`` that says who may change it; a
+test holds the page's keys to it, so a new setting cannot be left out of the chat unseen.
 
 Every change goes through ``api_agents.update_card``, the settings dialog's path, so the same
 validation, caps and sync apply. Who may: the agent's own interactive web chat
 (``self_routines.chat_scope``); a change of a setting also needs the owner (``access.may_edit``).
 Person only, never from the chat: connecting an app (its sign-in), the Telegram bot and its token,
-linking Telegram, sharing, deleting the agent, a saved login, taking control of the computer.
+linking Telegram, sharing, switching the agent off, deleting it, a saved login, taking control of
+the computer.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, agent_apps, api_agents, self_routines
+from jarvis.agents import access, agent_apps, api_agents, contract, self_routines
 from jarvis.chat import user_agents
 from jarvis.exceptions import PermissionDeniedError
 
@@ -41,18 +46,58 @@ SWITCHES = {
 	"apps": "apps_enabled",
 	"memory": "memory_enabled",
 	"computer": "computer",
+	"computer_in_routines": "computer_in_routines",
+	"ask_before_computer": "computer_ask_first",
 	"web": "web_enabled",
+	"email": "email_enabled",
+	"asked_by_agents": "can_be_asked",
 	"groups": "telegram_groups",
 }
+# A switch that protects the person: switching it OFF widens what the agent does, so that asks.
+OFF_ASKS = frozenset({"ask_before_computer"})
 SWITCH_WORDS = {
 	"routines": "Routines",
 	"apps": "Connected apps",
 	"memory": "Memory",
 	"computer": "The computer",
+	"computer_in_routines": "The computer in routines",
+	"ask_before_computer": "The question before the computer opens",
 	"web": "Web search",
+	"email": "Email",
+	"asked_by_agents": "Questions from your other agents",
 	"groups": "Answer in Telegram groups",
 }
-CHANGE_FIELDS = {"agent_name": "Name", "instructions": "Instructions", "model_ref": "Model"}
+# What a switch does, on its card: (on, off).
+SWITCH_MEANS = {
+	"computer_in_routines": (
+		"Scheduled runs can open the computer. Every payment still waits up to 30 minutes for your press.",
+		"",
+	),
+	"ask_before_computer": (
+		"It asks you each time before the computer opens.",
+		"The computer opens when you ask for it, with no question. People you share me with are always asked.",
+	),
+	"email": ("It can send emails. Each one asks you first.", ""),
+	"asked_by_agents": ("Your other agents can ask me questions. I only read and answer.", ""),
+}
+# The values ``change`` takes, by the word the model uses, with their label on the card.
+CHANGE_FIELDS = {
+	"agent_name": "Name",
+	"instructions": "Instructions",
+	"model_ref": "Model",
+	"effort": "Effort",
+	"company_notes": "Company notes",
+	"money_cap": "Money cap",
+	"teammates_mode": "Teammates",
+	"teammates": "Teammates",
+	"avatar_shape": "Avatar shape",
+	"avatar_color": "Avatar color",
+}
+# The field a word of ``CHANGE_FIELDS`` saves, where the two differ.
+CHANGE_KEYS = {"effort": "thinking_level", "teammates": "teammates_json"}
+EFFORTS = ("default", "low", "medium", "high")
+TEAM_WORDS = {"any": "Any of your agents", "only": "Only these", "none": "None"}
+LONG_TEXT = ("instructions", "company_notes")
 CONNECT_HOW = api_agents.CONNECT_HOW
 OWNER_ONLY = "Only my owner can change my settings."
 NOT_HERE = "I can change my settings only in my own chat in Jarvis, with the person at the screen."
@@ -63,7 +108,12 @@ CUSTOM_EXTRA = (
 UNKNOWN = "Unknown action {0}. Use one of: {1}."
 UNKNOWN_SWITCH = "Say which: {0}."
 FILES_ALWAYS = "Files are always on for every agent, so there is nothing to switch."
-NO_CHANGE = "Give at least one of: agent_name, instructions, model_ref."
+NO_CHANGE = "Give at least one of: {0}."
+ALREADY = "{0} is already {1}, so there is nothing to change.{2}"
+ROUTINES_COMPUTER = " To use the computer in a routine, switch on computer_in_routines."
+ONE_OF = "{0} is one of: {1}."
+NO_TEAMMATE = "The owner has no other agent named {0}. Their other agents: {1}."
+WHICH_TEAMMATES = "Say which agents: give their names in teammates."
 CHANGED = "My settings changed after the card was made, so nothing was done. Ask me again."
 NOT_AN_APP = "You have no connected app by that name."
 # Amendments 34: the agent's own app list, changed from its chat with ``on`` / ``off`` ``apps``.
@@ -110,7 +160,7 @@ def no_card(args) -> bool:
 		if action == "off":
 			if args.get("what") == "files":
 				return True  # runs and answers plainly that files are always on
-			return _switch(args, agent) is not None
+			return _switch(args, agent) is not None and args.get("what") not in OFF_ASKS
 		if action == "sites":
 			return not sites_need_card(agent, args)
 	except Exception:
@@ -124,7 +174,7 @@ def no_card(args) -> bool:
 def run(args: dict) -> dict:
 	"""Reads and no-card changes in the agent's chat; a carded change only from Confirm."""
 	action = action_of(args)
-	if action in CARD or (action == "sites" and args.get("seen")):
+	if action in CARD or (action in ("sites", "off") and args.get("seen")):
 		return apply(args)
 	agent, user = self_routines.chat_scope(NOT_HERE)
 	if action == "show":
@@ -144,6 +194,8 @@ def run(args: dict) -> dict:
 		field = _switch(args, agent)
 		if field == user_agents.ADDON_APPS:
 			return remove_app(agent, args.get("app"))
+		if args["what"] in OFF_ASKS:
+			raise PermissionDeniedError("Switching this off asks your owner on a card first.")
 		_save(agent, {field: 0})
 		return {"note": f"{SWITCH_WORDS[args['what']]} switched off."}
 	if sites_need_card(agent, args):
@@ -168,6 +220,10 @@ def show(agent: str, user: str) -> dict:
 			{
 				"instructions": (row.instructions or "")[:600],
 				"model": row.model_ref or "workspace default",
+				"effort": row.thinking_level or "default",
+				"company_notes": (row.company_notes or "")[:600],
+				"money_cap": float(row.money_cap or 0),
+				"teammates": _team_words(row),
 				"computer_sites": "any public website" if _any(row) else _sites_of(row),
 			}
 		)
@@ -264,30 +320,28 @@ def precheck(args: dict) -> dict:
 	action = action_of(args)
 	agent, user = self_routines.chat_scope(NOT_HERE)
 	_require_owner(agent, user)
-	if action not in CARD and action != "sites":
+	asks_off = action == "off" and args.get("what") in OFF_ASKS
+	if action not in CARD and action != "sites" and not asks_off:
 		# Reads and narrowing changes never park; one that reaches here was refused above.
 		raise PermissionDeniedError(NOT_HERE)
-	if action == "on":
+	if action in ("on", "off"):
 		field = _switch(args, agent)
 		if field == user_agents.ADDON_APPS:
 			key, label = _app_to_add(agent, args.get("app"))
 			fields = {"apps": [*agent_apps.keys(agent), key]}
 			call = {"action": "on", "what": "apps", "app": key, "label": label}
 		else:
-			fields = {field: 1}
-			call = {"action": "on", "what": args["what"]}
+			_refuse_same(agent, args["what"], field, action)
+			fields = _switch_fields(agent, args["what"], action)
+			call = {"action": action, "what": args["what"]}
 	elif action == "sites":
 		fields = _sites_fields(args)
 		sites = fields["computer_sites"].splitlines() if fields["computer_sites"] else []
 		call = {"action": "sites", "mode": fields["computer_sites_mode"], "sites": sites}
 	else:
-		fields = {k: args[k] for k in CHANGE_FIELDS if args.get(k) is not None}
-		if not fields:
-			frappe.throw(_(NO_CHANGE))
-		for key, value in fields.items():
-			if not isinstance(value, str):
-				frappe.throw(_("{0} must be text.").format(CHANGE_FIELDS[key]))
-		call = {"action": "change", **fields}
+		values = _change_values(agent, args)
+		fields = _change_fields(values)
+		call = {"action": "change", **values}
 	_draft(agent, fields)
 	call.update({"agent": agent, "seen": str(frappe.db.get_value(DOCTYPE, agent, "modified"))})
 	return call
@@ -320,8 +374,13 @@ def card(call: dict) -> dict:
 	rows, text = [], None
 	if call["action"] == "on" and call.get("what") == "apps":
 		headline = f"Let {row.agent_name} use {call.get('label') or call.get('app')}?"
-	elif call["action"] == "on":
-		headline = f"Switch on {SWITCH_WORDS[call['what']].lower()} for {row.agent_name}"
+	elif call["action"] in ("on", "off"):
+		what, on = call["what"], call["action"] == "on"
+		headline = f"Switch {call['action']} {SWITCH_WORDS[what].lower()} for {row.agent_name}"
+		if what == "computer_in_routines" and on and not cint(row.computer):
+			rows.append({"label": "Also", "value": "Switches on the computer"})
+		if means := SWITCH_MEANS.get(what, ("", ""))[0 if on else 1]:
+			rows.append({"label": "What it does", "value": means})
 	elif call["action"] == "sites":
 		headline = f"Change the websites {row.agent_name} may open"
 		rows.append(
@@ -340,11 +399,10 @@ def card(call: dict) -> dict:
 		)
 	else:
 		headline = f"Change the settings of {row.agent_name}"
-		for key in ("agent_name", "model_ref"):
-			if key in call:
-				rows.append({"label": CHANGE_FIELDS[key], "value": call[key] or "Workspace default"})
-		if "instructions" in call:
-			text = {"label": "New instructions", "body": call["instructions"]}
+		rows += _change_rows(call)
+		long = [k for k in LONG_TEXT if k in call]
+		if long:
+			text = {"label": f"New {CHANGE_FIELDS[long[0]].lower()}", "body": call[long[0]]}
 	out = {
 		"kind": "change",
 		"headline": headline,
@@ -399,13 +457,122 @@ def _fields_of(call: dict) -> dict:
 		# The card's app, added to the list as it is now (``apply`` checked nothing changed since).
 		listed = agent_apps.keys(call.get("agent"))
 		return {"apps": listed if call.get("app") in listed else [*listed, call.get("app")]}
-	if action == "on":
-		return {SWITCHES[call["what"]]: 1}
+	if action in ("on", "off"):
+		return _switch_fields(call.get("agent"), call["what"], action)
 	if action == "sites":
 		return {"computer_sites_mode": call["mode"], "computer_sites": "\n".join(call.get("sites") or [])}
 	if action == "change":
-		return {k: call[k] for k in CHANGE_FIELDS if k in call}
+		return _change_fields({k: call[k] for k in CHANGE_FIELDS if k in call})
 	raise PermissionDeniedError(self_routines.NOT_HERE)
+
+
+def _switch_fields(agent: str, what: str, action: str) -> dict:
+	"""What the switch saves. The computer in routines needs the computer, so one card does both."""
+	fields = {SWITCHES[what]: int(action == "on")}
+	if what == "computer_in_routines" and action == "on":
+		if not cint(frappe.db.get_value(DOCTYPE, agent, "computer")):
+			fields["computer"] = 1
+	return fields
+
+
+def _refuse_same(agent: str, what: str, field: str, action: str) -> None:
+	"""A card that would change nothing is never made: the owner's press must do something."""
+	row = frappe.db.get_value(DOCTYPE, agent, "*", as_dict=True)
+	if bool(_on(row, field)) == (action == "on"):
+		more = ROUTINES_COMPUTER if what in ("computer", "routines") and not row.computer_in_routines else ""
+		frappe.throw(_(ALREADY).format(SWITCH_WORDS[what], action, more))
+
+
+def _change_values(agent: str, args: dict) -> dict:
+	"""The values of a ``change`` call, checked and in their final form (teammates as row names)."""
+	values = {k: args[k] for k in CHANGE_FIELDS if args.get(k) is not None}
+	if not values:
+		frappe.throw(_(NO_CHANGE).format(", ".join(CHANGE_FIELDS)))
+	for key, value in values.items():
+		if key not in ("money_cap", "teammates") and not isinstance(value, str):
+			frappe.throw(_("{0} must be text.").format(CHANGE_FIELDS[key]))
+	for key, allowed in (
+		("effort", EFFORTS),
+		("teammates_mode", tuple(TEAM_WORDS)),
+		("avatar_shape", contract.AVATAR_SHAPES),
+	):
+		if key in values and values[key] not in allowed:
+			frappe.throw(_(ONE_OF).format(CHANGE_FIELDS[key], ", ".join(allowed)))
+	if "money_cap" in values:
+		values["money_cap"] = api_agents._money_cap(values["money_cap"])
+	if "teammates" in values:
+		values["teammates"] = _teammates(agent, values["teammates"])
+		values.setdefault("teammates_mode", "only")
+	if values.get("teammates_mode") == "only" and not values.get("teammates"):
+		frappe.throw(_(WHICH_TEAMMATES))
+	return values
+
+
+def _change_fields(values: dict) -> dict:
+	"""``values`` as the settings page saves them."""
+	out = {CHANGE_KEYS.get(k, k): v for k, v in values.items()}
+	if out.get("thinking_level") == "default":
+		out["thinking_level"] = ""
+	if "teammates_mode" in out:
+		out["teammates_mode"] = user_agents.TEAMMATES_MODES[out["teammates_mode"]]
+	return out
+
+
+def _change_rows(call: dict) -> list[dict]:
+	"""The card's lines of a ``change``; the first long text shows in full under them."""
+	long = [k for k in LONG_TEXT if k in call]
+	shown = [k for k in CHANGE_FIELDS if k in call and k not in long[:1] and k != "teammates"]
+	said = {
+		"model_ref": lambda v: v or "Workspace default",
+		"money_cap": lambda v: frappe.format_value(v, {"fieldtype": "Float"}) if v else "No cap",
+		"effort": str.capitalize,
+		"teammates_mode": lambda v: TEAM_WORDS[v]
+		+ (f": {', '.join(_names_of(call.get('teammates')))}" if v == "only" else ""),
+	}
+	return [{"label": CHANGE_FIELDS[k], "value": said.get(k, str)(call[k])} for k in shown]
+
+
+def _teammates(agent: str, given) -> list[str]:
+	"""The row names of the owner's OTHER agents that ``given`` (names or ids) names."""
+	if not isinstance(given, list) or not all(isinstance(g, str) for g in given):
+		frappe.throw(_(WHICH_TEAMMATES))
+	mine = {
+		r.name: r.agent_name
+		for r in frappe.get_list(
+			DOCTYPE,
+			filters={"owner": frappe.session.user, "name": ["!=", agent]},
+			fields=["name", "agent_name"],
+		)
+	}
+	found = []
+	for ref in given:
+		name = _match(ref, mine)
+		if name is None:
+			frappe.throw(_(NO_TEAMMATE).format(ref[:80], ", ".join(mine.values()) or "none"))
+		found.append(name)
+	return list(dict.fromkeys(found))
+
+
+def _names_of(agents) -> list[str]:
+	"""The names of the person's own agents ``agents`` (row names), in that order."""
+	if not agents:
+		return []
+	names = dict(
+		frappe.get_list(
+			DOCTYPE,
+			filters={"name": ["in", agents], "owner": frappe.session.user},
+			fields=["name", "agent_name"],
+			as_list=True,
+		)
+	)
+	return [names[a] for a in agents if a in names]
+
+
+def _team_words(row) -> str:
+	mode = user_agents.teammates_mode(row)
+	word = next(w for w, stored in user_agents.TEAMMATES_MODES.items() if stored == mode)
+	names = _names_of(user_agents.teammate_names(row)) if word == "only" else []
+	return TEAM_WORDS[word] + (f": {', '.join(names)}" if names else "")
 
 
 def _switches() -> dict:

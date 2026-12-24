@@ -13,7 +13,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis import api
-from jarvis.agents import parity, self_routines, self_settings
+from jarvis.agents import api_agents, builder, parity, self_routines, self_settings
 from jarvis.chat import agent_persona, user_agents
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
@@ -199,6 +199,95 @@ class TestWideningAsksTheOwner(SettingsCase):
 		r, token, _c = self.settings({"action": "change", "agent_name": ""}, conv=conv)
 		self.assertFalse(r["ok"], r)
 		self.assertIsNone(token)
+
+
+class TestEverySettingOfThePage(SettingsCase):
+	"""Kavin, 2026-12-24: "please check all agents settings can be edited by agent itself"."""
+
+	def put(self, **values):
+		frappe.db.set_value(DOCTYPE, self.agent.name, values)
+
+	def parked(self, args, conv=None):
+		r, token, card = self.settings(args, conv=conv or self.thread())
+		self.assertEqual((r.get("data") or {}).get("status"), "pending_confirmation", r)
+		return token, card
+
+	def refused(self, args):
+		r, token, _c = self.settings(args, conv=self.thread())
+		self.assertFalse(r["ok"], r)
+		self.assertIsNone(token)
+		return r["error"]["message"]
+
+	def test_no_setting_of_the_page_is_left_out_of_the_chat(self):
+		"""``computer_in_routines`` was on the page and unknown to the agent, so it showed wrong cards."""
+		self.assertEqual(set(parity.SETTINGS) | parity.IGNORED, set(api_agents.UPDATE_KEYS))
+		how = {r["key"]: r["how"] for r in parity.rows()}
+		mine = {k for k, row in parity.SETTINGS.items() if how[row] != parity.PERSON}
+		switches = set(self_settings.SWITCHES.values()) - {user_agents.ADDON_APPS}
+		values = {self_settings.CHANGE_KEYS.get(k, k) for k in self_settings.CHANGE_FIELDS}
+		self.assertEqual(mine, switches | values | {"apps", "computer_sites", "computer_sites_mode"})
+
+	def test_the_computer_in_routines_is_one_card_that_brings_the_computer(self):
+		self.put(computer=0, computer_in_routines=0)
+		with patch("jarvis.agents.computer.available", return_value=True):
+			token, card = self.parked({"action": "on", "what": "computer_in_routines"})
+			self.assertIn("computer in routines", card["headline"])
+			self.assertIn({"label": "Also", "value": "Switches on the computer"}, card["rows"])
+			self.assertTrue(self.confirm(token)["ok"])
+		self.assertEqual((self.value("computer"), self.value("computer_in_routines")), (1, 1))
+
+	def test_the_question_before_the_computer_never_goes_off_without_a_card(self):
+		"""Off is the wider side of this switch: every other ``off`` runs at once."""
+		self.put(computer=1, computer_ask_first=1)
+		args = {"action": "off", "what": "ask_before_computer"}
+		token, _card = self.parked(args)
+		self.assertEqual(self.value("computer_ask_first"), 1)
+		self.assertTrue(self.confirm(token)["ok"])
+		self.assertEqual(self.value("computer_ask_first"), 0)
+
+	def test_a_switch_that_is_on_already_makes_no_card(self):
+		self.put(computer=1, computer_in_routines=0, routines_enabled=1)
+		self.assertIn("computer_in_routines", self.refused({"action": "on", "what": "computer"}))
+		self.assertIn("already on", self.refused({"action": "on", "what": "routines"}))
+
+	def test_the_values_change_on_one_card(self):
+		mate = self.make_agent(agent_name="Stock helper", enabled=1)
+		args = {
+			"action": "change",
+			"effort": "high",
+			"company_notes": "We close at 6 pm.",
+			"money_cap": 5000,
+			"teammates": ["stock HELPER"],
+		}
+		token, card = self.parked(args)
+		said = {r["label"]: r["value"] for r in card["rows"]}
+		self.assertEqual((said["Effort"], said["Teammates"]), ("High", "Only these: Stock helper"))
+		self.assertEqual(card["text"]["body"], "We close at 6 pm.")
+		self.assertTrue(self.confirm(token)["ok"])
+		self.assertEqual((self.value("thinking_level"), self.value("money_cap")), ("high", 5000))
+		self.assertEqual(self.value("company_notes"), "We close at 6 pm.")
+		self.assertEqual(json.loads(self.value("teammates_json")), [mate.name])
+		self.assertEqual(self.value("teammates_mode"), user_agents.TEAMMATES_ONLY)
+
+	def test_a_wrong_value_parks_no_card(self):
+		other = self.make_agent(owner=OTHER, agent_name="Not hers", enabled=1)
+		for args in (
+			{"effort": "huge"},
+			{"money_cap": -1},
+			{"teammates_mode": "only"},
+			{"teammates": [other.name]},
+			{"avatar_color": "red"},
+		):
+			with self.subTest(args=args):
+				self.assertNotIn("Not hers", self.refused({"action": "change", **args}))
+
+	def test_a_routine_step_that_needs_the_computer_says_which_switch_to_show(self):
+		self.put(computer=1, computer_in_routines=0)
+		step = {"step": "agent.task", "params": {"agent": self.agent.name, "allow_computer": True}}
+		step["params"]["task"] = "Open the test site and say if the login page loads."
+		conv = self.thread()
+		r, _t, _c = self.call("propose_routine", {"title": "Site check", "steps": [step]}, conv=conv)
+		self.assertEqual(r["data"].get("next"), builder.COMPUTER_NEXT, r)
 
 
 class TestOnlyInItsOwnChat(SettingsCase):

@@ -872,6 +872,18 @@ def guide_text() -> str:
 # --------------------------------------------------------------------------- #
 # routines
 # --------------------------------------------------------------------------- #
+def _computer_next(spec: dict) -> dict:
+	"""What the agent does itself when its own step needs the computer and its settings do not let
+	routines use it: it shows the switch's card, and never sends the person to the settings."""
+	agent = (user_agents.agent_context() or {}).get("agent")
+	steps = spec.get("steps")
+	params = [s.get("params") for s in (steps if isinstance(steps, list) else []) if isinstance(s, dict)]
+	mine = any(isinstance(p, dict) and p.get("allow_computer") and p.get("agent") == agent for p in params)
+	if not agent or not mine or frappe.db.get_value(user_agents.DOCTYPE, agent, "computer_in_routines"):
+		return {}
+	return {"next": COMPUTER_NEXT}
+
+
 def propose_routine(**spec) -> dict:
 	"""Check a routine draft and describe it in plain words. Nothing is saved. Called with
 	neither a template nor steps it answers how to build one (``routine_guide``)."""
@@ -903,7 +915,13 @@ def propose_routine(**spec) -> dict:
 			"note": _ASK_FIRST_NOTE,
 		}
 	except (frappe.ValidationError, frappe.PermissionError) as e:
-		return {"valid": False, "problems": [_plain(e)], "plain_steps": [], "note": _NOT_SAVED}
+		return {
+			"valid": False,
+			"problems": [_plain(e)],
+			**_computer_next(spec),
+			"plain_steps": [],
+			"note": _NOT_SAVED,
+		}
 	target = draft["target"]
 	update = {"routine": target.name, "current_title": target.title} if target else {}
 	note = _(UPDATE_PROPOSED).format(target.title) if target else _(PROPOSED)
@@ -1476,6 +1494,10 @@ def _try_reasons(exceptions) -> list[str]:
 	return lines
 
 
+COMPUTER_NEXT = (
+	"Call my_settings with action on and what computer_in_routines now: your "
+	"owner confirms one card. Then call propose_routine again. Do not send them to the settings."
+)
 _NOT_SAVED = "Nothing is saved."
 # A vague step: the model asks the person, in plain words, before it tries again.
 _ASK_FIRST_NOTE = (

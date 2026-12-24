@@ -69,15 +69,30 @@ TABLE = (
 	("settings_read", "Read its own settings", CHAT, "my_settings show", "always", ""),
 	(
 		"extras_off",
-		"Switch off an extra (routines, memory, computer, web)",
+		"Switch off an extra (routines, memory, computer, computer in routines, web, email, agent questions)",
 		CHAT,
 		"my_settings off",
 		"always",
 		"",
 	),
 	("extras_on", "Switch on an extra", CARD, "my_settings on", "always", ""),
+	(
+		"computer_question",
+		"Ask or not before the computer opens",
+		CARD,
+		"my_settings on, off",
+		"always",
+		"",
+	),
 	("sites", "Websites the computer may open", BOTH, "my_settings sites", "always", ""),
-	("name_job_model", "Name, instructions, model", CARD, "my_settings change", "always", ""),
+	(
+		"values",
+		"Name, instructions, model, effort, company notes, money cap, teammates, look",
+		CARD,
+		"my_settings change",
+		"always",
+		"",
+	),
 	(
 		"apps_read",
 		"See connected apps and the link to connect one",
@@ -128,9 +143,55 @@ TABLE = (
 		"always",
 		"share, delete or switch you off (owner only)",
 	),
-	("look", "Avatar shape and colour", PERSON, "", "never", ""),
+	("skills_tests", "The agent's own skills and its test questions", PERSON, "", "never", ""),
 	("agent_schedule", "The agent's own daily prompt schedule", PERSON, "", "never", ""),
 )
+
+# Every setting the settings page saves (``api_agents.UPDATE_KEYS``) -> its row above. A new
+# setting gets a line here, and a word in ``self_settings`` unless its row is the person's own.
+SETTINGS = {
+	**dict.fromkeys(
+		(
+			"agent_name",
+			"instructions",
+			"company_notes",
+			"model_ref",
+			"thinking_level",
+			"money_cap",
+			"teammates_mode",
+			"teammates_json",
+			"avatar_shape",
+			"avatar_color",
+		),
+		"values",
+	),
+	**dict.fromkeys(
+		(
+			"routines_enabled",
+			"memory_enabled",
+			"computer",
+			"computer_in_routines",
+			"web_enabled",
+			"email_enabled",
+			"can_be_asked",
+			"telegram_groups",
+		),
+		"extras_on",
+	),
+	"computer_ask_first": "computer_question",
+	"computer_sites": "sites",
+	"computer_sites_mode": "sites",
+	"apps": "app_add",
+	"enabled": "share_delete",
+	"telegram_enabled": "telegram_bot",
+	"telegram_bot_token": "telegram_bot",
+	"skills": "skills_tests",
+	"tests": "skills_tests",
+	"tools": "app_actions",
+	"connector_actions": "app_actions",
+}
+# Accepted from an old caller and ignored (``api_agents._checked_fields``, ``apply_fields``).
+IGNORED = frozenset({"files_enabled", "apps_enabled", "ability"})
 
 
 def rows(how: str | None = None) -> list[dict]:
