@@ -53,3 +53,13 @@ def send_status(idempotency_key: str) -> dict:
 def send_template(**body) -> dict:
 	# The default timeout (150 s) leaves room for admin to upload a PDF to Meta first.
 	return _call("send_template", **body)
+
+
+def set_allowed_senders(numbers: list[str]) -> dict:
+	"""Replace the whole list of numbers whose messages admin may keep for this site."""
+	return _call("set_allowed_senders", numbers=numbers)
+
+
+def send_text(*, idempotency_key: str, to: str, text: str) -> dict:
+	"""Free text. Meta allows it only within 24 hours of that person's last message."""
+	return _call("send_text", idempotency_key=idempotency_key, to=to, text=text)
