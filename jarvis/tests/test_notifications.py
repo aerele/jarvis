@@ -40,6 +40,11 @@ class NoticeCase(PendingActionTestMixin, FrappeTestCase):
 		frappe.db.delete("Has Role", {"parent": NO_ACCESS, "parenttype": "User"})
 		frappe.clear_cache(user=NO_ACCESS)
 		self.requests = []
+		# A test frappe runs queued jobs at once; hold the board's own, for a test to run.
+		self.jobs = []
+		enqueue = patch.object(frappe, "enqueue", side_effect=self._enqueue)
+		enqueue.start()
+		self.addCleanup(enqueue.stop)
 		conf = patch.dict(frappe.conf, {"jarvis_approval_notices_enabled": 1})
 		conf.start()
 		self.addCleanup(conf.stop)
@@ -49,6 +54,12 @@ class NoticeCase(PendingActionTestMixin, FrappeTestCase):
 		self._wipe()
 		self.addCleanup(self._wipe)
 		frappe.db.commit()
+
+	def _enqueue(self, method, **kwargs):
+		if str(method).startswith("jarvis.notifications."):
+			kwargs.pop("queue")
+			kwargs.pop("enqueue_after_commit")
+			self.jobs.append((method, kwargs))
 
 	def _wipe(self):
 		frappe.db.rollback()
@@ -297,6 +308,8 @@ class TestDelivery(NoticeCase):
 			saved = user_settings_api.update_my_settings(notify_reviews=0)["data"]
 		self.assertEqual((fresh["notify_my_chats"], fresh["notify_reviews"]), (1, 1))
 		self.assertEqual((saved["notify_my_chats"], saved["notify_reviews"]), (1, 0))
+		# In the database too: the payload reads the object, saved or not.
+		self.assertEqual(frappe.db.get_value(SETTINGS, OWNER, "notify_reviews"), 0)
 
 	def test_one_persons_failure_does_not_stop_the_others(self):
 		name = self.held()

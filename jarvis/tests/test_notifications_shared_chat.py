@@ -12,7 +12,7 @@ from jarvis.chat import collaboration as c
 from jarvis.chat.collaboration_bindings import insert_message
 from jarvis.notifications import channels, sync
 from jarvis.tests._collaboration_committed import CommittedCollaborationCase
-from jarvis.tests._share_helpers import OWNER, RECIPIENT
+from jarvis.tests._share_helpers import OWNER, RECIPIENT, as_user
 
 AR = "Jarvis Approval Request"
 PA = "Jarvis Pending Action"
@@ -90,3 +90,34 @@ class TestSharedChatNotices(CommittedCollaborationCase):
 		self.assertEqual(self.link(PA, name), f"/jarvis/shared/{self.conversation}")
 		self.revoke()
 		self.assertEqual(self.sync(PA, name), set())
+
+	def test_the_board_actions_keep_a_shared_notice_current(self):
+		from jarvis.chat.collaboration_api import answer_question
+		from jarvis.chat.collaboration_asks import materialize
+
+		jobs = []
+
+		def enqueue(method, **kwargs):
+			if str(method).startswith("jarvis.notifications."):
+				jobs.append(kwargs)
+
+		reply = insert_message(self.bound, {"role": "assistant", "content": ASK, "streaming": 0})
+		frappe.db.set_value(
+			"Jarvis Chat Turn", self.turn.name, {"state": "finalizing", "assistant_message": reply.name}
+		)
+		frappe.db.commit()
+
+		def drain():
+			frappe.db.commit()
+			while jobs:
+				kwargs = jobs.pop()
+				sync.sync(kwargs["item_doctype"], kwargs["item_name"])
+
+		with patch.object(frappe, "enqueue", side_effect=enqueue):
+			name = materialize(self.turn.name)
+			drain()
+			self.assertEqual(channels.notified_users(AR, name), {RECIPIENT})
+			with as_user(RECIPIENT):
+				self.assertTrue(answer_question(self.conversation, name, "A")["ok"])
+			drain()
+			self.assertEqual(channels.notified_users(AR, name), set())

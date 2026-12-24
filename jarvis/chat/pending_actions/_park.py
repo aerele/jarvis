@@ -11,6 +11,7 @@ import frappe
 
 from jarvis.chat.pending_actions import _seal
 from jarvis.chat.pending_actions._store import EXECUTING, KINDS, PA, PENDING, SHEET, lock_conversation
+from jarvis.notifications import trigger as notices
 from jarvis.permissions import refuse_in_tool_dispatch
 
 # D7 supersede, as a dotted path. Called under the conversation lock with a live
@@ -258,6 +259,9 @@ def park(
 	except BaseException:
 		frappe.db.rollback()
 		raise
+	# A user's own chat card is left to the sweep, which bells it once it is old enough.
+	if kind == "file_box_held" or identity:
+		notices.action_changed(doc.name)
 	if superseded:
 		from jarvis.chat.pending_actions._settle import settle
 

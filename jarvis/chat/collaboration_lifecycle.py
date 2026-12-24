@@ -10,6 +10,7 @@ from jarvis.chat import collaboration as c
 from jarvis.chat import txn
 from jarvis.chat.collaboration_access import _live_users, _lock_users
 from jarvis.chat.collaboration_tool_claims import unsettled
+from jarvis.notifications import trigger as notices
 
 
 def _open_effect_locked(turns: list[str]) -> bool:
@@ -193,6 +194,7 @@ def _retire_locked(conversation, name=None):
 			row.name,
 			{"status": "Dismissed", "decision": "Shared access ended; no action was taken."},
 		)
+		notices.approval_changed(row.name)
 	frappe.db.delete(c.SESSION, {"collaboration_binding": ["in", names]})
 	for row in bindings:
 		if row.state != "Retired":
