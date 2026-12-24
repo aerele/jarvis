@@ -839,6 +839,23 @@ _unrelated(
     """,
 )
 
+_unrelated(
+	"jarvis.whatsapp.assistant_api",
+	"WhatsApp assistant settings and allowed numbers for System Manager or Jarvis Admin, and the caller's own numbers and code; no conversation lookup.",
+	"""
+    add_sender
+    create_code
+    get_assistant
+    my_numbers
+    remove_sender
+    retry_push
+    save_assistant
+    search_users
+    set_sender_enabled
+    set_sender_user
+    """,
+)
+
 # Explicit, signature-bound invokers for conversation-directed paths.
 ENDPOINTS.update(
 	{
