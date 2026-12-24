@@ -1278,3 +1278,25 @@ export const whatsappSetTemplateMapping = ({ templateKey, useFor, fills }) =>
 	});
 export const whatsappSendTest = ({ template, language, params, to }) =>
 	call(WA + "send_test", { template, language, params: JSON.stringify(params), to });
+
+// The WhatsApp assistant (jarvis.whatsapp.assistant_api). The manager calls all return the
+// whole assistant state; the last two are for any user with a linked number.
+const WAA = "jarvis.whatsapp.assistant_api.";
+export const whatsappAssistant = () => call(WAA + "get_assistant");
+export const whatsappSaveAssistant = ({ enabled, name, aliases, days }) =>
+	call(WAA + "save_assistant", {
+		enabled: enabled ? 1 : 0,
+		name,
+		aliases,
+		message_retention_days: days,
+	});
+export const whatsappSearchUsers = (query) => call(WAA + "search_users", { query });
+export const whatsappAddSender = ({ number, user }) => call(WAA + "add_sender", { number, user });
+export const whatsappSetSenderEnabled = (number, enabled) =>
+	call(WAA + "set_sender_enabled", { number, enabled: enabled ? 1 : 0 });
+export const whatsappSetSenderUser = ({ number, user }) =>
+	call(WAA + "set_sender_user", { number, user });
+export const whatsappRemoveSender = (number) => call(WAA + "remove_sender", { number });
+export const whatsappRetryPush = () => call(WAA + "retry_push");
+export const whatsappMyNumbers = () => call(WAA + "my_numbers");
+export const whatsappCreateCode = (number) => call(WAA + "create_code", { number });
