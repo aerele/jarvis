@@ -28,7 +28,9 @@ _LOCK = "jarvis_whatsapp_pull"
 _REFRESH_SAVEPOINT = "whatsapp_template_refresh"
 _MESSAGE_SAVEPOINT = "whatsapp_message"
 STATUS_EVERY_MIN = 60
-PENDING_FOR_H = 24
+# A number that stays on the Business app has 24 hours from its sign-in to finish setup, and the
+# sign-in comes a little after Connect is pressed.
+PENDING_FOR_H = 26
 _MALFORMED = (KeyError, TypeError, ValueError, AttributeError)
 
 
@@ -80,7 +82,7 @@ def refresh_status_if_due() -> None:
 	"""Cron entry, every 5 minutes. Keeps `connected` true to admin when nobody opens the pane:
 	a number that turns Active after the pane closed, or one Meta disconnected.
 
-	Asks admin only while a connect is pending (every run, for a day), or while connected
+	Asks admin only while a connect is pending (every run, for PENDING_FOR_H), or while connected
 	(every STATUS_EVERY_MIN). A site that never started a connect makes no call.
 	"""
 	row = frappe.db.get_singles_dict(SETTINGS_DT)

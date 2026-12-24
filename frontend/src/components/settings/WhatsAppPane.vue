@@ -71,19 +71,21 @@
 								<Badge
 									variant="subtle"
 									size="sm"
-									:label="account.status"
+									:label="settling(account) ? 'Finishing setup' : account.status"
 									:theme="theme(account.status)"
 								/>
 							</div>
 							<div
 								v-if="account.last_error"
-								class="mt-0.5 truncate text-xs text-ink-red-4"
+								class="mt-0.5 break-words text-xs"
+								:class="settling(account) ? 'text-ink-amber-3' : 'text-ink-red-4'"
 							>
 								{{ account.last_error }}
 							</div>
 							<div
 								v-else-if="accountLine(account)"
-								class="mt-0.5 truncate text-xs text-ink-gray-5"
+								class="mt-0.5 text-xs text-ink-gray-5"
+								:class="{ truncate: !settling(account) }"
 							>
 								{{ accountLine(account) }}
 							</div>
@@ -119,7 +121,7 @@
 					</div>
 				</div>
 
-				<div v-if="waiting" class="text-xs text-ink-gray-5">
+				<div v-if="waiting && !accounts.some(settling)" class="text-xs text-ink-gray-5">
 					Waiting for you to finish in the Facebook window…
 					<a
 						v-if="connectUrl"
@@ -331,7 +333,7 @@ const POLL_MS = 3000;
 const POLL_LIMIT_MS = 5 * 60 * 1000;
 const POPUP_NAME = "jarvis-whatsapp-connect";
 const POPUP_FEATURES = "width=560,height=760";
-const RESUMABLE = ["Token Exchanged", "Subscribed"];
+const RESUMABLE = ["Token Exchanged", "Subscribed", "Sync Pending"];
 
 const status = ref({ available: false, accounts: [], templates: [], presets: [] });
 const loaded = ref(false);
@@ -376,13 +378,28 @@ function countryFor(code) {
 }
 
 const isResumable = (s) => RESUMABLE.includes(s);
+// A number that stays on the WhatsApp Business app: Jarvis keeps trying by itself for up to a
+// day, so an error meanwhile is only a warning.
+const settling = (a) =>
+	a.status === "Sync Pending" || (!!a.is_on_biz_app && isResumable(a.status));
+function settlingLine(account) {
+	const text = "This finishes by itself. Keep WhatsApp Business open on the phone";
+	if (!account.sync_deadline) return `${text}.`;
+	const by = new Date(account.sync_deadline * 1000).toLocaleString(undefined, {
+		dateStyle: "medium",
+		timeStyle: "short",
+	});
+	return `${text}. It must be done by ${by}.`;
+}
 // Meta sends upper-case codes such as GREEN or TIER_1K.
 const pretty = (s) => (s ? s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, " ") : "");
 // One muted line under the number: who it is, and how Meta rates it.
 function accountLine(account) {
+	if (settling(account)) return settlingLine(account);
 	return [
 		account.verified_name,
 		account.messaging_limit_tier && limitLabel(account.messaging_limit_tier),
+		account.is_on_biz_app && "Also on the WhatsApp Business app",
 	]
 		.filter(Boolean)
 		.join(" · ");
@@ -476,7 +493,7 @@ function startPolling() {
 		if (run !== pollRun) return;
 		const list = status.value.accounts;
 		const done = list.some((a) => a.status === "Active" && changed(a));
-		const stuck = list.some((a) => a.last_error && changed(a));
+		const stuck = list.some((a) => a.last_error && changed(a) && !settling(a));
 		if (done || stuck || Date.now() - started > POLL_LIMIT_MS) {
 			stopPolling();
 			if (done) toast.success("WhatsApp connected");
@@ -500,7 +517,8 @@ async function retry(account) {
 		await whatsappRetrySetup(account.phone_number_id);
 		toast.success("WhatsApp connected");
 	} catch (e) {
-		error.value = errHtml(e, "Setup did not finish.");
+		// A toast, because the load below clears the pane's own error line.
+		toast.error(errHtml(e, "Setup did not finish."));
 	} finally {
 		busy.value = "";
 		await load();
