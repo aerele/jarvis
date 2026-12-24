@@ -59,7 +59,8 @@ function sheetRow(r) {
 
 function laneRow(r) {
 	if (r.kind === "file_box_sheet") return sheetRow(r);
-	const kind = r.kind === "chat" ? "chat" : "held";
+	const kind = { chat: "chat", whatsapp_draft: "whatsapp" }[r.kind] || "held";
+	const inChat = kind !== "held";
 	const running = r.status === "Executing";
 	const title = r.summary || (kind === "chat" ? "Action waiting" : "New record");
 	return {
@@ -68,11 +69,9 @@ function laneRow(r) {
 		name: r.name,
 		status: r.status,
 		title,
-		meta:
-			kind === "chat"
-				? r.conversation_title || "Chat"
-				: filesWaiting(r.waiters_count) +
-				  (r.for_user ? " · dropped by " + r.for_user : ""),
+		meta: inChat
+			? r.conversation_title || "Chat"
+			: filesWaiting(r.waiters_count) + (r.for_user ? " · dropped by " + r.for_user : ""),
 		document_type: r.document_type || "",
 		created_at: r.created_at || "",
 		badge: running

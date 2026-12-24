@@ -282,6 +282,7 @@ async function load() {
 		if (res && res.kind === "file_box_sheet" && props.onKind) return props.onKind("sheet");
 		// A deep link to a chat card lands here first: the board opens its own detail.
 		if (res && res.kind === "chat" && props.onKind) return props.onKind("chat");
+		if (res && res.kind === "whatsapp_draft" && props.onKind) return props.onKind("whatsapp");
 		rec.value = res || null;
 	} catch (e) {
 		if (id !== req) return;
