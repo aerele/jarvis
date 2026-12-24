@@ -60,6 +60,9 @@ vi.mock("@/components/settings/SettingsPane.vue", () => ({
 	},
 }));
 
+vi.mock("@/components/settings/WhatsAppAssistant.vue", () => ({
+	default: { name: "WhatsAppAssistant", template: "<i class='assistant' />" },
+}));
 vi.mock("@/components/settings/WhatsAppTemplateDialog.vue", () => ({
 	default: {
 		name: "WhatsAppTemplateDialog",
@@ -116,6 +119,15 @@ describe("WhatsAppPane", () => {
 		await flushPromises();
 		expect(wrapper.text()).toContain("isn't set up");
 		expect(button(wrapper, "Connect WhatsApp").exists()).toBe(false);
+	});
+
+	it("keeps the assistant's people in reach when the server cannot be asked for the status", async () => {
+		api.whatsappStatus.mockRejectedValue(new Error("down"));
+		const wrapper = mount(WhatsAppPane);
+		expect(wrapper.find(".assistant").exists()).toBe(false);
+		await flushPromises();
+		expect(wrapper.text()).toContain("Could not load WhatsApp.");
+		expect(wrapper.find(".assistant").exists()).toBe(true);
 	});
 
 	it("opens the connect window, then shows the number once setup finishes", async () => {

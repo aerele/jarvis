@@ -1,7 +1,7 @@
 <template>
 	<SettingsPane
 		title="WhatsApp"
-		description="Send invoices and payment reminders to customers on WhatsApp."
+		description="Send invoices and payment reminders to customers, and let your team ask Jarvis for work, on WhatsApp."
 		:error="error"
 	>
 		<div v-if="loading && !loaded" class="grid place-items-center py-10">
@@ -280,6 +280,9 @@
 				@update:model-value="(v) => !v && (testTemplate = null)"
 			/>
 		</div>
+		<!-- Outside the states above: a manager must be able to turn a person off while the
+		     Jarvis server, and so the number's status, cannot be reached. -->
+		<WhatsAppAssistant v-if="loaded && (loadFailed || status.available)" class="mt-7" />
 		<!-- Confirm for delete and disconnect: a frappe-ui Dialog like the others here, so it
 			     opens on top of the Settings dialog. -->
 		<Dialog v-model="confirmOpen" :options="{ title: pending?.title || '' }">
@@ -308,6 +311,7 @@ import { Badge, Button, Dialog, FeatherIcon, toast } from "frappe-ui";
 import JvSpinner from "@/components/JvSpinner.vue";
 import CountryPicker from "@/components/settings/CountryPicker.vue";
 import SettingsPane from "@/components/settings/SettingsPane.vue";
+import WhatsAppAssistant from "@/components/settings/WhatsAppAssistant.vue";
 import WhatsAppTemplateDialog from "@/components/settings/WhatsAppTemplateDialog.vue";
 import WhatsAppTestDialog from "@/components/settings/WhatsAppTestDialog.vue";
 import WhatsAppMappingDialog from "@/components/settings/WhatsAppMappingDialog.vue";
