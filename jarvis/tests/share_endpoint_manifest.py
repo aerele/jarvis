@@ -1037,6 +1037,10 @@ ENDPOINTS.update(
 			"arguments": {"action": "skip", "name": "$pending_action"},
 			"scope": "chat_scoped",
 		},
+		"jarvis.chat.approvals_api.decide_whatsapp_draft": {
+			"arguments": {"action": "reject", "name": "$pending_action"},
+			"scope": "chat_scoped",
+		},
 		"jarvis.chat.approvals_api.discard_sheet": {
 			"arguments": {"name": "$approval"},
 			"scope": "chat_scoped",

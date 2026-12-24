@@ -1537,8 +1537,11 @@ def _machine_conversation(conversation: str | None) -> bool:
 		return False
 	if frappe.utils.cint(frappe.db.get_value("Jarvis Conversation", conversation, "file_box")):
 		return True
+	from jarvis.whatsapp.assistant.chat import is_assistant_chat
+
 	return bool(
-		frappe.db.exists("Jarvis Macro Run", {"conversation": conversation})
+		is_assistant_chat(conversation)
+		or frappe.db.exists("Jarvis Macro Run", {"conversation": conversation})
 		or frappe.db.exists("Jarvis Agent Run", {"conversation": conversation})
 	)
 
