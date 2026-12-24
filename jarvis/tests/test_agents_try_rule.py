@@ -34,6 +34,8 @@ WRITE_AGAIN = _step(
 
 
 class TryRuleCase(sr.SelfRoutineCase):
+	real_run_now_rule = True
+
 	def acting(self, title="Acts alone", agent=None, **values) -> str:
 		return self.routine(OWNER, title, agent=agent, steps=[READ, WRITE], **values)
 

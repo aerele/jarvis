@@ -9,7 +9,8 @@ The model that really answered (``details.provider/model``) is recorded on the s
 
 The agent's ``model_ref`` is used only when the workspace's model pool offers it:
 the pool's first model is the default and needs no override; another pool model is
-named per call; anything else fails closed."""
+named per call; with any other model the step runs on the workspace's main model
+(owner decision, 2026-12-24), and the step records the model that answered."""
 
 from __future__ import annotations
 
@@ -37,7 +38,6 @@ from jarvis.agents.steps import (
 TIMEOUT_S = 120
 MAX_TOKENS = 4000
 _TIMEOUT_BUFFER_S = 5
-MODEL_NOT_ALLOWED = "This agent's model cannot run routine steps yet. Ask your Jarvis admin."
 NO_ANSWER = "The model did not answer. Try the run again later."
 SIGN_IN_EXPIRED = (
 	"Your agent's model sign-in has expired. Ask your Jarvis admin to reconnect it, then try it again."
@@ -227,6 +227,7 @@ def shape(schema) -> str:
 
 
 def _model_override(agent: str) -> dict | None:
+	"""The agent's own model when the pool offers it, else None: the workspace's main model."""
 	from jarvis.chat import user_agents
 	from jarvis.triggers import llm_task_client
 
@@ -239,11 +240,7 @@ def _model_override(agent: str) -> dict | None:
 	except llm_task_client.LLMTaskError:
 		pool = []
 	wanted = {"provider": provider, "model": model}
-	if pool and pool[0] == wanted:
-		return None  # the workspace default: no override needed
-	if wanted in pool:
-		return wanted
-	raise StepError("model_not_allowed", MODEL_NOT_ALLOWED)
+	return wanted if wanted in pool[1:] else None
 
 
 def _without_nulls(value):

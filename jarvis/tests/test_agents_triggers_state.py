@@ -52,12 +52,12 @@ class TestStateReached(TriggerCase):
 
 	# save rules
 
-	def test_switch_on_sets_a_sweep_time_and_forgets_what_it_saw(self):
+	def test_switch_on_sets_a_sweep_time_and_off_forgets_what_it_saw(self):
 		name = self.open_routine()
 		self.assertTrue(frappe.db.get_value(ROUTINE, name, "next_run_at"))
-		self.assertIsNone(frappe.db.get_value(ROUTINE, name, "trigger_state"))
 		routine_store.set_enabled(name, False, owner=OWNER)
 		self.assertIsNone(frappe.db.get_value(ROUTINE, name, "next_run_at"))
+		self.assertIsNone(frappe.db.get_value(ROUTINE, name, "trigger_state"))
 
 	def test_changed_and_empty_states_are_refused(self):
 		for bad in ('{"status": {"changed": true}}', "", '{"no_such_field": 1}'):
@@ -67,18 +67,29 @@ class TestStateReached(TriggerCase):
 	def test_a_person_cannot_set_what_it_saw(self):
 		name = self.open_routine()
 		routine_store.save_routine({"trigger_state": '{"seen": ["x"]}', "title": "t"}, owner=OWNER, name=name)
-		self.assertIsNone(frappe.db.get_value(ROUTINE, name, "trigger_state"))
+		self.assertNotIn('"x"', frappe.db.get_value(ROUTINE, name, "trigger_state"))
 
 	# the sweep
 
-	def test_first_sweep_records_what_matches_and_starts_nothing(self):
-		before = self.mine()
+	def test_switch_on_records_what_matches_and_the_next_record_starts_a_run(self):
+		"""A record that reached the state before the first sweep was taken for old news and missed."""
+		self.mine()
 		name = self.open_routine()
+		self.start.reset_mock()
+		after = self.mine()
+		self.start.reset_mock()
+		self.assertEqual(self.sweep(name), 1)
+		self.assertEqual(self.started(), [after.name])
+
+	def test_too_many_at_switch_on_wait_for_the_sweep_and_start_nothing(self):
+		"""Else every old record would start a run once the list gets shorter."""
+		self.mine()
+		self.mine()
+		with patch.object(trigger_state, "MAX_MATCHES", 1):
+			name = self.open_routine()
 		self.start.reset_mock()
 		self.assertEqual(self.sweep(name), 0)
 		self.start.assert_not_called()
-		seen = json.loads(frappe.db.get_value(ROUTINE, name, "trigger_state"))["seen"]
-		self.assertEqual(seen, [before.name])
 
 	def test_a_record_that_newly_matches_starts_one_run_as_the_owner(self):
 		name = self.open_routine()
@@ -164,9 +175,11 @@ class TestStateReached(TriggerCase):
 	def test_off_switch_stops_the_sweep(self):
 		name = self.open_routine()
 		frappe.db.set_value(ROUTINE, name, "next_run_at", now_datetime() - timedelta(minutes=1))
+		self.mine()
+		self.start.reset_mock()
 		with patch.dict(frappe.conf, {triggers.OFF_SWITCH: 1}):
 			trigger_state.run_state_sweeps()
-		self.assertIsNone(frappe.db.get_value(ROUTINE, name, "trigger_state"))
+		self.start.assert_not_called()
 
 
 # The real runner.start, taken before any test patches it.

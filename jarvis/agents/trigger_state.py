@@ -5,8 +5,9 @@ and a filter (``event_condition``, the same grammar as record events, without
 ``changed``): "Sales Invoice where status = Overdue". ERPNext sets some states in bulk
 with no document event, so a sweep looks every ``EVERY_MINUTES`` instead.
 
-* New activity only: the first sweep after the routine is switched on, or after its
-  record type or filter changed, records what matches now and starts nothing.
+* New activity only: switching the routine on, or changing its record type or filter,
+  records what matches at that moment (``_seen_now``) and starts nothing. A record that
+  reaches the state a second later starts a run at the next sweep.
 * Once per record per state: a run starts for a record that newly matches; it starts
   again only after the record left the state and came back (``trigger_state`` keeps the
   names that matched at the last sweep).
@@ -101,8 +102,8 @@ def validate(doc) -> None:
 
 def refresh(doc) -> None:
 	"""After a save: a switched-on routine (or one whose record type or filter changed)
-	forgets what it saw and is swept soon, to record what matches now; a routine that is off
-	or no longer this kind is off the sweep. Server side only."""
+	records what matches now and is swept soon; a routine that is off or no longer this kind is
+	off the sweep. Server side only."""
 	on = cint(doc.enabled) and doc.trigger_type == KIND
 	before = doc.get_doc_before_save()
 	fields = ("enabled", "trigger_type", "event_doctype", "event_condition")
@@ -110,11 +111,37 @@ def refresh(doc) -> None:
 	if not on:
 		values = {"next_run_at": None, "trigger_state": None}
 	elif changed:
-		values = {"next_run_at": now_datetime(), "trigger_state": None}
+		values = {"next_run_at": now_datetime(), "trigger_state": _seen_now(doc)}
 	else:
 		return
 	frappe.db.set_value(DOCTYPE, doc.name, values, update_modified=False)
 	doc.update(values)
+
+
+def _seen_now(doc) -> str | None:
+	"""The records in the state at switch on, as ``trigger_state``: old news that starts nothing.
+	None when they cannot be listed or are too many: the first sweep then decides, as it tells the
+	owner why. Never stops the save."""
+	try:
+		found = _matches(doc.event_doctype, filters_of(doc.event_condition), doc.routine_owner)
+	except Exception:
+		triggers._log_quietly(f"Routine state first look failed: {doc.name}", frappe.get_traceback())
+		return None
+	return None if len(found) > MAX_MATCHES else json.dumps({"seen": [r.name for r in found]})
+
+
+def _matches(doctype: str, filters: list, owner: str) -> list:
+	"""The records in the state that ``owner`` can read; one more than ``MAX_MATCHES`` at most."""
+	from jarvis._session import impersonate
+
+	with impersonate(owner):
+		return frappe.get_list(
+			doctype,
+			filters=filters,
+			fields=["name", "modified"],
+			order_by="modified asc",
+			limit_page_length=MAX_MATCHES + 1,
+		)
 
 
 def run_state_sweeps() -> None:
@@ -148,8 +175,6 @@ def run_state_sweeps() -> None:
 def sweep(row) -> int:
 	"""One routine: start a run for each record that newly matches; returns how many
 	starts were asked for."""
-	from jarvis._session import impersonate
-
 	owner = row.routine_owner
 	try:
 		triggers.validate_condition(row.event_doctype, row.event_condition, owner)
@@ -157,14 +182,7 @@ def sweep(row) -> int:
 	except Exception:
 		triggers.note_skipped(row.name, owner, NO_LONGER)
 		return 0
-	with impersonate(owner):
-		found = frappe.get_list(
-			row.event_doctype,
-			filters=filters,
-			fields=["name", "modified"],
-			order_by="modified asc",
-			limit_page_length=MAX_MATCHES + 1,
-		)
+	found = _matches(row.event_doctype, filters, owner)
 	if len(found) > MAX_MATCHES:
 		triggers.note_skipped(row.name, owner, TOO_MANY)
 		return 0
@@ -172,7 +190,7 @@ def sweep(row) -> int:
 	names = [r.name for r in found]
 	if state is None:
 		_save(row.name, names)
-		return 0  # first sweep: what is in the state now is old news
+		return 0  # nothing recorded at switch on: what is in the state now is old news
 	seen = set(state)
 	# Still in the state, and seen before: stays seen. A record that left is forgotten, so
 	# coming back starts it again.

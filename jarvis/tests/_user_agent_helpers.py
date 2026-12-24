@@ -29,11 +29,16 @@ class UserAgentCase(JarvisSettingsSnapshot, FrappeTestCase):
 	# plan changes the test site cannot really make (an Item Price with no price list), so it is
 	# passed through unless a test class sets this (``test_agents_precheck``).
 	real_trial_check = False
+	# "Run now" on a routine that is off and writes without asking needs a try marked right. Most
+	# tests start such a routine to test something else (``test_agents_try_rule`` keeps the rule).
+	real_run_now_rule = False
 
 	def setUp(self):
 		super().setUp()
 		if not self.real_trial_check:
 			self._start(patch("jarvis.agents.steps.trial.check", side_effect=lambda ctx, entries: entries))
+		if not self.real_run_now_rule:
+			self._start(patch("jarvis.agents.creation.practice.run_now_refusal", return_value=""))
 		_ensure_user(OWNER, ["Jarvis User"])
 		_ensure_user(OTHER, ["Jarvis User"])
 		frappe.db.set_single_value("Jarvis Settings", {"enable_user_agents": 1, "agent_url": AGENT_URL})

@@ -673,28 +673,3 @@ class TestDeleteCreationMadeAgent(PracticeCase):
 		self.assertFalse(frappe.db.exists("Jarvis Routine", {"agent": agent}))
 		self.assertFalse(frappe.db.exists("Jarvis Routine Run", {"routine": ["in", routines]}))
 		self.assertFalse(frappe.db.exists("Jarvis Agent Setup", {"agent": agent}))
-
-
-class TestModelOutsideThePool(PracticeCase):
-	def test_practice_names_the_model_and_makes_no_run_when_the_pool_does_not_offer_it(self):
-		agent = self.made_agent()
-		frappe.db.set_value(DOCTYPE, agent, "model_ref", "anthropic/claude-sonnet-5")
-		with patch(
-			"jarvis.chat.api.chat_picker_models",
-			return_value=[{"provider": "openai", "model": "gpt"}],
-		):
-			with _as(OWNER):
-				out = practice.start(agent, self.routines(agent)[0])
-		self.assertEqual(out["status"], "error")
-		self.assertIn(
-			"uses anthropic/claude-sonnet-5, which routines cannot use on this site", out["error"]["message"]
-		)
-		self.assertIn("Pick another model in the agent's settings", out["error"]["message"])
-		self.assertEqual(out["error"]["agent_settings"], agent)
-		runner.start.assert_not_called()
-
-	def test_a_blank_model_runs_as_before(self):
-		agent = self.made_agent()
-		with _as(OWNER):
-			out = self.try_each(agent)
-		self.assertNotEqual(out["status"], "error")

@@ -287,15 +287,17 @@ class TestRoutineRunner(UserAgentCase):
 		self.assertEqual(self.run_row(run).status, "completed")
 		self.assertEqual(len(calls), 1)
 
-	def test_model_ref_not_granted_fails_closed(self):
+	def test_a_model_routines_cannot_use_runs_on_the_main_model(self):
+		"""Every think step of an agent with its own model failed: the server takes only pool models."""
 		frappe.db.set_value(DOCTYPE, self.agent.name, "model_ref", "openai/gpt-9")
 		fake, calls = model_route(_mail(OPPS[0]), models=[MODEL])
 		with patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake):
 			run = self.run_now(self.routine(self.think_step(OPPS[:1])), context={"opps": OPPS[:1]})
-		self.assertEqual(calls, [])
-		row = self.run_row(run)
-		self.assertEqual(row.status, "failed")
-		self.assertEqual(row.error, "This agent's model cannot run routine steps yet. Ask your Jarvis admin.")
+		self.assertEqual(self.run_row(run).status, "completed")
+		self.assertEqual(len(calls), 1)
+		self.assertNotIn("model", calls[0]["args"])
+		(step,) = self.steps_of(run)
+		self.assertEqual(step.model_used, "anthropic/claude-opus-5")
 
 	# gate
 
