@@ -269,6 +269,13 @@ class TestEverySettingOfThePage(SettingsCase):
 		self.assertEqual(json.loads(self.value("teammates_json")), [mate.name])
 		self.assertEqual(self.value("teammates_mode"), user_agents.TEAMMATES_ONLY)
 
+	def test_show_gives_long_notes_in_full(self):
+		"""``change`` replaces the whole text: notes cut on read would be saved without their end."""
+		notes = "We close at 6 pm. " * 50 + "END"
+		self.put(company_notes=notes)
+		r, _t, _c = self.settings({"action": "show"}, conv=self.thread())
+		self.assertEqual(r["data"]["company_notes"], notes)
+
 	def test_a_wrong_value_parks_no_card(self):
 		other = self.make_agent(owner=OTHER, agent_name="Not hers", enabled=1)
 		for args in (

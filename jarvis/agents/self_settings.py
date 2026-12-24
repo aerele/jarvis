@@ -218,10 +218,11 @@ def show(agent: str, user: str) -> dict:
 	if owner:
 		out.update(
 			{
-				"instructions": (row.instructions or "")[:600],
+				# in full: ``change`` replaces the whole text, so a cut one would lose its end
+				"instructions": row.instructions or "",
 				"model": row.model_ref or "workspace default",
 				"effort": row.thinking_level or "default",
-				"company_notes": (row.company_notes or "")[:600],
+				"company_notes": row.company_notes or "",
 				"money_cap": float(row.money_cap or 0),
 				"teammates": _team_words(row),
 				"computer_sites": "any public website" if _any(row) else _sites_of(row),
