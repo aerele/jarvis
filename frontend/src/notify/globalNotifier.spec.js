@@ -103,6 +103,20 @@ beforeEach(() => {
 
 afterEach(() => detach());
 
+describe("a reply in an agent's chat", () => {
+	it("is announced under the agent's name, not the product's", () => {
+		// the person opened this agent's chat in this browser before, so its look is remembered
+		localStorage.setItem(
+			"jarvis-agent-threads",
+			JSON.stringify({ "conv-agent": { row: "a1", name: "Monday Dunning" } })
+		);
+		socket.emit(terminal({ conversation_id: "conv-agent", preview: "" }));
+		socket.emit(terminal({ conversation_id: "conv-plain", run_id: "run-2", preview: "" }));
+		const titles = useToasts().value.map((t) => `${t.title}: ${t.body}`);
+		expect(titles).toEqual(["Monday Dunning: Reply ready", "Jarvis: Reply ready"]);
+	});
+});
+
 describe("a re-published terminal signals once", () => {
 	it("toasts ONCE for the same terminal delivered twice", () => {
 		// THE bug: settlement publishes it, then the finalize backstop re-publishes

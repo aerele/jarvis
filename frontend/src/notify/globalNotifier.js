@@ -25,6 +25,7 @@ import { report as reportError } from "@/lib/errorReporter";
 // listeners on this socket cannot disagree about what counts as a duplicate.
 import { fenceAccept, fenceReject } from "@/utils/eventFence";
 import { brand } from "@/branding";
+import { agentNameOfThread } from "@/lib/agentThread";
 import { draftTitleOfItem } from "../../../jarvis/public/js/shared/draft_pending.mjs";
 import { macroDoneSignal } from "@/lib/macroRunOutcome";
 
@@ -259,14 +260,16 @@ export function attachGlobalNotifier({ socket, router }) {
 					// keep the row's title/order honest (debounced reload)
 					store.applyRemoteNew();
 				}
-				const title = convTitle(conv) || brand.agentName;
+				// A reply in an agent's chat is announced under that agent's name.
+				const who = agentNameOfThread(conv) || brand.agentName;
+				const title = agentNameOfThread(conv) || convTitle(conv) || brand.agentName;
 				// A stop is the user's own click, seconds ago - the dot is useful, a
 				// notification saying "Reply ready" for the reply they just killed is not.
 				if (p.stopped) return;
 				if (p.kind === "run:error") runErrorSignalAt.set(conv, Date.now());
 				const body =
 					p.kind === "run:error"
-						? `${brand.agentName} hit an error in ${convTitle(conv) || "your chat"}`
+						? `${who} hit an error in ${convTitle(conv) || "your chat"}`
 						: _excerpt(p.preview) || "Reply ready";
 				signal({
 					conv,
@@ -289,10 +292,11 @@ export function attachGlobalNotifier({ socket, router }) {
 				const tool =
 					draftTitleOfItem(p) || (p.tool ? String(p.tool).replace(/^jarvis__/, "") : "");
 				if (conv === dashboardsPaneConv() && !document.hidden) return;
+				const asker = agentNameOfThread(conv) || brand.agentName;
 				signal({
 					conv,
-					title: convTitle(conv) || brand.agentName,
-					body: `${brand.agentName} needs your confirmation` + (tool ? ": " + tool : ""),
+					title: agentNameOfThread(conv) || convTitle(conv) || brand.agentName,
+					body: `${asker} needs your confirmation` + (tool ? ": " + tool : ""),
 					tag: "jarvis-" + (conv || "confirm"),
 					open: () => go(conversationPath(conv, p.origin_page || "")),
 				});

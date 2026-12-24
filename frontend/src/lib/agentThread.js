@@ -159,6 +159,13 @@ export function rememberThreadLook(id) {
 	map[id] = entry;
 	writeThreadCache(map);
 }
+// The agent's name for a chat this browser has opened as an agent thread, else "". The notifier
+// uses it so a reply from an agent is announced under that agent's name.
+export function agentNameOfThread(id) {
+	if (!id) return "";
+	if (isAgentThreadOn(id)) return agentThread.agentName || "";
+	return readThreadCache()[id]?.name || "";
+}
 export function forgetThreadLook(id) {
 	const map = readThreadCache();
 	if (!(id in map)) return;
