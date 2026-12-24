@@ -103,6 +103,7 @@ import { useShellStore } from "@/stores/shell";
 import { confirmState } from "@/composables/useConfirm";
 import { useShortcuts } from "@/composables/useShortcuts";
 import { attachGlobalNotifier } from "@/notify/globalNotifier";
+import { loadNotices } from "@/notify/notices";
 import NotifyToaster from "@/notify/NotifyToaster.vue";
 import { needsOnboarding, regateOnRouteChange } from "@/onboarding/readiness.js";
 import Sidebar from "./Sidebar.vue";
@@ -255,7 +256,10 @@ useShortcuts([
 let _interval = null;
 function startInterval() {
 	if (_interval) return;
-	_interval = setInterval(() => store.refreshBadges(), 60000);
+	_interval = setInterval(() => {
+		store.refreshBadges();
+		loadNotices();
+	}, 60000);
 }
 function stopInterval() {
 	if (_interval) {
