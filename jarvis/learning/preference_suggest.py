@@ -250,8 +250,11 @@ def _is_shared(conversation_id: str) -> bool:
 
 
 def _is_machine_conversation(conversation_id: str) -> bool:
+	from jarvis.whatsapp.assistant.chat import is_assistant_chat
+
 	return bool(
-		frappe.db.exists("Jarvis Macro Run", {"conversation": conversation_id})
+		is_assistant_chat(conversation_id)
+		or frappe.db.exists("Jarvis Macro Run", {"conversation": conversation_id})
 		or frappe.db.exists("Jarvis Agent Run", {"conversation": conversation_id})
 	)
 
