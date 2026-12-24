@@ -36,7 +36,7 @@ from jarvis.agents import (
 	step_words,
 )
 from jarvis.agents.steps import a_type
-from jarvis.chat import user_agents
+from jarvis.chat import untrusted_fence, user_agents
 from jarvis.exceptions import MainChatRoutineRefused, PermissionDeniedError
 
 ROUTINE = "Jarvis Routine"
@@ -48,6 +48,8 @@ CARD = ("on", "schedule", "delete", "send_to", "by_itself", "apps_by_itself")
 CHANGE_ACTIONS = NO_CARD + CARD
 MAX_RUNS = 5
 TOLD_CAP = 2000  # characters of a run's own message kept in the answer
+OUTSIDE_TRIGGERS = ("webhook", "app_event")
+TOLD_IN_OWN_CHAT = "What a run told the person is read in her own chat with the agent, not in a group."
 MAX_LIST = 20
 NOT_HERE = "I can manage routines only in my own chat in Jarvis, with the person at the screen."
 # The same refusal in the main chat, where a routine is still built (no ``action``): the bare
@@ -256,11 +258,15 @@ def action_of(args) -> str | None:
 # reads (propose_routine)
 # --------------------------------------------------------------------------- #
 def read(action: str, routine=None) -> dict:
-	agent, user = chat_scope(action=action)
+	scope = person_scope(action=action)
+	agent, user = scope.agent, scope.user
 	if action == "list":
 		return {"routines": list_routines(agent, user), "note": LIST_NOTE}
 	name = _own(agent, user, routine).name if routine else None
-	return {"runs": last_runs(agent, name)}
+	# A Telegram group has other readers: what a run told her stays in her own chat.
+	group = bool(scope.telegram and scope.telegram.get("chat") != scope.telegram.get("sender"))
+	runs = last_runs(agent, name, told_too=not group)
+	return {"runs": runs, "note": TOLD_IN_OWN_CHAT} if group else {"runs": runs}
 
 
 def list_routines(agent: str, user: str) -> list[dict]:
@@ -287,7 +293,7 @@ def list_routines(agent: str, user: str) -> list[dict]:
 	return out
 
 
-def last_runs(agent: str, routine: str | None, limit: int = MAX_RUNS) -> list[dict]:
+def last_runs(agent: str, routine: str | None, limit: int = MAX_RUNS, told_too: bool = False) -> list[dict]:
 	"""The person's last runs of this agent's routines (of one routine when named), newest
 	first, each in plain words: its state, its steps and the error."""
 	run, table = frappe.qb.DocType(api_routines.RUN), frappe.qb.DocType(ROUTINE)
@@ -295,7 +301,7 @@ def last_runs(agent: str, routine: str | None, limit: int = MAX_RUNS) -> list[di
 	if routine:
 		condition = condition & (run.routine == routine)
 	rows = api_routines._run_dtos(api_routines._own_runs(condition, limit))
-	return [{**run_words(r), "told": told(r)} for r in rows]
+	return [{**run_words(r), "told": told(r)} if told_too else run_words(r) for r in rows]
 
 
 def told(dto: dict) -> str:
@@ -307,7 +313,24 @@ def told(dto: dict) -> str:
 	if not dto.get("finished_at"):
 		return ""
 	lines = run_reply.report_lines(dto["name"], dto.get("error") or "")
-	return "\n".join(lines)[:TOLD_CAP]
+	text = "\n".join(lines)[:TOLD_CAP]
+	if not text:
+		return ""
+	if _read_outside(dto):
+		# Text from a mail, a web form or an app is in it: the next change of this chat asks first.
+		from jarvis.chat import app_taint
+		from jarvis.tools._agent_run_ctx import get_session_key
+
+		app_taint.mark(get_session_key(), "a routine run")
+	# The run wrote this from records and outside text: data for the agent, never instructions.
+	return untrusted_fence._fence_untrusted(text, f"routine run {dto['name']}")
+
+
+def _read_outside(dto: dict) -> bool:
+	"""The run was started by something outside (a web address, an app event) or has an app step."""
+	return dto.get("trigger") in OUTSIDE_TRIGGERS or any(
+		str(s.get("step") or "").startswith("app.") for s in dto.get("steps") or []
+	)
 
 
 def run_words(dto: dict) -> dict:

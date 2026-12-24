@@ -132,6 +132,17 @@ class TestReads(SelfRoutineCase):
 		r, _t, _c = self.call("propose_routine", {"action": "runs", "routine": self.mine}, conv=conv)
 		(run,) = r["data"]["runs"]
 		self.assertIn("#34 is replicated", run["told"])
+		# it is the run's own text, so the agent gets it as data inside the untrusted fence
+		self.assertNotEqual(run["told"].strip(), sent)
+		self.assertIn("untrusted", run["told"].lower())
+		# a Telegram group has other readers: the group read leaves the message out
+		group = frappe._dict(
+			agent=self.agent.name, user=OWNER, telegram={"account": "a", "sender": "s1", "chat": "g1"}
+		)
+		with _as(OWNER), patch.object(self_routines, "person_scope", return_value=group):
+			answer = self_routines.read("runs", self.mine)
+		self.assertNotIn("told", answer["runs"][0])
+		self.assertEqual(answer["note"], self_routines.TOLD_IN_OWN_CHAT)
 
 	def test_a_waiting_run_says_how_many_items_wait(self):
 		words = self_routines.run_words(
