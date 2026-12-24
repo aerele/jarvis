@@ -98,7 +98,7 @@ class TestRecord(InboundCase):
 				self.assertEqual(frappe.db.count(INBOUND_DT), 0)
 
 	def test_a_malformed_message_raises_before_anything_is_written(self):
-		for bad in ({"wamid": ""}, {"from": "+91 99"}, {"from": None}):
+		for bad in ({"wamid": ""}, {"wamid": None}, {"from": "+91 99"}, {"from": None}):
 			with self.subTest(bad), self.assertRaises(ValueError):
 				inbound.record(message(**bad))
 		with self.assertRaises(KeyError):
@@ -155,8 +155,10 @@ class TestClient(IntegrationTestCase):
 		with patch("jarvis.whatsapp.client.admin_client._post", return_value={}) as post:
 			client.set_allowed_senders([RAVI_NUMBER])
 			client.send_text(idempotency_key="k", to=RAVI_NUMBER, text="Done")
-		(first, second) = (call.kwargs for call in post.call_args_list)
+			client.set_allowed_senders([])
+		(first, second, cleared) = (call.kwargs for call in post.call_args_list)
 		self.assertTrue(first["path"].endswith("api.whatsapp.set_allowed_senders"))
 		self.assertEqual(first["body"], {"numbers": [RAVI_NUMBER]})
 		self.assertTrue(second["path"].endswith("api.whatsapp.send_text"))
 		self.assertEqual(second["body"], {"idempotency_key": "k", "to": RAVI_NUMBER, "text": "Done"})
+		self.assertEqual(cleared["body"], {"numbers": []})  # admin refuses "" but takes []
