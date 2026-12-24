@@ -59,8 +59,8 @@
 						data-first-try-start
 						variant="solid"
 						label="Try it"
-						:loading="busy === sorted[0].name + ':try'"
-						@click="tryIt(sorted[0])"
+						:loading="busy === firstTry.name + ':run'"
+						@click="start(firstTry)"
 					/>
 					<Button data-offer-not-now variant="ghost" label="Not now" @click="notNow" />
 				</div>
@@ -120,10 +120,11 @@
 				/>
 				<Button
 					v-if="r.is_owner"
-					data-try-it
-					label="Try it"
-					:loading="busy === r.name + ':try'"
-					@click="tryIt(r)"
+					:data-try-it="tries(r) ? '' : null"
+					:data-run-now="tries(r) ? null : ''"
+					:label="tries(r) ? 'Try it' : 'Run now'"
+					:loading="busy === r.name + ':run'"
+					@click="start(r)"
 				/>
 				<Switch
 					v-if="r.is_owner"
@@ -131,14 +132,9 @@
 					:disabled="busy === r.name"
 					@update:modelValue="(v) => toggle(r, v)"
 				/>
-				<!-- Run now and Delete live in a small menu so the row stays calm. -->
+				<!-- The rest lives in a small menu so the row stays calm. -->
 				<Dropdown v-if="r.is_owner" placement="right" :options="menu(r)">
-					<Button
-						variant="ghost"
-						icon="more-horizontal"
-						label="More"
-						:loading="busy === r.name + ':run'"
-					/>
+					<Button variant="ghost" icon="more-horizontal" label="More" />
 				</Dropdown>
 			</div>
 			<!-- The card's footer rows: the rest of the routines, in place, and View runs. -->
@@ -195,9 +191,9 @@
 // Routines section of the Activity view: two rows by default (the soonest next run first, paused
 // last), "View all N routines" opens the rest in place and "Show less" folds them, "View runs"
 // asks the panel for the Runs view. The row order is set when the agent's routines first load and stays put after that. A row is a clock, its title, a muted line (Off, or when
-// it runs, and "Try it before it runs" for one that acts by itself and was not tried), Try it (a test
+// it runs, and "Try it before it runs" for one that acts by itself and was not tried), one button: Try it (a test
 // run of that routine, its result and Right or Wrong in RoutineRunDrawer), its Switch and a small
-// menu with Run now, How it starts and What it does (each a Dialog), Always ask first (only when the routine acts on its own on outside text) and Delete (asks first). When the last run
+// menu with How it starts and What it does (each a Dialog), Always ask first (only when the routine acts on its own on outside text) and Delete (asks first). When the last run
 // failed the clock is a red x and the line says so. A template (the owner's routine) only offers Copy
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
 // composer of this agent's thread ("ask"); it never sends it.
@@ -208,6 +204,7 @@ import * as api from "@/api/agentsFramework";
 import { setIfChanged } from "@/lib/sameData";
 import { routineOfferChanged } from "@/lib/routineOffer";
 import { errHtml, errMessage } from "@/lib/errors";
+import { needsTry } from "@/lib/routineBuilder";
 import { routineWhen } from "@/lib/agentRoutineWhen";
 import { formatDate, formatLocalMs, timeAgo } from "@/utils/datetime";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
@@ -261,6 +258,7 @@ const stepsOf = ref(null);
 
 // The server says which routine must be tried before its switch can go on (`try.must`).
 const mustTry = (r) => !!r.is_owner && !r.enabled && !props.agent.draft && !!r.try?.must;
+const tries = (r) => !!props.agent.draft || needsTry(r);
 
 const paused = (r) => !r.enabled && !r.is_template;
 // The time of the next run as a sortable number; a routine with no next run (manual, an event) sorts after the timed ones.
@@ -295,7 +293,8 @@ const offerFirst = computed(() => !routines.value.length && offerOpen());
 // Routines saved but none on and none tried (a wizard-made agent just gone live): the next step.
 const allWaiting = (list) =>
 	!!list.length && list.every((r) => r.is_owner && !r.enabled && !r.try?.tried && !r.last_run);
-const offerTry = computed(() => allWaiting(routines.value) && offerOpen());
+const firstTry = computed(() => sorted.value.find(tries));
+const offerTry = computed(() => allWaiting(routines.value) && !!firstTry.value && offerOpen());
 async function readOffer() {
 	try {
 		offerState.value = (await api.getRoutineSuggestions(props.agent.name))?.state || "";
@@ -385,23 +384,10 @@ async function copy(r) {
 	}
 }
 
-async function runNow(r) {
+async function start(r) {
 	busy.value = r.name + ":run";
 	try {
-		drawerRun.value = await api.runRoutineNow(r.name);
-		drawerOpen.value = true;
-		await load();
-	} catch (e) {
-		toast.error(errHtml(e));
-	} finally {
-		busy.value = "";
-	}
-}
-
-async function tryIt(r) {
-	busy.value = r.name + ":try";
-	try {
-		drawerRun.value = await api.tryRoutine(r.name);
+		drawerRun.value = await (tries(r) ? api.tryRoutine : api.runRoutineNow)(r.name);
 		drawerOpen.value = true;
 		await load();
 	} catch (e) {
@@ -455,7 +441,6 @@ function failedLine(r) {
 
 function menu(r) {
 	return [
-		{ label: "Run now", icon: "play", onClick: () => runNow(r) },
 		{ label: "Edit steps", icon: "edit-2", onClick: () => openPage(r.name) },
 		{ label: "How it starts", icon: "zap", onClick: () => openStart(r) },
 		{ label: "What it does", icon: "list", onClick: () => openSteps(r) },

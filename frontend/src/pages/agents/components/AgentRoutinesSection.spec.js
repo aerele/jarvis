@@ -65,7 +65,7 @@ beforeEach(() => {
 	api.listRoutines.mockResolvedValue([routine("r1"), routine("r2", { last_run: null })]);
 });
 
-// Run now and Delete sit in the small "More" menu of a row.
+// Edit steps and Delete sit in the small "More" menu of a row.
 const menu = async (w, row = 0) => {
 	const rows = w
 		.findAll(".dropdown-trigger")
@@ -73,7 +73,6 @@ const menu = async (w, row = 0) => {
 	await rows[row].trigger("click");
 	return {
 		editSteps: () => w.find("[data-option='Edit steps']"),
-		runNow: () => w.find("[data-option='Run now']"),
 		del: () => w.find("[data-option='Delete']"),
 	};
 };
@@ -94,7 +93,7 @@ describe("AgentRoutinesSection", () => {
 		expect(w.emitted("send")).toEqual([["Do a job"]]);
 	});
 
-	it("every own row has Try it; the grey hint shows only where the server says it must", async () => {
+	it("an own row has one button: Try it where the server needs a try, else Run now", async () => {
 		api.listRoutines.mockResolvedValue([
 			routine("r1", { try: { must: true, tried: false, right: false } }),
 			routine("r2", { enabled: true, try: { must: true, tried: false, right: false } }),
@@ -103,17 +102,18 @@ describe("AgentRoutinesSection", () => {
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", draft: false } } });
 		await flushPromises();
 		await w.find("[data-view-all]").trigger("click");
-		const rows = w.findAll("[data-try-it]").map((b) => b.element.closest("div.flex"));
-		expect(w.findAll("[data-try-it]").map((b) => b.text())).toEqual([
-			"Try it",
-			"Try it",
-			"Try it",
+		const nameOf = (b) => b.element.closest("div.flex").textContent.match(/Routine r\d/)[0];
+		expect(w.findAll("[data-try-it]").map(nameOf)).toEqual(["Routine r1"]);
+		expect(w.findAll("[data-run-now]").map(nameOf).sort()).toEqual([
+			"Routine r2",
+			"Routine r3",
 		]);
-		const hinted = rows
-			.filter((r) => r.querySelector("[data-try-hint]"))
-			.map((r) => r.textContent.match(/Routine r\d/)[0]);
+		const hinted = w
+			.findAll("[data-try-hint]")
+			.map((h) => h.element.parentElement.textContent);
 		// r2 is on already and r3 need not be tried: only r1 waits for its try
-		expect(hinted).toEqual(["Routine r1"]);
+		expect(hinted).toHaveLength(1);
+		expect(hinted[0]).toContain("Routine r1");
 		expect(w.find("[data-try-hint]").text()).toBe("Try it before it runs");
 	});
 
@@ -143,7 +143,7 @@ describe("AgentRoutinesSection", () => {
 	});
 
 	it("a live agent with routines all off and untried offers Try its first routine", async () => {
-		const untried = { try: { must: false, tried: false, right: false }, last_run: null };
+		const untried = { try: { must: true, tried: false, right: false }, last_run: null };
 		api.listRoutines.mockResolvedValue([routine("r1", untried), routine("r2", untried)]);
 		api.getRoutineSuggestions.mockResolvedValue({ state: "", routines: [] });
 		api.tryRoutine.mockResolvedValue({ name: "run3", status: "queued", trigger: "dry_run" });
@@ -169,7 +169,7 @@ describe("AgentRoutinesSection", () => {
 	});
 
 	it("Not now on Try its first routine hides it for good", async () => {
-		const untried = { try: { must: false, tried: false, right: false }, last_run: null };
+		const untried = { try: { must: true, tried: false, right: false }, last_run: null };
 		api.listRoutines.mockResolvedValue([routine("r1", untried)]);
 		api.getRoutineSuggestions.mockResolvedValue({ state: "", routines: [] });
 		api.dismissRoutineSuggestions.mockResolvedValue({ state: "dismissed" });
@@ -237,18 +237,17 @@ describe("AgentRoutinesSection", () => {
 		expect(
 			row.find(".dropdown [data-label='More'][data-icon='more-horizontal']").exists()
 		).toBe(true);
-		// the row itself shows no Run now or Delete
-		expect(row.find("[data-label='Run now']").exists()).toBe(false);
+		// the row itself shows no Delete
 		expect(row.find("[data-label='Delete']").exists()).toBe(false);
 	});
 
-	it("the More menu offers Run now and Delete", async () => {
+	it("the More menu offers Edit steps and Delete", async () => {
 		const w = mount(AgentRoutinesSection, {
 			props: { agent: { name: "a1", can_edit: true } },
 		});
 		await flushPromises();
 		const m = await menu(w);
-		expect(m.runNow().exists()).toBe(true);
+		expect(m.editSteps().exists()).toBe(true);
 		expect(m.del().exists()).toBe(true);
 	});
 
@@ -373,7 +372,7 @@ describe("AgentRoutinesSection", () => {
 		});
 		await flushPromises();
 		expect(w.find("input.toggle").exists()).toBe(true);
-		expect((await menu(w)).runNow().exists()).toBe(true);
+		expect(w.find("[data-run-now]").exists()).toBe(true);
 	});
 
 	it("a row you do not own and that is no template has no controls", async () => {
@@ -393,12 +392,13 @@ describe("AgentRoutinesSection", () => {
 			props: { agent: { name: "a1", can_edit: true } },
 		});
 		await flushPromises();
-		await (await menu(w)).runNow().trigger("click");
+		await w.find("[data-run-now]").trigger("click");
 		await flushPromises();
 		expect(api.runRoutineNow).toHaveBeenCalledWith("r1");
 	});
 
 	it("the row's Try it calls try_routine for that routine and opens the run", async () => {
+		api.listRoutines.mockResolvedValue([routine("r1", { try: { must: true } })]);
 		api.tryRoutine.mockResolvedValue({
 			name: "run7",
 			status: "queued",
@@ -415,7 +415,15 @@ describe("AgentRoutinesSection", () => {
 		expect(w.find(".drawer").attributes("data-run")).toBe("run7");
 	});
 
+	it("a draft's routine is only tried, also when nothing says it must", async () => {
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", draft: true } } });
+		await flushPromises();
+		expect(w.find("[data-try-it]").exists()).toBe(true);
+		expect(w.find("[data-run-now]").exists()).toBe(false);
+	});
+
 	it("an error from Try it shows like Run now's", async () => {
+		api.listRoutines.mockResolvedValue([routine("r1", { try: { must: true } })]);
 		api.tryRoutine.mockRejectedValue(new Error("nope"));
 		const spy = vi.spyOn(toast, "error");
 		const w = mount(AgentRoutinesSection, {
@@ -510,7 +518,7 @@ describe("AgentRoutinesSection", () => {
 			props: { agent: { name: "a1", can_edit: true } },
 		});
 		await flushPromises();
-		await (await menu(w)).runNow().trigger("click");
+		await w.find("[data-run-now]").trigger("click");
 		await flushPromises();
 		api.listRoutines.mockClear();
 		const drawer = w.findComponent({ name: "RoutineRunDrawer" });
@@ -662,7 +670,7 @@ describe("AgentRoutinesSection: how it starts and a steady order", () => {
 		// the second routine does not act on its own: no such item in its menu
 		m = await menu(w, 1);
 		expect(w.find("[data-option='Always ask first']").exists()).toBe(false);
-		expect(m.runNow().exists()).toBe(true);
+		expect(m.editSteps().exists()).toBe(true);
 	});
 
 	it("Always ask first shows the server's refusal and keeps the line", async () => {
@@ -693,7 +701,7 @@ describe("AgentRoutinesSection: how it starts and a steady order", () => {
 		await flushPromises();
 		const m = await menu(w);
 		// Try it sits on the row itself now, not in the menu
-		expect(m.runNow().exists()).toBe(true);
+		expect(m.editSteps().exists()).toBe(true);
 		expect(w.find("[data-option='Try it']").exists()).toBe(false);
 		await w.find("[data-option='How it starts']").trigger("click");
 		await flushPromises();

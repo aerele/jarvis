@@ -4,9 +4,7 @@
 			{{ error }}<Button label="Try again" @click="load" />
 		</div>
 		<p v-else-if="!runs" class="text-p-base text-ink-gray-6">Loading…</p>
-		<p v-else-if="!runs.length" class="text-p-base text-ink-gray-7">
-			No runs yet. Press Try it to test the steps.
-		</p>
+		<p v-else-if="!runs.length" class="text-p-base text-ink-gray-7">No runs yet.</p>
 		<div v-else class="divide-y rounded-lg border">
 			<button
 				v-for="r in runs"

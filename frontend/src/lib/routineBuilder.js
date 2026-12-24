@@ -102,6 +102,12 @@ function freeOut(base, steps) {
 	return `${base}_${n}`;
 }
 
+// One button runs a routine (owner, 2026-12-24): "Try it" while the server refuses a real run (the
+// routine makes changes on its own and no try of it is marked right, or its agent is a draft),
+// else "Run now".
+export const needsTry = (routine) =>
+	!!routine.practice || (!routine.enabled && !!(routine.try && routine.try.must));
+
 // May a step of this type stand at `index`? Changes go last; only a notice may follow them.
 export function mayStand(type, steps, index) {
 	if (type === "notify.owner") return true;

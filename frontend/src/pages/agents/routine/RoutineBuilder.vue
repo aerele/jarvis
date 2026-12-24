@@ -48,7 +48,7 @@
 				/>
 				<Button
 					iconLeft="play"
-					label="Try it"
+					:label="tries ? 'Try it' : 'Run now'"
 					data-try
 					:disabled="dirty || !!working || busy || !steps.length"
 					@click="tryIt"
@@ -241,6 +241,7 @@ import {
 	giveAnswer,
 	insertStep,
 	isChange,
+	needsTry,
 	newStep,
 	removeStep,
 	snapshot,
@@ -306,6 +307,7 @@ const busy = computed(() => !!data.value?.busy);
 const known = computed(() => (lists.value?.steps || []).map((s) => s.step));
 const locked = computed(() => alwaysAsks(steps.value));
 const current = computed(() => steps.value.find((s) => s.key === selected.value));
+const tries = computed(() => !!agentRow.value?.draft || needsTry(data.value.routine));
 const showPanel = computed(() => !data.value || picking.value >= 0 || !!selected.value);
 const dirty = computed(
 	() =>
@@ -334,8 +336,8 @@ const start = computed(() => {
 const note = computed(() => {
 	if (!data.value || busy.value) return "";
 	if (!ready.value) return "Fill in every condition.";
-	if (proposed.value) return "Save, then try it."; // the badge says it is not saved
-	if (dirty.value) return "Not saved yet. Save, then try it.";
+	if (proposed.value) return "Save it to use it."; // the badge says it is not saved
+	if (dirty.value) return "Not saved yet.";
 	return "";
 });
 
@@ -388,7 +390,7 @@ async function open(name) {
 	show(answer);
 }
 
-// The proposal fills the page and stays unsaved (baseline "": Save open, switch and Try it shut).
+// The proposal fills the page and stays unsaved (baseline "": Save open, switch and its run button shut).
 async function openProposal(id) {
 	const found = await api.getRoutineProposal(id);
 	if (found.saved_as) {
@@ -527,7 +529,9 @@ async function save() {
 			needsSecret
 				? "Saved. It is switched off. Make its secret to use the web address."
 				: made || (wasOn && !answer.routine.enabled)
-				? "Saved. It is switched off. Try it, then switch it on."
+				? tries.value
+					? "Saved. It is switched off. Try it, then switch it on."
+					: "Saved. It is switched off. Switch it on when it is ready."
 				: "Saved."
 		);
 		// show() first: the page is no longer dirty, so leaving asks nothing
@@ -573,7 +577,9 @@ async function toggle(on) {
 async function tryIt() {
 	working.value = "try";
 	try {
-		run.value = await api.tryRoutine(data.value.routine.name);
+		run.value = await (tries.value ? api.tryRoutine : api.runRoutineNow)(
+			data.value.routine.name
+		);
 		runOpen.value = true;
 	} catch (e) {
 		toast.error(errHtml(e));

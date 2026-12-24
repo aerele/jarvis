@@ -92,7 +92,7 @@ async function page() {
 }
 
 describe("the routine page with a proposal", () => {
-	it("opens filled in with Save open and the switch, Try it and Runs shut", async () => {
+	it("opens filled in with Save open and the switch, the run button and Runs shut", async () => {
 		const w = await page();
 		expect(api.getRoutineProposal).toHaveBeenCalledWith("PA-1");
 		expect(api.createRoutine).not.toHaveBeenCalled();
@@ -103,7 +103,7 @@ describe("the routine page with a proposal", () => {
 		expect(w.find("[data-tab='runs']").exists()).toBe(false);
 		// said once, at every width: the badge beside the name, the note only says what is next
 		expect(w.find("[data-not-saved]").text()).toBe("Not saved");
-		expect(w.find("[data-note]").text()).toBe("Save, then try it.");
+		expect(w.find("[data-note]").text()).toBe("Save it to use it.");
 	});
 
 	it("leaving an untouched proposal asks nothing; leaving after a change asks once", async () => {
