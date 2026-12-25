@@ -25,7 +25,12 @@ from pypika.functions import NullIf
 from pypika.terms import Case
 
 from jarvis.chat import pricing, usage
-from jarvis.chat.provider_capabilities import _PROVIDER_ALIASES, canonical_provider, get_provider_capability
+from jarvis.chat.provider_capabilities import (
+	_PROVIDER_ALIASES,
+	canonical_provider,
+	get_provider_capability,
+	is_numbered_pool_api_provider,
+)
 from jarvis.permissions import has_jarvis_admin_access
 
 # 90 days is the longest window: every page open aggregates the whole window.
@@ -73,6 +78,61 @@ _FALLBACK_RATES_PER_1M: tuple[tuple[str, tuple[float, float]], ...] = (
 
 def _normalize_provider(raw: str | None) -> str:
 	return canonical_provider(raw)
+
+
+_SUBSCRIPTION_RUNTIME_PROVIDERS: frozenset[str] = frozenset(
+	{"anthropic_cli", "claude-cli", "openai-codex", "cliproxy-subs"}
+)
+_API_KEY_ONLY_PROVIDERS: frozenset[str] = frozenset(
+	{
+		"openrouter",
+		"google",
+		"deepseek",
+		"mistral",
+		"groq",
+		"together",
+		"zai",
+		"fireworks",
+		"cohere",
+		"perplexity",
+		"azure_openai",
+		"aws_bedrock",
+		"google_vertex",
+	}
+)
+
+
+def _infer_auth_mode(
+	row: dict,
+	*,
+	provider_cost_count: int = 0,
+	provider_cost_usd=None,
+) -> str:
+	"""Determine execution credential mode from historical row fields only.
+
+	Never infers authentication mode from model names or current settings so
+	historical cost attribution remains immutable when configuration changes.
+	"""
+	rec_auth = str(row.get("recorded_auth_mode") or "").strip().lower()
+	if rec_auth in ("subscription", "oauth"):
+		return "subscription"
+	if rec_auth == "api_key":
+		return "api_key"
+	if rec_auth == "local":
+		return "local"
+
+	raw_rec_prov = str(row.get("recorded_provider") or "").strip().lower()
+	if raw_rec_prov in _SUBSCRIPTION_RUNTIME_PROVIDERS:
+		return "subscription"
+	if is_numbered_pool_api_provider(raw_rec_prov):
+		return "api_key"
+	if provider_cost_count > 0 and provider_cost_usd is not None:
+		return "api_key"
+	if raw_rec_prov:
+		canon = _normalize_provider(raw_rec_prov)
+		if canon in _API_KEY_ONLY_PROVIDERS:
+			return "api_key"
+	return "unknown"
 
 
 def _infer_provider(
@@ -149,13 +209,15 @@ def _catalog_and_settings_context() -> tuple[dict[str, str], dict[str, str], dic
 	return catalog_providers, settings_providers, subscription_upstreams
 
 
-def settings_model_providers() -> tuple[dict[str, str], dict[str, str]]:
-	"""From enabled models (or legacy direct OAuth) in Jarvis Settings, best-effort:
+def _settings_auth_context() -> tuple[dict[str, str], dict[str, str], set[str]]:
+	"""From enabled models (or legacy direct OAuth/API key) in Jarvis Settings, best-effort:
 	- ``{model_id: provider}``
 	- ``{provider_key: upstream}`` for subscriptions with connected credentials
+	- ``set`` of canonical providers with configured API-key entries
 	"""
 	settings_providers: dict[str, str] = {}
 	subscription_upstreams: dict[str, str] = {}
+	api_key_providers: set[str] = set()
 	try:
 		from jarvis.jarvis.pool_serialize import _model_accounts
 
@@ -181,6 +243,8 @@ def settings_model_providers() -> tuple[dict[str, str], dict[str, str]]:
 						subscription_upstreams.setdefault(prov, upstream or prov)
 			else:
 				prov = _normalize_provider(getattr(m, "provider", ""))
+				if prov != "other":
+					api_key_providers.add(prov)
 				if mid and prov != "other":
 					settings_providers.setdefault(mid, prov)
 
@@ -194,9 +258,19 @@ def settings_model_providers() -> tuple[dict[str, str], dict[str, str]]:
 					if mid:
 						settings_providers.setdefault(mid, prov)
 			elif auth_mode == "api_key" and mid and prov != "other":
+				api_key_providers.add(prov)
 				settings_providers.setdefault(mid, prov)
 	except Exception:
 		frappe.logger("jarvis.usage").warning("usage dashboard settings lookup failed", exc_info=True)
+	return settings_providers, subscription_upstreams, api_key_providers
+
+
+def settings_model_providers() -> tuple[dict[str, str], dict[str, str]]:
+	"""From enabled models (or legacy direct OAuth) in Jarvis Settings, best-effort:
+	- ``{model_id: provider}``
+	- ``{provider_key: upstream}`` for subscriptions with connected credentials
+	"""
+	settings_providers, subscription_upstreams, _ = _settings_auth_context()
 	return settings_providers, subscription_upstreams
 
 
@@ -468,6 +542,7 @@ def _turn_groups(
 		has_msg_provider = False
 
 	has_tu_provider = _tu_has_col("recorded_provider")
+	has_tu_auth_mode = _tu_has_col("recorded_auth_mode")
 	has_reasoning = _tu_has_col("reasoning_tokens") and _tu_has_col("reasoning_reported")
 	has_reasoning_inc = _tu_has_col("reasoning_included_in_output")
 	has_add_reasoning = _tu_has_col("additional_reasoning_tokens")
@@ -574,6 +649,11 @@ def _turn_groups(
 		select_cols.append(provider_expr.as_("recorded_provider"))
 		group_cols.append(provider_expr)
 
+	if has_tu_auth_mode:
+		am_expr = Coalesce(tu.recorded_auth_mode, "")
+		select_cols.append(am_expr.as_("recorded_auth_mode"))
+		group_cols.append(am_expr)
+
 	if has_reasoning:
 		r_rep = tu.reasoning_reported == 1
 		select_cols.append(Sum(Case().when(r_rep, tu.reasoning_tokens).else_(0)).as_("reasoning_tokens"))
@@ -674,11 +754,12 @@ def _turn_groups(
 			group_cols.append(tp_expr)
 
 	if has_provider_cost:
-		pcr = tu.provider_cost_reported == 1
-		select_cols.append(Sum(Case().when(pcr, 1).else_(0)).as_("provider_cost_count"))
-		select_cols.append(
-			Sum(Case().when(pcr, Coalesce(tu.provider_cost_usd, 0)).else_(0)).as_("provider_cost_usd")
-		)
+		pcr = (tu.provider_cost_reported == 1) & tu.provider_cost_usd.notnull()
+		pcr_flag = Case().when(pcr, 1).else_(0)
+		select_cols.append(pcr_flag.as_("has_provider_cost"))
+		select_cols.append(Sum(pcr_flag).as_("provider_cost_count"))
+		select_cols.append(Sum(Case().when(pcr, tu.provider_cost_usd).else_(0)).as_("provider_cost_usd"))
+		group_cols.append(pcr_flag)
 
 	q = q.select(*select_cols).where((tu.day >= start_date) & (tu.day <= end_date))
 	q = _scoped(q, tu, user=user, is_workspace=is_workspace)
@@ -820,6 +901,9 @@ def _empty_bucket() -> dict:
 		"providerReportedCostUsd": None,
 		"providerCostRecords": 0,
 		"turns": 0,
+		"apiKeyTurns": 0,
+		"apiEstimatedTurns": 0,
+		"subscriptionTurns": 0,
 		"interactiveTurns": 0,
 		"auxiliaryOperations": 0,
 		"toolCalls": 0,
@@ -838,6 +922,8 @@ def _accumulate(
 	partial_component: bool = False,
 	provider_cost: Decimal | float | None = None,
 	provider_cost_turns: int = 0,
+	auth_mode: str = "unknown",
+	eligible_for_estimate: bool = False,
 ) -> None:
 	"""Add one (day, model, agent, provider, rate) group to ``bucket`` using exact Decimal sums."""
 	turns = int(row.get("turns") or 0)
@@ -866,19 +952,25 @@ def _accumulate(
 		bucket["includedReasoningTokens"] += inc_r
 		bucket["additionalReasoningTokens"] += add_r
 	bucket["turns"] += turns
+	if auth_mode == "api_key":
+		bucket["apiKeyTurns"] += turns
+	elif auth_mode == "subscription":
+		bucket["subscriptionTurns"] += turns
 	bucket["interactiveTurns"] += inter_turns
 	bucket["auxiliaryOperations"] += aux_turns
 	bucket["toolCalls"] += int(row.get("tool_calls") or 0)
 	bucket["missingUsageTurns"] += int(row.get("missing_turns") or 0)
 	bucket["estimatedOutputTurns"] += int(row.get("estimated_turns") or 0)
-	if cost is not None:
-		cost_dec = cost if isinstance(cost, Decimal) else Decimal(str(cost))
-		prev = bucket["estimatedCostUsd"]
-		bucket["estimatedCostUsd"] = cost_dec if prev is None else (prev + cost_dec)
-		if partial_component:
-			bucket["partialCostRecords"] += turns
-	else:
-		bucket["unpricedRecords"] += turns
+	if eligible_for_estimate:
+		bucket["apiEstimatedTurns"] += turns
+		if cost is not None:
+			cost_dec = cost if isinstance(cost, Decimal) else Decimal(str(cost))
+			prev = bucket["estimatedCostUsd"]
+			bucket["estimatedCostUsd"] = cost_dec if prev is None else (prev + cost_dec)
+			if partial_component:
+				bucket["partialCostRecords"] += turns
+		else:
+			bucket["unpricedRecords"] += turns
 	if provider_cost is not None:
 		pc_dec = provider_cost if isinstance(provider_cost, Decimal) else Decimal(str(provider_cost))
 		prev_pc = bucket["providerReportedCostUsd"]
@@ -916,10 +1008,11 @@ def _finalize_bucket(
 	prov_cost_dec = bucket["providerReportedCostUsd"]
 	prov_cost = round(float(prov_cost_dec), 6) if prov_cost_dec is not None else None
 	turns = bucket["turns"]
+	api_est_turns = bucket["apiEstimatedTurns"]
 	unpriced = bucket["unpricedRecords"]
 	partial_comp = bucket["partialCostRecords"]
-	priced = max(0, turns - unpriced)
-	if turns == 0:
+	priced = max(0, api_est_turns - unpriced)
+	if api_est_turns == 0:
 		cost_status = "none"
 	elif est_cost is None:
 		cost_status = "unavailable"
@@ -944,6 +1037,9 @@ def _finalize_bucket(
 		"estimatedCostUsd": est_cost,
 		"providerReportedCostUsd": prov_cost,
 		"providerCostRecords": bucket["providerCostRecords"],
+		"apiKeyTurns": bucket["apiKeyTurns"],
+		"apiEstimatedTurns": api_est_turns,
+		"subscriptionTurns": bucket["subscriptionTurns"],
 		"costStatus": cost_status,
 		"userMessages": user_messages,
 		"assistantMessages": assistant_messages,
@@ -1042,6 +1138,7 @@ def build_usage_dashboard(
 		}
 
 	catalog_providers, settings_providers, subscription_upstreams = _catalog_and_settings_context()
+	_, _, api_key_providers = _settings_auth_context()
 	try:
 		from jarvis import admin_client
 
@@ -1054,12 +1151,18 @@ def build_usage_dashboard(
 	provider_daily_buckets: dict[tuple[str, str], dict] = {}
 	model_buckets: dict[tuple[str, str], dict] = {}
 	agent_buckets: dict[str, dict] = {}
+
+	api_totals_bucket = _empty_bucket()
+	api_daily_buckets = {
+		(start_date + timedelta(days=i)).isoformat(): _empty_bucket() for i in range(days_count)
+	}
+	api_provider_daily_buckets: dict[tuple[str, str], dict] = {}
+	api_model_buckets: dict[tuple[str, str], dict] = {}
 	first_at: datetime | None = None
 	last_at: datetime | None = None
 
 	has_historical_rates = False
 	has_fallback_rates = False
-	references = _openrouter_references(catalog_list)
 	has_reference_rates = False
 	has_current_rate_estimates = False
 	has_provider_reported_cost = False
@@ -1094,7 +1197,9 @@ def build_usage_dashboard(
 		turns_in_group = int(r.get("turns") or 0)
 		cache_ttl = str(r.get("cache_ttl") or "").strip()[:16]
 
-		# Keep provider-reported USD cost completely separate from API-equivalent estimates
+		# Keep provider-reported USD cost completely separate from API-equivalent estimates.
+		# Estimate API cost ONLY for API-key executions where trusted provider-reported cost
+		# is unavailable. Subscription usage must never show estimated API costs.
 		provider_cost_count = int(r.get("provider_cost_count") or 0)
 		provider_cost_dec: Decimal | None = None
 		provider_cost_turns = 0
@@ -1103,118 +1208,114 @@ def build_usage_dashboard(
 			provider_cost_turns = provider_cost_count
 			has_provider_reported_cost = True
 
-		snap_currency = str(r.get("price_currency") or "USD").strip().upper() or "USD"
-		approx_lc = False
-		# Reconciliation retains the original source/rates for audit but clears
-		# pricing_recorded when the corrected request no longer fits those rates.
-		repriced = not r.get("pricing_recorded") and r.get("price_source") in (
-			"catalog",
-			"gateway",
-			"custom",
-			"free",
+		auth_mode = _infer_auth_mode(
+			r,
+			provider_cost_count=provider_cost_count,
+			provider_cost_usd=provider_cost_dec,
 		)
-		single_turn_in = (t_in + c_read + c_write) if turns_in_group <= 1 else 0
-		if r.get("pricing_recorded"):
-			has_in = r.get("has_input_price")
-			has_out = r.get("has_output_price")
-			has_cr = r.get("has_cache_read_price")
-			has_cw = r.get("has_cache_write_price")
-			has_rr = r.get("has_reasoning_price")
-			snap_in = None if has_in == 0 else pricing._to_dec(r.get("input_price_per_1m"))
-			snap_out = None if has_out == 0 else pricing._to_dec(r.get("output_price_per_1m"))
-			snap_cr = None if has_cr == 0 else pricing._to_dec(r.get("cache_read_price_per_1m"))
-			snap_cw = None if has_cw == 0 else pricing._to_dec(r.get("cache_write_price_per_1m"))
-			snap_rr = None if has_rr == 0 else pricing._to_dec(r.get("reasoning_price_per_1m"))
-			snap_src = str(r.get("price_source") or "snapshot").strip() or "snapshot"
-			tier_unpriced = r.get("service_tier_priced") == 0
-			is_free_snap = snap_src == "free"
-			if snap_in is not None or snap_out is not None or snap_rr is not None:
-				if snap_in is not None:
-					snap_cr, snap_cw = pricing._apply_provider_cache_rules(
-						provider, model_id, snap_in, snap_cr, snap_cw, cache_ttl=cache_ttl
+		eligible_for_estimate = auth_mode == "api_key" and provider_cost_dec is None
+
+		cost_dec: Decimal | None = None
+		partial_comp = False
+		if eligible_for_estimate:
+			snap_currency = str(r.get("price_currency") or "USD").strip().upper() or "USD"
+			approx_lc = False
+			# Reconciliation retains the original source/rates for audit but clears
+			# pricing_recorded when the corrected request no longer fits those rates.
+			repriced = not r.get("pricing_recorded") and r.get("price_source") in (
+				"catalog",
+				"gateway",
+				"custom",
+				"free",
+			)
+			single_turn_in = (t_in + c_read + c_write) if turns_in_group <= 1 else 0
+			if r.get("pricing_recorded"):
+				has_in = r.get("has_input_price")
+				has_out = r.get("has_output_price")
+				has_cr = r.get("has_cache_read_price")
+				has_cw = r.get("has_cache_write_price")
+				has_rr = r.get("has_reasoning_price")
+				snap_in = None if has_in == 0 else pricing._to_dec(r.get("input_price_per_1m"))
+				snap_out = None if has_out == 0 else pricing._to_dec(r.get("output_price_per_1m"))
+				snap_cr = None if has_cr == 0 else pricing._to_dec(r.get("cache_read_price_per_1m"))
+				snap_cw = None if has_cw == 0 else pricing._to_dec(r.get("cache_write_price_per_1m"))
+				snap_rr = None if has_rr == 0 else pricing._to_dec(r.get("reasoning_price_per_1m"))
+				snap_src = str(r.get("price_source") or "snapshot").strip() or "snapshot"
+				tier_unpriced = r.get("service_tier_priced") == 0
+				is_free_snap = snap_src == "free"
+				if snap_in is not None or snap_out is not None or snap_rr is not None:
+					if snap_in is not None:
+						snap_cr, snap_cw = pricing._apply_provider_cache_rules(
+							provider, model_id, snap_in, snap_cr, snap_cw, cache_ttl=cache_ttl
+						)
+					rates = pricing.ModelRates(
+						provider=provider,
+						model_id=model_id,
+						input_per_1m=snap_in,
+						output_per_1m=snap_out,
+						cache_read_per_1m=snap_cr,
+						cache_write_per_1m=snap_cw,
+						reasoning_per_1m=snap_rr,
+						currency=snap_currency,
+						source=snap_src,
+						is_free=is_free_snap,
+						service_tier=str(r.get("service_tier") or ""),
+						service_tier_unpriced=tier_unpriced,
+						cache_ttl=cache_ttl,
 					)
-				rates = pricing.ModelRates(
-					provider=provider,
-					model_id=model_id,
-					input_per_1m=snap_in,
-					output_per_1m=snap_out,
-					cache_read_per_1m=snap_cr,
-					cache_write_per_1m=snap_cw,
-					reasoning_per_1m=snap_rr,
-					currency=snap_currency,
-					source=snap_src,
-					is_free=is_free_snap,
-					service_tier=str(r.get("service_tier") or ""),
-					service_tier_unpriced=tier_unpriced,
-					cache_ttl=cache_ttl,
-				)
-				has_historical_rates = True
+					has_historical_rates = True
+				else:
+					rates = pricing.ModelRates(
+						provider=provider, model_id=model_id, input_per_1m=None, output_per_1m=None
+					)
 			else:
-				rates = pricing.ModelRates(
-					provider=provider, model_id=model_id, input_per_1m=None, output_per_1m=None
+				# Single-turn legacy rows know exact per-request input; multi-turn un-snapshotted
+				# groups must NOT average across a long-context boundary (e.g. 20k + 160k != 2x90k).
+				rates = pricing.resolve_model_pricing(
+					model_id,
+					provider=provider,
+					service_tier=str(r.get("service_tier") or ""),
+					cache_ttl=cache_ttl,
+					input_tokens=single_turn_in,
+					catalog=catalog_list,
 				)
-		else:
-			# Single-turn legacy rows know exact per-request input; multi-turn un-snapshotted
-			# groups must NOT average across a long-context boundary (e.g. 20k + 160k != 2x90k).
-			rates = pricing.resolve_model_pricing(
-				model_id,
-				provider=provider,
-				service_tier=str(r.get("service_tier") or ""),
-				cache_ttl=cache_ttl,
-				input_tokens=single_turn_in,
-				catalog=catalog_list,
-			)
-			if rates.is_priced:
-				if rates.source == "fallback":
-					has_fallback_rates = True
-				elif rates.source in ("catalog", "gateway", "custom"):
-					has_current_rate_estimates = True
+				if rates.is_priced:
+					if rates.source == "fallback":
+						has_fallback_rates = True
+					elif rates.source in ("catalog", "gateway", "custom"):
+						has_current_rate_estimates = True
 
-		if provider == "openai" and not rates.is_priced and model_id in references and snap_currency == "USD":
-			reference = pricing._catalog_entry_to_rates(
-				provider,
-				{**references[model_id], "model_id": model_id},
-				input_tokens=single_turn_in,
-				service_tier=str(r.get("service_tier") or ""),
-				cache_ttl=cache_ttl,
-				source="openrouter_reference",
-			)
-			if reference is not None:
-				rates = reference
+			if (
+				rates.has_long_context_tier
+				and turns_in_group > 1
+				and (t_in + c_read + c_write) > rates.long_context_threshold
+			):
+				approx_lc = True
+				has_approximate_long_context = True
 
-		if (
-			rates.has_long_context_tier
-			and turns_in_group > 1
-			and (t_in + c_read + c_write) > rates.long_context_threshold
-		):
-			approx_lc = True
-			has_approximate_long_context = True
+			if rates.service_tier_unpriced:
+				has_unpriced_service_tiers = True
 
-		if rates.service_tier_unpriced:
-			has_unpriced_service_tiers = True
+			if rates.is_priced and rates.currency != "USD":
+				non_usd_currencies.add(rates.currency)
+				cost_dec = None
+				partial_comp = False
+			else:
+				bd = pricing.calculate_cost_decimal(
+					uncached_input=t_in,
+					output=t_out,
+					cache_read=c_read,
+					cache_write=c_write,
+					reasoning_tokens=r_tok,
+					additional_reasoning_tokens=add_r if r.get("reasoning_reported") else 0,
+					reasoning_included_in_output=r_inc_arg,
+					rates=rates,
+				)
+				cost_dec = bd.total_cost
+				partial_comp = bd.partial_component or approx_lc or repriced
 
-		if rates.is_priced and rates.currency != "USD":
-			non_usd_currencies.add(rates.currency)
-			cost_dec: Decimal | None = None
-			partial_comp = False
-		else:
-			bd = pricing.calculate_cost_decimal(
-				uncached_input=t_in,
-				output=t_out,
-				cache_read=c_read,
-				cache_write=c_write,
-				reasoning_tokens=r_tok,
-				additional_reasoning_tokens=add_r if r.get("reasoning_reported") else 0,
-				reasoning_included_in_output=r_inc_arg,
-				rates=rates,
-			)
-			cost_dec = bd.total_cost
-			partial_comp = bd.partial_component or approx_lc or repriced
-
-		if cost_dec is not None and rates.source == "openrouter_reference":
-			has_reference_rates = True
-		if cost_dec is None and model_id != usage.POOL_VIRTUAL_MODEL:
-			unpriced_model_keys.add((provider, model_id))
+			if cost_dec is None and model_id != usage.POOL_VIRTUAL_MODEL:
+				unpriced_model_keys.add((provider, model_id))
 
 		for bucket in (
 			totals_bucket,
@@ -1230,7 +1331,26 @@ def build_usage_dashboard(
 				partial_component=partial_comp,
 				provider_cost=provider_cost_dec,
 				provider_cost_turns=provider_cost_turns,
+				auth_mode=auth_mode,
+				eligible_for_estimate=eligible_for_estimate,
 			)
+		if auth_mode == "api_key":
+			for api_bucket in (
+				api_totals_bucket,
+				api_daily_buckets.setdefault(d_str, _empty_bucket()),
+				api_provider_daily_buckets.setdefault((d_str, provider), _empty_bucket()),
+				api_model_buckets.setdefault((provider, model_id), _empty_bucket()),
+			):
+				_accumulate(
+					api_bucket,
+					r,
+					cost_dec,
+					partial_component=partial_comp,
+					provider_cost=provider_cost_dec,
+					provider_cost_turns=provider_cost_turns,
+					auth_mode=auth_mode,
+					eligible_for_estimate=eligible_for_estimate,
+				)
 		if r.first_at:
 			first = frappe.utils.get_datetime(r.first_at)
 			first_at = first if first_at is None or first < first_at else first_at
@@ -1274,7 +1394,11 @@ def build_usage_dashboard(
 	total_cost = totals["estimatedCostUsd"]
 	total_non_cache = max(0, totals["processedTokens"] - (totals["cachedInput"] or 0))
 	all_priced = (
-		totals["unpricedRecords"] == 0
+		totals["subscriptionTurns"] == 0
+		and totals["providerCostRecords"] == 0
+		and totals["apiEstimatedTurns"] > 0
+		and totals["apiEstimatedTurns"] == totals["turns"]
+		and totals["unpricedRecords"] == 0
 		and totals["costStatus"] == "complete"
 		and total_cost is not None
 		and total_cost > 0
@@ -1315,6 +1439,11 @@ def build_usage_dashboard(
 				"cachedInput": fin["cachedInput"],
 				"cacheCreation": fin["cacheCreation"],
 				"estimatedCostUsd": fin["estimatedCostUsd"],
+				"providerReportedCostUsd": fin["providerReportedCostUsd"],
+				"providerCostRecords": fin["providerCostRecords"],
+				"apiKeyTurns": fin["apiKeyTurns"],
+				"apiEstimatedTurns": fin["apiEstimatedTurns"],
+				"subscriptionTurns": fin["subscriptionTurns"],
 				"costStatus": fin["costStatus"],
 				"unpricedRecords": fin["unpricedRecords"],
 			}
@@ -1349,6 +1478,50 @@ def build_usage_dashboard(
 		fin["share"] = _share(fin)
 		agents.append(fin)
 
+	api_totals = _finalize_bucket(api_totals_bucket, user_messages=None, assistant_messages=None)
+	api_daily = []
+	for d_iso in sorted(api_daily_buckets):
+		fin = _finalize_bucket(api_daily_buckets[d_iso], user_messages=None, assistant_messages=None)
+		fin["date"] = d_iso
+		api_daily.append(fin)
+
+	api_provider_daily = []
+	for (d_iso, provider), b in sorted(api_provider_daily_buckets.items()):
+		fin = _finalize_bucket(b)
+		api_provider_daily.append(
+			{
+				"date": d_iso,
+				"provider": provider,
+				"processedTokens": fin["processedTokens"],
+				"displayedTokens": fin["displayedTokens"],
+				"cachedInput": fin["cachedInput"],
+				"cacheCreation": fin["cacheCreation"],
+				"estimatedCostUsd": fin["estimatedCostUsd"],
+				"providerReportedCostUsd": fin["providerReportedCostUsd"],
+				"providerCostRecords": fin["providerCostRecords"],
+				"apiKeyTurns": fin["apiKeyTurns"],
+				"apiEstimatedTurns": fin["apiEstimatedTurns"],
+				"subscriptionTurns": fin["subscriptionTurns"],
+				"costStatus": fin["costStatus"],
+				"unpricedRecords": fin["unpricedRecords"],
+			}
+		)
+
+	api_models = []
+	for (provider, model_id), b in api_model_buckets.items():
+		fin = _finalize_bucket(b)
+		fin.update(provider=provider, model=model_id)
+		api_models.append(fin)
+
+	api_section = {
+		"totals": api_totals,
+		"daily": api_daily,
+		"providerDaily": api_provider_daily,
+		"models": _ranked(api_models),
+		"providers": sorted({p for (_, p) in api_provider_daily_buckets}),
+		"hasReportedCost": api_totals["providerReportedCostUsd"] is not None,
+	}
+
 	# Echo the agent filter only when it names an agent this scope actually has: never the
 	# raw request value.
 	known_agent_ids = {a["id"] for a in available_agents}
@@ -1375,7 +1548,7 @@ def build_usage_dashboard(
 		"hasCache": totals["cachedInput"] is not None,
 	}
 	pricing_meta = {
-		"basis": "api_equivalent",
+		"basis": "api_key_only",
 		"currency": "USD",
 		"hasHistoricalRates": has_historical_rates,
 		"hasFallbackRates": has_fallback_rates,
@@ -1389,7 +1562,13 @@ def build_usage_dashboard(
 		"nonUsdCurrencies": sorted(non_usd_currencies),
 		"pricedRecords": totals["pricedRecords"],
 		"unpricedRecords": totals["unpricedRecords"],
-		"coverage": round(totals["pricedRecords"] / totals["turns"], 4) if totals["turns"] > 0 else None,
+		"apiKeyTurns": totals["apiKeyTurns"],
+		"apiEstimatedTurns": totals["apiEstimatedTurns"],
+		"subscriptionTurns": totals["subscriptionTurns"],
+		"hasMixedAuthModes": totals["apiKeyTurns"] > 0 and totals["subscriptionTurns"] > 0,
+		"coverage": round(totals["pricedRecords"] / totals["apiEstimatedTurns"], 4)
+		if totals["apiEstimatedTurns"] > 0
+		else None,
 	}
 
 	return {
@@ -1400,6 +1579,7 @@ def build_usage_dashboard(
 		"agentUnavailable": agent_unavailable,
 		"availableAgents": available_agents,
 		"subscriptionProviders": sorted(subscription_upstreams),
+		"apiKeyProviders": sorted(api_key_providers),
 		**({"apiBalanceProviders": api_balance_providers} if can_workspace else {}),
 		"startDate": start_str,
 		"endDate": end_str,
@@ -1416,6 +1596,7 @@ def build_usage_dashboard(
 		"providerDaily": provider_daily,
 		"models": _ranked(models),
 		"agents": _ranked(agents),
+		"apiKey": api_section,
 		**({"skills": skills} if skills else {}),
 		**({"skillsMeta": skills_meta} if skills_meta else {}),
 	}

@@ -74,6 +74,8 @@ GATED_ENDPOINTS = [
 	# needs an existing user so Administrator gets past the gate into the body
 	# (Administrator always exists) rather than tripping the unknown_user guard.
 	("jarvis.chat.user_settings_api", "admin_list_user_usage", {}),
+	("jarvis.chat.user_settings_api", "admin_get_user_usage_report", {"user": "Administrator"}),
+	("jarvis.chat.user_settings_api", "admin_reset_user_tokens", {"user": "Administrator"}),
 	(
 		"jarvis.chat.user_settings_api",
 		"admin_set_user_limit",

@@ -273,6 +273,8 @@ export const logCapabilityPick = (title) => call(US + "log_capability_pick", { t
 // Jarvis Admin (or System Manager) only — server re-checks independently of
 // the client's window.is_jarvis_admin gate.
 export const adminListUserUsage = () => call(US + "admin_list_user_usage");
+export const adminGetUserUsageReport = (user, period = "30d") =>
+	call(US + "admin_get_user_usage_report", { user, period });
 // limitPeriod: "All time" | "Daily" | "Weekly" | "Monthly"; omitted = unchanged.
 // Switching it restarts the user's window server-side.
 export const adminSetUserLimit = (user, monthlyTokenLimit, limitPeriod) =>
@@ -286,6 +288,11 @@ export const adminSetUserModelLimit = (user, model, monthlyTokenLimit) =>
 		user,
 		model,
 		monthly_token_limit: monthlyTokenLimit,
+	});
+export const adminResetUserTokens = (user, model = "") =>
+	call(US + "admin_reset_user_tokens", {
+		user,
+		...(model ? { model } : {}),
 	});
 export const adminSyncUsage = () => call(US + "admin_sync_usage");
 

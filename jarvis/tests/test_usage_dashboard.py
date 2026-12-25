@@ -102,11 +102,33 @@ class TestUsageDashboard(FrappeTestCase):
 			return usage_dashboard.build_usage_dashboard(user=user, **kw)
 
 	def test_totals_add_up_turns_in_sql_groups(self):
-		_turn(USER_A, tokens_in=1_000_000, tokens_out=100_000, cache_read=2_000_000, cache_reported=1)
-		_turn(USER_A, tokens_in=1_000_000, tokens_out=100_000, tokens_out_estimated=1)
+		if not frappe.db.has_column(TURN_USAGE, "recorded_auth_mode"):
+			self.skipTest("Turn Usage schema has no recorded_auth_mode column")
+		_turn(
+			USER_A,
+			recorded_auth_mode="api_key",
+			tokens_in=1_000_000,
+			tokens_out=100_000,
+			cache_read=2_000_000,
+			cache_reported=1,
+		)
+		_turn(
+			USER_A,
+			recorded_auth_mode="api_key",
+			tokens_in=1_000_000,
+			tokens_out=100_000,
+			tokens_out_estimated=1,
+		)
 		# A cache figure on a turn that did not report cache use is ignored.
-		_turn(USER_A, tokens_in=0, tokens_out=0, cache_read=9_999_999, cache_reported=0)
-		_turn(USER_B, tokens_in=5_000_000, tokens_out=0)
+		_turn(
+			USER_A,
+			recorded_auth_mode="api_key",
+			tokens_in=0,
+			tokens_out=0,
+			cache_read=9_999_999,
+			cache_reported=0,
+		)
+		_turn(USER_B, recorded_auth_mode="api_key", tokens_in=5_000_000, tokens_out=0)
 
 		totals = self._build()["totals"]
 
@@ -120,10 +142,52 @@ class TestUsageDashboard(FrappeTestCase):
 		self.assertAlmostEqual(totals["estimatedCostUsd"], 6.0 + 3.0 + 0.6, places=6)
 
 	def test_cost_is_null_for_unpriced_models(self):
-		_turn(USER_A, model="mystery-model", tokens_in=100, tokens_out=10)
+		if not frappe.db.has_column(TURN_USAGE, "recorded_auth_mode"):
+			self.skipTest("Turn Usage schema has no recorded_auth_mode column")
+		_turn(USER_A, model="mystery-model", recorded_auth_mode="api_key", tokens_in=100, tokens_out=10)
 		result = self._build()
 		self.assertIsNone(result["totals"]["estimatedCostUsd"])
 		self.assertEqual(result["totals"]["unpricedRecords"], 1)
+
+	def test_reported_cost_coverage_requires_a_recorded_amount(self):
+		if not all(
+			frappe.db.has_column(TURN_USAGE, column)
+			for column in ("provider_cost_reported", "provider_cost_usd")
+		):
+			self.skipTest("Turn Usage schema has no provider cost columns")
+		_turn(USER_A, model="reported-zero", provider_cost_reported=1, provider_cost_usd=0)
+		_turn(USER_A, model="reported", provider_cost_reported=1, provider_cost_usd=0.25)
+		_turn(USER_A, model="unreported", provider_cost_reported=0, provider_cost_usd=1)
+
+		col_info = frappe.db.sql(
+			"""
+			SELECT IS_NULLABLE
+			FROM information_schema.columns
+			WHERE table_schema = DATABASE()
+			  AND table_name = %s
+			  AND column_name = 'provider_cost_usd'
+			""",
+			(f"tab{TURN_USAGE}",),
+		)
+		can_be_null = bool(col_info and col_info[0][0] == "YES")
+		if can_be_null:
+			_turn(USER_A, model="missing", provider_cost_reported=1)
+			frappe.db.set_value(
+				TURN_USAGE,
+				{"user": USER_A, "model": "missing", "session_key": ["like", f"{KEY_PREFIX}%"]},
+				{"provider_cost_usd": None},
+				update_modified=False,
+			)
+
+		result = self._build()
+		totals = result["totals"]
+		self.assertEqual(totals["providerCostRecords"], 2)
+		self.assertEqual(totals["providerReportedCostUsd"], 0.25)
+		models = {row["model"]: row for row in result["models"]}
+		self.assertEqual(models["reported-zero"]["providerReportedCostUsd"], 0)
+		if can_be_null:
+			self.assertIsNone(models["missing"]["providerReportedCostUsd"])
+		self.assertIsNone(models["unreported"]["providerReportedCostUsd"])
 
 	def test_daily_rows_cover_the_whole_window(self):
 		_turn(USER_A, day=add_days(today(), -2), tokens_in=10)
@@ -302,11 +366,29 @@ class TestUsageDashboard(FrappeTestCase):
 		self.assertEqual({a["id"] for a in result["availableAgents"]}, {"full"})
 
 	def test_multi_provider_and_unknown_models_keep_usage_and_distinguish_free_vs_unpriced(self):
-		_turn(USER_A, model="claude-sonnet-4", tokens_in=1_000_000, tokens_out=0)  # priced: $3.00
+		if not frappe.db.has_column(TURN_USAGE, "recorded_auth_mode"):
+			self.skipTest("Turn Usage schema has no recorded_auth_mode column")
 		_turn(
-			USER_A, model="openrouter/llama-3.3:free", tokens_in=50_000, tokens_out=10_000
+			USER_A,
+			model="claude-sonnet-4",
+			recorded_auth_mode="api_key",
+			tokens_in=1_000_000,
+			tokens_out=0,
+		)  # priced: $3.00
+		_turn(
+			USER_A,
+			model="openrouter/llama-3.3:free",
+			recorded_auth_mode="api_key",
+			tokens_in=50_000,
+			tokens_out=10_000,
 		)  # explicit free: $0.00
-		_turn(USER_A, model="custom-unpriced-7b", tokens_in=400_000, tokens_out=100_000)  # unpriced: None
+		_turn(
+			USER_A,
+			model="custom-unpriced-7b",
+			recorded_auth_mode="api_key",
+			tokens_in=400_000,
+			tokens_out=100_000,
+		)  # unpriced: None
 
 		result = self._build()
 		# Total tokens include all models regardless of pricing: 1M + 60k + 500k = 1.56M
@@ -329,7 +411,11 @@ class TestUsageDashboard(FrappeTestCase):
 		self.assertTrue(all(0.0 <= m["share"] <= 1.0 for m in result["models"]))
 
 	def test_local_ollama_model_without_pricing_is_unpriced(self):
-		_turn(USER_A, model="llama3.3:latest", tokens_in=10_000, tokens_out=2_000)
+		if not frappe.db.has_column(TURN_USAGE, "recorded_auth_mode"):
+			self.skipTest("Turn Usage schema has no recorded_auth_mode column")
+		_turn(
+			USER_A, model="llama3.3:latest", recorded_auth_mode="api_key", tokens_in=10_000, tokens_out=2_000
+		)
 		with patch.object(
 			usage_dashboard,
 			"_catalog_and_settings_context",
@@ -343,7 +429,15 @@ class TestUsageDashboard(FrappeTestCase):
 		self.assertIsNone(result["models"][0]["estimatedCostUsd"])
 
 	def test_explicitly_free_model_is_zero_cost(self):
-		_turn(USER_A, model="meta-llama/llama-3.3-70b-instruct:free", tokens_in=10_000, tokens_out=2_000)
+		if not frappe.db.has_column(TURN_USAGE, "recorded_auth_mode"):
+			self.skipTest("Turn Usage schema has no recorded_auth_mode column")
+		_turn(
+			USER_A,
+			model="meta-llama/llama-3.3-70b-instruct:free",
+			recorded_auth_mode="api_key",
+			tokens_in=10_000,
+			tokens_out=2_000,
+		)
 		with patch.object(
 			usage_dashboard,
 			"_catalog_and_settings_context",
@@ -441,3 +535,492 @@ class TestUsageDashboard(FrappeTestCase):
 		self.assertTrue(meta["truncated"])
 		self.assertEqual(meta["totalSkills"], 51)
 		self.assertEqual(meta["totalToolCalls"], 100)
+
+
+class TestUsageDashboardAuthModeRegression(FrappeTestCase):
+	"""Regression coverage for credential-based cost separation (API-only, subscription-only,
+	mixed usage, missing pricing, and immutable execution credential attribution)."""
+
+	def setUp(self):
+		self._orig_user = frappe.session.user
+		frappe.set_user("Administrator")
+		_ensure_user(USER_A)
+		self.catalog = [
+			{
+				"provider_id": "anthropic",
+				"models": [
+					{
+						"model_id": "claude-sonnet-4-6",
+						"tier": "api_key",
+						"input_price_per_1m_usd": 3.0,
+						"output_price_per_1m_usd": 15.0,
+					}
+				],
+			},
+			{
+				"provider_id": "openai",
+				"models": [
+					{
+						"model_id": "gpt-4o",
+						"tier": "api_key",
+						"input_price_per_1m_usd": 2.5,
+						"output_price_per_1m_usd": 10.0,
+					},
+					{
+						"model_id": "gpt-5.6-sol",
+						"tier": "subscription",
+						"input_price_per_1m_usd": 0,
+						"output_price_per_1m_usd": 0,
+					},
+				],
+			},
+			{
+				"provider_id": "openrouter",
+				"models": [
+					{
+						"model_id": "openai/gpt-5.6-sol",
+						"tier": "api_key",
+						"input_price_per_1m_usd": 2.0,
+						"output_price_per_1m_usd": 10.0,
+					}
+				],
+			},
+		]
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.set_user(self._orig_user)
+
+	def _build_with_groups(self, rows: list[frappe._dict], *, settings_providers=None) -> dict:
+		d0 = today()
+		with (
+			patch.object(usage_dashboard, "_turn_groups", return_value=rows),
+			patch.object(
+				usage_dashboard, "_available_agents", return_value=[{"id": "full", "label": "Main"}]
+			),
+			patch.object(usage_dashboard, "_messages_by_day", return_value=({d0: len(rows)}, {})),
+			patch.object(usage_dashboard, "_skill_breakdown", return_value=([], None)),
+			patch.object(usage_dashboard, "_collection_bounds", return_value=(None, None)),
+			patch.object(
+				usage_dashboard,
+				"_catalog_and_settings_context",
+				return_value=({}, settings_providers or {}, {}),
+			),
+			patch("jarvis.admin_client.get_model_catalog", return_value=self.catalog),
+			patch.object(usage_dashboard, "has_jarvis_admin_access", return_value=False),
+		):
+			return usage_dashboard.build_usage_dashboard(user=USER_A, period="7d")
+
+	def test_api_only_reported_vs_estimated_never_combined(self):
+		d0 = today()
+		rows = [
+			# API-key turn with trusted provider-reported cost ($0.42)
+			frappe._dict(
+				day=d0,
+				model="anthropic/claude-sonnet-4-6",
+				profile_agent_id="",
+				recorded_provider="openrouter",
+				recorded_auth_mode="api_key",
+				turns=1,
+				tokens_in=100_000,
+				tokens_out=20_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+				provider_cost_count=1,
+				provider_cost_usd=0.42,
+			),
+			# API-key turn without provider-reported cost -> estimated ($3/1M * 1M + $15/1M * 100k = $4.50)
+			frappe._dict(
+				day=d0,
+				model="claude-sonnet-4-6",
+				profile_agent_id="",
+				recorded_provider="anthropic",
+				recorded_auth_mode="api_key",
+				turns=1,
+				tokens_in=1_000_000,
+				tokens_out=100_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+				provider_cost_count=0,
+				provider_cost_usd=None,
+			),
+		]
+		dash = self._build_with_groups(rows)
+		totals = dash["totals"]
+		self.assertAlmostEqual(totals["providerReportedCostUsd"], 0.42, places=6)
+		self.assertEqual(totals["providerCostRecords"], 1)
+		self.assertAlmostEqual(totals["estimatedCostUsd"], 4.5, places=6)
+		self.assertEqual(totals["apiKeyTurns"], 2)
+		self.assertEqual(totals["apiEstimatedTurns"], 1)
+		self.assertEqual(totals["costStatus"], "complete")
+		self.assertEqual(totals["processedTokens"], 1_220_000)
+
+	def test_api_only_all_reported_cost_hides_estimated_cost(self):
+		d0 = today()
+		rows = [
+			frappe._dict(
+				day=d0,
+				model="openai/gpt-5.6-sol",
+				profile_agent_id="",
+				recorded_provider="openrouter",
+				recorded_auth_mode="api_key",
+				turns=2,
+				tokens_in=500_000,
+				tokens_out=50_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+				provider_cost_count=2,
+				provider_cost_usd=1.25,
+			)
+		]
+		dash = self._build_with_groups(rows)
+		totals = dash["totals"]
+		self.assertAlmostEqual(totals["providerReportedCostUsd"], 1.25, places=6)
+		self.assertIsNone(totals["estimatedCostUsd"])
+		self.assertEqual(totals["apiEstimatedTurns"], 0)
+		self.assertEqual(totals["costStatus"], "none")
+
+	def test_subscription_only_never_shows_estimated_api_cost(self):
+		d0 = today()
+		rows = [
+			frappe._dict(
+				day=d0,
+				model="claude-sonnet-4-6",
+				profile_agent_id="",
+				recorded_provider="anthropic",
+				recorded_auth_mode="subscription",
+				turns=3,
+				tokens_in=500_000,
+				tokens_out=100_000,
+				cache_read=200_000,
+				cache_write=0,
+				cache_reported=1,
+			),
+			frappe._dict(
+				day=d0,
+				model="gpt-4o",
+				profile_agent_id="",
+				recorded_provider="openai",
+				recorded_auth_mode="subscription",
+				turns=2,
+				tokens_in=200_000,
+				tokens_out=50_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+			),
+		]
+		# Even if current settings point those models to api_key, historical subscription
+		# attribution must never emit estimated API costs.
+		dash = self._build_with_groups(
+			rows, settings_providers={"claude-sonnet-4-6": "anthropic", "gpt-4o": "openai"}
+		)
+		totals = dash["totals"]
+		self.assertIsNone(totals["estimatedCostUsd"])
+		self.assertIsNone(totals["providerReportedCostUsd"])
+		self.assertEqual(totals["costStatus"], "none")
+		self.assertEqual(totals["subscriptionTurns"], 5)
+		self.assertEqual(totals["apiKeyTurns"], 0)
+		self.assertEqual(totals["apiEstimatedTurns"], 0)
+		self.assertEqual(totals["unpricedRecords"], 0)
+		self.assertEqual(totals["displayedTokens"], 850_000)
+		self.assertEqual(totals["processedTokens"], 1_050_000)
+
+	def test_mixed_subscription_and_api_prices_only_api_and_keeps_combined_tokens(self):
+		d0 = today()
+		rows = [
+			# Same model on Claude Pro subscription -> $0 estimated / excluded from cost
+			frappe._dict(
+				day=d0,
+				model="claude-sonnet-4-6",
+				profile_agent_id="",
+				recorded_provider="anthropic",
+				recorded_auth_mode="subscription",
+				turns=4,
+				tokens_in=1_000_000,
+				tokens_out=200_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+			),
+			# Same model on Anthropic API key -> $3.00 + $1.50 = $4.50
+			frappe._dict(
+				day=d0,
+				model="claude-sonnet-4-6",
+				profile_agent_id="",
+				recorded_provider="anthropic",
+				recorded_auth_mode="api_key",
+				turns=1,
+				tokens_in=1_000_000,
+				tokens_out=100_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+			),
+			# ChatGPT Pro subscription -> excluded from cost
+			frappe._dict(
+				day=d0,
+				model="gpt-4o",
+				profile_agent_id="role-hr",
+				recorded_provider="openai",
+				recorded_auth_mode="subscription",
+				turns=2,
+				tokens_in=400_000,
+				tokens_out=100_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+			),
+		]
+		dash = self._build_with_groups(rows)
+		totals = dash["totals"]
+		self.assertEqual(totals["turns"], 7)
+		self.assertEqual(totals["processedTokens"], 2_800_000)
+		self.assertEqual(totals["subscriptionTurns"], 6)
+		self.assertEqual(totals["apiKeyTurns"], 1)
+		self.assertEqual(totals["apiEstimatedTurns"], 1)
+		self.assertAlmostEqual(totals["estimatedCostUsd"], 4.5, places=6)
+		self.assertEqual(totals["costStatus"], "complete")
+		self.assertTrue(dash["pricing"]["hasMixedAuthModes"])
+
+		agents = {a["agentId"]: a for a in dash["agents"]}
+		self.assertEqual(agents["role-hr"]["processedTokens"], 500_000)
+		self.assertIsNone(agents["role-hr"]["estimatedCostUsd"])
+		self.assertEqual(agents["role-hr"]["costStatus"], "none")
+		self.assertAlmostEqual(agents["full"]["estimatedCostUsd"], 4.5, places=6)
+
+	def test_missing_pricing_on_api_key_model_is_unavailable_not_zero(self):
+		d0 = today()
+		rows = [
+			frappe._dict(
+				day=d0,
+				model="unknown-vendor-model-x",
+				profile_agent_id="",
+				recorded_provider="openai_compat",
+				recorded_auth_mode="api_key",
+				turns=2,
+				tokens_in=150_000,
+				tokens_out=30_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+			)
+		]
+		dash = self._build_with_groups(rows)
+		totals = dash["totals"]
+		self.assertIsNone(totals["estimatedCostUsd"])
+		self.assertEqual(totals["costStatus"], "unavailable")
+		self.assertEqual(totals["apiEstimatedTurns"], 2)
+		self.assertEqual(totals["unpricedRecords"], 2)
+		self.assertEqual(totals["pricedRecords"], 0)
+		self.assertIsNone(dash["models"][0]["estimatedCostUsd"])
+		self.assertEqual(dash["models"][0]["costStatus"], "unavailable")
+
+	def test_unattributed_legacy_dual_mode_row_does_not_guess_from_model_or_settings(self):
+		d0 = today()
+		rows = [
+			frappe._dict(
+				day=d0,
+				model="gpt-4o",
+				profile_agent_id="",
+				recorded_provider="openai",
+				recorded_auth_mode="",
+				turns=1,
+				tokens_in=100_000,
+				tokens_out=20_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+			)
+		]
+		dash = self._build_with_groups(rows, settings_providers={"gpt-4o": "openai"})
+		self.assertIsNone(dash["totals"]["estimatedCostUsd"])
+		self.assertEqual(dash["totals"]["costStatus"], "none")
+		self.assertEqual(dash["totals"]["apiEstimatedTurns"], 0)
+
+	def test_execution_credential_resolution_handles_runtime_markers_and_mixed_pool(self):
+		from jarvis.chat import usage
+
+		# 1. claude-cli runtime marker -> subscription even when API-key row exists for same model
+		mixed_settings = frappe._dict(
+			models=[
+				frappe._dict(
+					enabled=1,
+					model="claude-sonnet-4-6",
+					provider="anthropic",
+					credential_type="api_key",
+					order=0,
+				),
+				frappe._dict(
+					enabled=1,
+					model="claude-sonnet-4-6",
+					credential_type="subscription",
+					order=1,
+					accounts=[{"upstream": "anthropic", "account_ref": "sub-1"}],
+				),
+			]
+		)
+		with patch("jarvis.chat.usage.frappe.get_cached_doc", return_value=mixed_settings):
+			prov_sub, auth_sub = usage._resolve_execution_identity(
+				{
+					"model": "claude-sonnet-4-6",
+					"modelProvider": "anthropic",
+					"agentRuntime": {"id": "claude-cli"},
+				},
+				model="claude-sonnet-4-6",
+				raw_provider="anthropic",
+			)
+			prov_api_numbered, auth_api_numbered = usage._resolve_execution_identity(
+				{"model": "claude-sonnet-4-6", "modelProvider": "anthropic-0"},
+				model="claude-sonnet-4-6",
+				raw_provider="anthropic-0",
+			)
+			prov_api_plain, auth_api_plain = usage._resolve_execution_identity(
+				{"model": "claude-sonnet-4-6", "modelProvider": "anthropic"},
+				model="claude-sonnet-4-6",
+				raw_provider="anthropic",
+			)
+		self.assertEqual((prov_sub, auth_sub), ("anthropic", "subscription"))
+		self.assertEqual((prov_api_numbered, auth_api_numbered), ("anthropic", "api_key"))
+		self.assertEqual((prov_api_plain, auth_api_plain), ("anthropic", "api_key"))
+
+		# 2. Bifrost proxy door ("openai_compat") serving ChatGPT subscription model
+		proxy_mixed = frappe._dict(
+			models=[
+				frappe._dict(
+					enabled=1,
+					model="gpt-5.6-sol",
+					credential_type="subscription",
+					order=0,
+					accounts=[{"upstream": "openai", "account_ref": "codex-1"}],
+				),
+				frappe._dict(
+					enabled=1,
+					model="deepseek-chat",
+					provider="deepseek",
+					credential_type="api_key",
+					order=1,
+				),
+			]
+		)
+		with patch("jarvis.chat.usage.frappe.get_cached_doc", return_value=proxy_mixed):
+			prov_door, auth_door = usage._resolve_execution_identity(
+				{"model": "gpt-5.6-sol", "modelProvider": "openai_compat"},
+				model="gpt-5.6-sol",
+				raw_provider="openai_compat",
+			)
+			prov_ds, auth_ds = usage._resolve_execution_identity(
+				{"model": "deepseek-chat", "modelProvider": "deepseek-0"},
+				model="deepseek-chat",
+				raw_provider="deepseek-0",
+			)
+		self.assertEqual((prov_door, auth_door), ("openai", "subscription"))
+		self.assertEqual((prov_ds, auth_ds), ("deepseek", "api_key"))
+
+		# 3. Direct mode switched later does not alter historical Turn Usage row attribution
+		direct_sub = frappe._dict(models=[], llm_auth_mode="oauth", llm_provider="OpenAI")
+		with patch("jarvis.chat.usage.frappe.get_cached_doc", return_value=direct_sub):
+			_, direct_auth = usage._resolve_execution_identity(
+				{"model": "gpt-4o", "modelProvider": "openai"},
+				model="gpt-4o",
+				raw_provider="openai",
+			)
+		self.assertEqual(direct_auth, "subscription")
+
+	def test_api_key_section_isolates_api_tokens_and_reported_costs(self):
+		d0 = today()
+		groups = [
+			frappe._dict(
+				day=d0,
+				model="gpt-6.2-sol",
+				profile_agent_id="",
+				recorded_provider="openai-codex",
+				recorded_auth_mode="subscription",
+				turns=1,
+				tokens_in=500_000,
+				tokens_out=100_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+				provider_cost_count=0,
+				provider_cost_usd=None,
+			),
+			frappe._dict(
+				day=d0,
+				model="gpt-5.6-sol",
+				profile_agent_id="",
+				recorded_provider="openai",
+				recorded_auth_mode="",
+				turns=1,
+				tokens_in=200_000,
+				tokens_out=50_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+				provider_cost_count=0,
+				provider_cost_usd=None,
+			),
+			frappe._dict(
+				day=d0,
+				model="claude-haiku-4-5",
+				profile_agent_id="",
+				recorded_provider="anthropic-0",
+				recorded_auth_mode="",
+				turns=1,
+				tokens_in=10_000,
+				tokens_out=2_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+				provider_cost_count=0,
+				provider_cost_usd=None,
+			),
+			frappe._dict(
+				day=d0,
+				model="google/gemini-2.5-pro",
+				profile_agent_id="",
+				recorded_provider="openrouter",
+				recorded_auth_mode="api_key",
+				turns=1,
+				tokens_in=5_000,
+				tokens_out=1_000,
+				cache_read=0,
+				cache_write=0,
+				cache_reported=0,
+				provider_cost_count=1,
+				provider_cost_usd=0.12,
+			),
+		]
+		settings_doc = frappe._dict(
+			models=[
+				frappe._dict(
+					enabled=1, provider="anthropic", model="claude-haiku-4-5", credential_type="api_key"
+				),
+				frappe._dict(
+					enabled=1, provider="openrouter", model="google/gemini-2.5-pro", credential_type="api_key"
+				),
+			]
+		)
+		with (
+			patch.object(usage_dashboard, "_turn_groups", return_value=groups),
+			patch.object(usage_dashboard, "_available_agents", return_value=[]),
+			patch.object(usage_dashboard, "_messages_by_day", return_value=({}, {})),
+			patch.object(usage_dashboard, "_skill_breakdown", return_value=([], None)),
+			patch.object(usage_dashboard, "_collection_bounds", return_value=(None, None)),
+			patch("jarvis.admin_client.get_model_catalog", return_value=[]),
+			patch("jarvis.chat.usage_dashboard.frappe.get_cached_doc", return_value=settings_doc),
+		):
+			dash = usage_dashboard.build_usage_dashboard(user=USER_A, period="7d")
+
+		self.assertEqual(dash["apiKeyProviders"], ["anthropic", "openrouter"])
+		api_section = dash["apiKey"]
+		# Strictly API-key tokens (12k + 6k = 18k); subscription (600k) and legacy unknown (250k) excluded.
+		self.assertEqual(api_section["totals"]["displayedTokens"], 18_000)
+		self.assertEqual(api_section["totals"]["turns"], 2)
+		self.assertEqual(api_section["totals"]["providerReportedCostUsd"], 0.12)
+		self.assertTrue(api_section["hasReportedCost"])
+		self.assertEqual(api_section["providers"], ["anthropic", "openrouter"])
+		self.assertEqual(dash["totals"]["displayedTokens"], 868_000)

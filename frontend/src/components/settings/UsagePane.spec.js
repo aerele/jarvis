@@ -23,11 +23,29 @@ vi.mock("frappe-ui", () => {
 	return {
 		Badge: passthrough("Badge", "span"),
 		Button: passthrough("Button", "button"),
+		Dialog: {
+			name: "Dialog",
+			props: ["modelValue", "options"],
+			emits: ["update:modelValue"],
+			template: `<div v-if="modelValue" class="stub-dialog"><h4>{{ options && options.title }}</h4><slot name="body-content" /><slot name="actions" /></div>`,
+		},
 		ErrorMessage: passthrough("ErrorMessage", "span"),
 		FeatherIcon: {
 			name: "FeatherIcon",
 			props: ["name"],
 			template: `<span class="stub-icon" :data-icon="name" />`,
+		},
+		FormControl: {
+			name: "FormControl",
+			props: ["type", "options", "modelValue", "label", "size", "disabled", "placeholder"],
+			emits: ["update:modelValue"],
+			template: `
+				<select v-if="type === 'select'" class="stub-select" :value="modelValue"
+					@change="$emit('update:modelValue', $event.target.value)">
+					<option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option>
+				</select>
+				<input v-else class="stub-input" :value="modelValue"
+					@input="$emit('update:modelValue', $event.target.value)" />`,
 		},
 		TabButtons: {
 			name: "TabButtons",
@@ -41,6 +59,12 @@ vi.mock("frappe-ui", () => {
 			emits: ["update:modelValue"],
 			template: `<select class="stub-select" :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>`,
 		},
+		Tooltip: {
+			name: "Tooltip",
+			props: ["text"],
+			template: `<span class="stub-tooltip" :data-tooltip="text"><slot /></span>`,
+		},
+		toast: { success: vi.fn(), error: vi.fn() },
 		dayjsLocal: (d) => ({
 			fromNow: () => (d ? "2 minutes ago" : ""),
 		}),
@@ -84,6 +108,9 @@ vi.mock("@/charts/EChart.vue", () => ({
 	default: { name: "EChart", props: ["option"], template: `<div class="stub-echart" />` },
 }));
 
+const mockConfirm = vi.hoisted(() => ({ confirm: vi.fn(), confirmState: { value: null } }));
+vi.mock("@/composables/useConfirm", () => mockConfirm);
+
 const api = vi.hoisted(() => ({
 	getUsage: vi.fn(),
 	getUsageDashboard: vi.fn(),
@@ -92,6 +119,12 @@ const api = vi.hoisted(() => ({
 	getLlmConfig: vi.fn(),
 	getLlmUsage: vi.fn(),
 	getLlmSyncStatus: vi.fn(),
+	adminListUserUsage: vi.fn(),
+	adminGetUserUsageReport: vi.fn(),
+	adminSetUserLimit: vi.fn(),
+	adminSetUserModelLimit: vi.fn(),
+	adminResetUserTokens: vi.fn(),
+	adminSyncUsage: vi.fn(),
 }));
 vi.mock("@/api", () => api);
 
@@ -127,6 +160,46 @@ beforeEach(() => {
 		providers: [],
 		authorized: true,
 		updatedAt: null,
+	});
+	api.adminListUserUsage.mockResolvedValue({ ok: true, data: [] });
+	api.adminGetUserUsageReport.mockResolvedValue({
+		ok: true,
+		data: {
+			period: "30d",
+			user: {
+				user: "",
+				full_name: "",
+				monthly_token_limit: 0,
+				limit_period: "All time",
+				per_model: [],
+			},
+			summary: {
+				displayedTokens: 0,
+				uncachedInput: 0,
+				output: 0,
+				turns: 0,
+				providerReportedCostUsd: null,
+			},
+			models: [],
+			dailyModels: [],
+		},
+	});
+	api.adminSetUserLimit.mockResolvedValue({
+		ok: true,
+		data: { monthly_token_limit: 500000, limit_period: "Monthly" },
+	});
+	api.adminSetUserModelLimit.mockResolvedValue({
+		ok: true,
+		data: { monthly_token_limit: 50000 },
+	});
+	api.adminResetUserTokens.mockResolvedValue({
+		ok: true,
+		data: { user: "", total_tokens: 0, month_tokens: 0, period_tokens: 0 },
+	});
+	mockConfirm.confirm.mockResolvedValue(true);
+	api.adminSyncUsage.mockResolvedValue({
+		ok: true,
+		data: { synced_sessions: 0, users_updated: 0 },
 	});
 });
 
@@ -236,7 +309,8 @@ function sampleDashboardResp() {
 			{ id: "full", label: "Main Assistant" },
 			{ id: "role-accounts", label: "Accounts" },
 		],
-		subscriptionProviders: ["anthropic"],
+		subscriptionProviders: [],
+		apiKeyProviders: ["anthropic"],
 		startDate: "2026-12-15",
 		endDate: "2026-12-17",
 		timeZone: "UTC",
@@ -248,7 +322,11 @@ function sampleDashboardResp() {
 			cacheCreation: 4440000,
 			output: 675770,
 			processedTokens: 86151840,
-			estimatedCostUsd: 27.71,
+			estimatedCostUsd: null,
+			costStatus: "none",
+			subscriptionTurns: 0,
+			apiKeyTurns: 180,
+			apiEstimatedTurns: 0,
 			sessions: 45,
 			userMessages: 180,
 			assistantMessages: 180,
@@ -265,7 +343,10 @@ function sampleDashboardResp() {
 				cacheCreation: 40000,
 				output: 50000,
 				processedTokens: 1100000,
-				estimatedCostUsd: 1.5,
+				estimatedCostUsd: null,
+				costStatus: "none",
+				subscriptionTurns: 20,
+				apiEstimatedTurns: 0,
 				sessions: 5,
 				userMessages: 20,
 				assistantMessages: 20,
@@ -278,7 +359,10 @@ function sampleDashboardResp() {
 				cacheCreation: 2400000,
 				output: 325770,
 				processedTokens: 52721840,
-				estimatedCostUsd: 15.21,
+				estimatedCostUsd: null,
+				costStatus: "none",
+				subscriptionTurns: 90,
+				apiEstimatedTurns: 0,
 				sessions: 25,
 				userMessages: 90,
 				assistantMessages: 90,
@@ -291,7 +375,10 @@ function sampleDashboardResp() {
 				cacheCreation: 2000000,
 				output: 300000,
 				processedTokens: 32330000,
-				estimatedCostUsd: 11.0,
+				estimatedCostUsd: null,
+				costStatus: "none",
+				subscriptionTurns: 70,
+				apiEstimatedTurns: 0,
 				sessions: 15,
 				userMessages: 70,
 				assistantMessages: 70,
@@ -304,21 +391,24 @@ function sampleDashboardResp() {
 				provider: "anthropic",
 				processedTokens: 1100000,
 				cachedInput: 1000000,
-				estimatedCostUsd: 1.5,
+				estimatedCostUsd: null,
+				costStatus: "none",
 			},
 			{
 				date: "2026-12-16",
 				provider: "anthropic",
 				processedTokens: 52721840,
 				cachedInput: 49960000,
-				estimatedCostUsd: 15.21,
+				estimatedCostUsd: null,
+				costStatus: "none",
 			},
 			{
 				date: "2026-12-17",
 				provider: "anthropic",
 				processedTokens: 32330000,
 				cachedInput: 30000000,
-				estimatedCostUsd: 11.0,
+				estimatedCostUsd: null,
+				costStatus: "none",
 			},
 		],
 		models: [
@@ -330,7 +420,10 @@ function sampleDashboardResp() {
 				cacheCreation: 4440000,
 				output: 675770,
 				processedTokens: 86151840,
-				estimatedCostUsd: 27.71,
+				estimatedCostUsd: null,
+				costStatus: "none",
+				subscriptionTurns: 180,
+				apiEstimatedTurns: 0,
 				share: 1,
 			},
 		],
@@ -343,7 +436,10 @@ function sampleDashboardResp() {
 				cacheCreation: 4440000,
 				output: 675770,
 				processedTokens: 86151840,
-				estimatedCostUsd: 27.71,
+				estimatedCostUsd: null,
+				costStatus: "none",
+				subscriptionTurns: 180,
+				apiEstimatedTurns: 0,
 				share: 1,
 			},
 		],
@@ -383,37 +479,24 @@ function tab(w, value) {
 }
 
 describe("UsagePane, usage analytics dashboard", () => {
-	it("shows cost, tokens and messages, and keeps the detail out of sight", async () => {
+	it("shows a compact token and message summary for API-key usage without estimated cost or breakdown", async () => {
 		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
 		const w = await mountAs();
 		const text = w.text();
 
-		expect(text).toContain("Cost (API estimate)");
-		expect(text).toContain("US$27.71");
+		expect(text).not.toContain("Estimated API cost");
+		expect(text).not.toContain("Reported cost");
+		expect(text).not.toContain("US$27.71");
+		expect(text).not.toContain("Breakdown");
 		expect(text).toContain("Tokens");
 		expect(text).toContain("5.19m");
 		expect(text).toContain("Messages sent");
 		expect(text).toContain("180");
-
-		// Removed for being too much: the totals grid, cache jargon and savings maths.
-		for (const gone of [
-			"Tokens without cache reads",
-			"Processed tokens with cache reads",
-			"Cache hit rate",
-			"cache hit rate",
-			"Value per $1",
-			"Paid for itself",
-			"a year at this pace",
-			"Saved with your plans",
-		]) {
-			expect(text).not.toContain(gone);
-		}
-
-		// The breakdown starts collapsed.
-		expect(text).not.toContain("claude-sonnet-4-5");
+		expect(w.find('[data-testid="usage-section-toggle"]').exists()).toBe(false);
+		expect(w.find('select[aria-label="Filter by agent"]').exists()).toBe(false);
 	});
 
-	it("keeps historical Anthropic activity out of the connected plans on Workspace", async () => {
+	it("keeps historical Anthropic activity out of the connected plans when on Workspace", async () => {
 		const history = { ...sampleDashboardResp(), subscriptionProviders: ["openai"] };
 		api.getUsageDashboard.mockResolvedValue(history);
 		const subscription = planLimitsResp();
@@ -421,21 +504,28 @@ describe("UsagePane, usage analytics dashboard", () => {
 		subscription.providers[0].plan = "Plus";
 		api.getSubscriptionUsage.mockResolvedValue(subscription);
 		const w = await mountAs({ isAdmin: true });
-		await w.get('select[aria-label="Usage scope"]').setValue("workspace");
-		await flushPromises();
-
-		expect(api.getUsageDashboard).toHaveBeenLastCalledWith(
-			expect.objectContaining({ scope: "workspace" })
-		);
 		const limits = w.get('section[aria-labelledby="usage-plans-title"]');
 		expect(limits.text()).toContain("OpenAI");
 		expect(limits.text()).toContain("Plus");
 		expect(limits.text()).not.toMatch(/Anthropic|Claude|Your plan|API price/);
 		expect(limits.find("select").exists()).toBe(false);
+
+		await tab(w, "api_key").trigger("click");
+		await flushPromises();
+		await w.get('select[aria-label="Usage scope"]').setValue("workspace");
+		await flushPromises();
+		expect(api.getUsageDashboard).toHaveBeenLastCalledWith(
+			expect.objectContaining({ scope: "workspace" })
+		);
 	});
 
 	it("never shows a manual plan picker for a connected subscription when live limits fail or are empty", async () => {
-		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp()); // subscriptionProviders: ["anthropic"]
+		api.getUsageDashboard.mockResolvedValue({
+			...sampleDashboardResp(),
+			subscriptionProviders: ["anthropic"],
+			apiKeyProviders: [],
+			totals: { ...sampleDashboardResp().totals, apiKeyTurns: 0, subscriptionTurns: 180 },
+		});
 		api.getSubscriptionUsage.mockRejectedValue(new Error("upstream 502"));
 		const w = await mountAs();
 
@@ -446,10 +536,17 @@ describe("UsagePane, usage analytics dashboard", () => {
 				.some((s) => s.attributes("aria-label") === "Your Claude plan")
 		).toBe(false);
 		expect(w.text()).not.toContain("Your plans");
+		expect(w.find('[data-testid="usage-section-toggle"]').exists()).toBe(false);
+		expect(w.find('[aria-label="Usage summary"]').exists()).toBe(false);
 	});
 
 	it("shows the real 5-hour and weekly limits of a connected subscription instead of the picker", async () => {
-		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
+		api.getUsageDashboard.mockResolvedValue({
+			...sampleDashboardResp(),
+			subscriptionProviders: ["anthropic"],
+			apiKeyProviders: [],
+			totals: { ...sampleDashboardResp().totals, apiKeyTurns: 0, subscriptionTurns: 180 },
+		});
 		api.getSubscriptionUsage.mockResolvedValue(planLimitsResp());
 		const w = await mountAs();
 
@@ -464,7 +561,8 @@ describe("UsagePane, usage analytics dashboard", () => {
 		expect(limits[1].text()).toContain("18% used");
 		expect(w.find('[role="progressbar"]').attributes("aria-valuenow")).toBe("42");
 		expect(w.text()).toContain("· Max");
-		// The Claude picker gives way to the live limits.
+		expect(w.find('[data-testid="usage-section-toggle"]').exists()).toBe(false);
+		expect(w.find('[aria-label="Usage summary"]').exists()).toBe(false);
 		expect(
 			w
 				.findAll("select.stub-select")
@@ -472,7 +570,7 @@ describe("UsagePane, usage analytics dashboard", () => {
 		).toBe(false);
 	});
 
-	it("hides plan limits quietly when they cannot be read", async () => {
+	it("hides plan limits quietly when they cannot be read in API-key dashboard", async () => {
 		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
 		api.getSubscriptionUsage.mockRejectedValue(new Error("upstream 401"));
 		const w = await mountAs();
@@ -480,38 +578,24 @@ describe("UsagePane, usage analytics dashboard", () => {
 		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(0);
 		expect(w.text()).not.toContain("upstream 401");
 		expect(w.text()).not.toContain("Could not load");
-		expect(w.text()).toContain("US$27.71");
+		expect(w.get('[aria-label="Usage summary"]').text()).toContain("5.19m");
 	});
 
-	it("opens the breakdown and switches between model, agent, day and details", async () => {
+	it("does not render agent filter or breakdown section", async () => {
 		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
 		const w = await mountAs();
 
-		await openBreakdown(w);
-		expect(w.text()).toContain("claude-sonnet-4-5");
-		expect(localStorage.getItem("jarvis:usage-breakdown-collapsed")).toBe("false");
-
-		await tab(w, "agent").trigger("click");
-		expect(w.text()).toContain("Accounts");
-
-		await tab(w, "day").trigger("click");
-		expect(w.text()).toContain("2026-12-17");
-
-		await tab(w, "details").trigger("click");
-		expect(w.text()).toContain("Reused input");
-		expect(w.text()).toContain("80.96m");
-		// Input (4.52m, cache writes included) + Output (675.77k) = the Tokens card (5.19m).
-		expect(w.text()).toContain("4.52m");
-		expect(w.text()).toContain("675.77k");
-		expect(w.text()).toContain("Reuse rate");
+		expect(w.text()).not.toContain("Breakdown");
+		expect(w.find("#usage-breakdown-body").exists()).toBe(false);
+		expect(w.find('select[aria-label="Filter by agent"]').exists()).toBe(false);
 	});
 
-	it("switches the chart between cost and tokens", async () => {
+	it("shows the recorded token trend without a cost toggle", async () => {
 		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
 		const w = await mountAs();
-		expect(w.text()).toContain("Daily cost");
-		await tab(w, "tokens").trigger("click");
 		expect(w.text()).toContain("Daily tokens");
+		expect(w.find(".stub-echart").exists()).toBe(true);
+		expect(tab(w, "cost")).toBeUndefined();
 	});
 
 	it("shows a bar for each model that has its own monthly limit, and none for the rest", async () => {
@@ -557,7 +641,6 @@ describe("UsagePane, usage analytics dashboard", () => {
 		await flushPromises();
 		expect(api.getUsageDashboard).toHaveBeenLastCalledWith({
 			period: "7d",
-			agentId: "",
 			scope: "me",
 		});
 	});
@@ -585,7 +668,7 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 
 		deferred.resolve(sampleDashboardResp());
 		await flushPromises();
-		expect(w.text()).toContain("US$27.71");
+		expect(w.get('[aria-label="Usage summary"]').text()).toContain("5.19m");
 	});
 
 	it("does not synthesize dashboard analytics from measured monthly counters when dashboard fails or is null", async () => {
@@ -614,7 +697,7 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 		await retry.trigger("click");
 		await flushPromises();
 		expect(w.find('[data-testid="dashboard-error"]').exists()).toBe(false);
-		expect(w.text()).toContain("US$27.71");
+		expect(w.get('[aria-label="Usage summary"]').text()).toContain("5.19m");
 	});
 
 	it("latest-request-wins when period switches rapidly and older response resolves later", async () => {
@@ -641,22 +724,22 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 		await periodSelect.setValue("90d");
 		await periodSelect.setValue("7d");
 
-		// 7d resolves FIRST with US$5.00
+		// 7d resolves FIRST with 500k
 		const resp7 = sampleDashboardResp();
 		resp7.period = "7d";
-		resp7.totals.estimatedCostUsd = 5.0;
+		resp7.totals.processedTokens = resp7.totals.cachedInput + 500_000;
 		req7.resolve(resp7);
 		await flushPromises();
-		expect(w.text()).toContain("US$5.00");
+		expect(w.text()).toContain("500k");
 
-		// Stale 90d resolves AFTER with US$999.00 — must NOT overwrite 7d!
+		// Stale 90d resolves AFTER with 999k — must NOT overwrite 7d!
 		const resp90 = sampleDashboardResp();
 		resp90.period = "90d";
-		resp90.totals.estimatedCostUsd = 999.0;
+		resp90.totals.processedTokens = resp90.totals.cachedInput + 999_000;
 		req90.resolve(resp90);
 		await flushPromises();
-		expect(w.text()).toContain("US$5.00");
-		expect(w.text()).not.toContain("US$999.00");
+		expect(w.text()).toContain("500k");
+		expect(w.text()).not.toContain("999k");
 	});
 
 	it("stale failed request does not overwrite newer successful response or clear newer loading state", async () => {
@@ -689,10 +772,10 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 
 		// Now 7d succeeds
 		const resp7 = sampleDashboardResp();
-		resp7.totals.estimatedCostUsd = 11.25;
+		resp7.totals.processedTokens = resp7.totals.cachedInput + 112_500;
 		req7.resolve(resp7);
 		await flushPromises();
-		expect(w.text()).toContain("US$11.25");
+		expect(w.text()).toContain("112.5k");
 		expect(w.find('[data-testid="dashboard-error"]').exists()).toBe(false);
 	});
 
@@ -705,7 +788,7 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 			.mockReturnValueOnce(reqMe.promise);
 
 		const w = await mountAs({ isSM: true });
-		expect(w.text()).toContain("US$27.71");
+		expect(w.get('[aria-label="Usage summary"]').text()).toContain("5.19m");
 
 		const scopeSelect = w
 			.findAll("select.stub-select")
@@ -713,22 +796,22 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 
 		await scopeSelect.setValue("workspace");
 		// While workspace is loading, personal data was cleared immediately
-		expect(w.text()).not.toContain("US$27.71");
+		expect(w.find('[aria-label="Usage summary"]').exists()).toBe(false);
 
 		await scopeSelect.setValue("me");
 		const meResp = sampleDashboardResp();
-		meResp.totals.estimatedCostUsd = 3.21;
+		meResp.totals.processedTokens = meResp.totals.cachedInput + 321_000;
 		reqMe.resolve(meResp);
 		await flushPromises();
-		expect(w.text()).toContain("US$3.21");
+		expect(w.text()).toContain("321k");
 
 		const wsResp = sampleDashboardResp();
 		wsResp.scope = "workspace";
-		wsResp.totals.estimatedCostUsd = 8888.0;
+		wsResp.totals.processedTokens = wsResp.totals.cachedInput + 8_888_000;
 		reqWs.resolve(wsResp);
 		await flushPromises();
-		expect(w.text()).toContain("US$3.21");
-		expect(w.text()).not.toContain("US$8,888.00");
+		expect(w.text()).toContain("321k");
+		expect(w.text()).not.toContain("8.89m");
 	});
 
 	it("same-filter refresh failure keeps verified data visible with stale notice and Retry", async () => {
@@ -737,13 +820,13 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 			.mockRejectedValueOnce(new Error("blip"));
 
 		const w = await mountAs();
-		expect(w.text()).toContain("US$27.71");
+		expect(w.get('[aria-label="Usage summary"]').text()).toContain("5.19m");
 
 		const refreshBtn = w.find('button[aria-label="Refresh usage"]');
 		await refreshBtn.trigger("click");
 		await flushPromises();
 
-		expect(w.text()).toContain("US$27.71");
+		expect(w.get('[aria-label="Usage summary"]').text()).toContain("5.19m");
 		expect(w.find('[data-testid="dashboard-stale-notice"]').exists()).toBe(true);
 	});
 
@@ -752,57 +835,9 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 		api.getSubscriptionUsage.mockResolvedValue(planLimitsResp());
 		const w = await mountAs();
 
-		expect(w.find('[data-testid="dashboard-error"]').exists()).toBe(true);
 		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(2);
 		expect(w.text()).toContain("58% remaining");
 		expect(w.text()).toContain("42% used");
-	});
-
-	it("recovers cleanly when selected agent becomes unavailable in new period", async () => {
-		const initial = sampleDashboardResp();
-		const unavailable = sampleDashboardResp();
-		unavailable.agentId = null;
-		unavailable.agentUnavailable = true;
-		unavailable.availableAgents = [{ id: "full", label: "Main Assistant" }];
-		unavailable.totals.turns = 0;
-		unavailable.totals.processedTokens = 0;
-		unavailable.models = [];
-		const recovered = sampleDashboardResp();
-		recovered.period = "7d";
-		recovered.availableAgents = [{ id: "full", label: "Main Assistant" }];
-
-		api.getUsageDashboard
-			.mockResolvedValueOnce(initial)
-			.mockResolvedValueOnce(unavailable)
-			.mockResolvedValueOnce(recovered);
-
-		const w = await mountAs();
-		const agentSelect = w
-			.findAll("select.stub-select")
-			.find((s) => s.attributes("aria-label") === "Filter by agent");
-		await agentSelect.setValue("role-accounts");
-		await flushPromises();
-
-		expect(api.getUsageDashboard).toHaveBeenLastCalledWith({
-			period: "30d",
-			agentId: "",
-			scope: "me",
-		});
-		expect(agentSelect.element.value).toBe("all");
-	});
-
-	it("toggling metric between Cost and Tokens triggers zero extra network requests", async () => {
-		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
-		const w = await mountAs();
-		expect(api.getUsageDashboard).toHaveBeenCalledTimes(1);
-		expect(api.getSubscriptionUsage).toHaveBeenCalledTimes(1);
-
-		await tab(w, "tokens").trigger("click");
-		await tab(w, "cost").trigger("click");
-		await flushPromises();
-
-		expect(api.getUsageDashboard).toHaveBeenCalledTimes(1);
-		expect(api.getSubscriptionUsage).toHaveBeenCalledTimes(1);
 	});
 
 	it("shows zero-consumption configured monthly limit", async () => {
@@ -821,65 +856,21 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 		expect(el.text()).toContain("0 of 100k this month, 0%");
 	});
 
-	it("renders unknown model, unpriced cost, partial estimate, unavailable messages, and duplicate skill titles safely", async () => {
+	it("renders incomplete usage notes safely without estimated cost or breakdown", async () => {
 		const resp = sampleDashboardResp();
 		resp.totals.estimatedCostUsd = 27.71;
-		resp.totals.unpricedRecords = 2;
+		resp.totals.apiKeyTurns = 180;
+		resp.totals.subscriptionTurns = 0;
+		resp.totals.missingUsageTurns = 2;
 		resp.totals.userMessages = null;
-		resp.metricScopes = {
-			userMessages: "unavailable_for_agent_filter",
-			skills: "unavailable_for_agent_filter",
-		};
-		resp.models = [
-			...resp.models,
-			{
-				provider: "custom_gw",
-				model: "mystery-7b-custom",
-				uncachedInput: 5000,
-				cachedInput: 0,
-				cacheCreation: 0,
-				output: 1000,
-				processedTokens: 6000,
-				estimatedCostUsd: null,
-				unpricedRecords: 2,
-				share: 0.2,
-			},
-		];
-		resp.skills = [
-			{
-				skillId: "sk-1",
-				skillName: "Sync Stock",
-				toolCalls: 4,
-				loads: 4,
-				users: 2,
-				share: 0.5,
-			},
-			{
-				skillId: "sk-2",
-				skillName: "Sync Stock",
-				toolCalls: 4,
-				loads: 4,
-				users: 1,
-				share: 0.5,
-			},
-		];
 		api.getUsageDashboard.mockResolvedValue(resp);
 		const w = await mountAs();
 
-		expect(w.text()).toContain("Partial estimate");
-		expect(w.text()).toContain("Unavailable");
-		expect(w.text()).toContain("Not tracked per agent");
-
-		await openBreakdown(w);
-		expect(w.text()).toContain("mystery-7b-custom");
+		expect(w.text()).toContain("Usage data is incomplete for 2 replies.");
+		expect(w.text()).not.toContain("Estimated API cost");
+		expect(w.text()).not.toContain("Breakdown");
 		expect(w.text()).not.toContain("NaN");
 		expect(w.text()).not.toContain("undefined");
-
-		await tab(w, "skill").trigger("click");
-		expect(w.text()).toContain("Autorun calls");
-		expect(w.text()).toContain("Users");
-		const skillRows = w.findAll("tbody tr");
-		expect(skillRows).toHaveLength(2);
 	});
 
 	it("discards in-flight dashboard response on deactivation and refreshes on reactivation", async () => {
@@ -904,7 +895,7 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 
 		// Resolve first request while deactivated — must be ignored
 		const staleResp = sampleDashboardResp();
-		staleResp.totals.estimatedCostUsd = 777.0;
+		staleResp.totals.processedTokens = staleResp.totals.cachedInput + 777_000;
 		first.resolve(staleResp);
 		await flushPromises();
 
@@ -914,11 +905,11 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 		expect(api.getUsageDashboard).toHaveBeenCalledTimes(2);
 
 		const freshResp = sampleDashboardResp();
-		freshResp.totals.estimatedCostUsd = 19.5;
+		freshResp.totals.processedTokens = freshResp.totals.cachedInput + 195_000;
 		second.resolve(freshResp);
 		await flushPromises();
-		expect(w.text()).toContain("US$19.50");
-		expect(w.text()).not.toContain("US$777.00");
+		expect(w.text()).toContain("195k");
+		expect(w.text()).not.toContain("777k");
 	});
 
 	it("discards independently pending getUsage and getSubscriptionUsage requests on deactivation and refreshes on reactivation", async () => {
@@ -1315,12 +1306,13 @@ describe("UsagePane Phase 2: universal providers, API credits, capacity & auto r
 		const w = await mountAs({ isSM: true });
 		expect(api.getSubscriptionUsage).toHaveBeenCalledTimes(1);
 		expect(api.getProviderBalances).toHaveBeenCalledTimes(1);
+		await tab(w, "api_key").trigger("click");
+		await flushPromises();
 
 		const periodSelect = w
 			.findAll("select.stub-select")
 			.find((s) => s.attributes("aria-label") === "Usage period");
 		await periodSelect.setValue("7d");
-		await tab(w, "tokens").trigger("click");
 		await flushPromises();
 
 		expect(api.getUsageDashboard).toHaveBeenCalledTimes(2);
@@ -2055,31 +2047,19 @@ describe("UsagePane Phase 2.1: subscription freshness & failed balance recovery"
 	});
 });
 
-describe("UsagePane Phase 3: token accounting, pricing coverage & details", () => {
-	it("shows reasoning, cache creation, processed tokens, and accuracy notices only when applicable", async () => {
+describe("UsagePane Phase 3: token accounting & external cost reporting", () => {
+	it("shows cached reuse, estimated output notes, and token usage without Estimated API cost", async () => {
 		api.getUsageDashboard.mockResolvedValue({
 			period: "30d",
 			scope: "me",
 			canWorkspaceScope: false,
-			agentId: null,
-			agentUnavailable: false,
-			availableAgents: [],
 			subscriptionProviders: [],
+			apiKeyProviders: ["anthropic"],
 			startDate: "2026-12-01",
 			endDate: "2026-12-20",
 			timeZone: "UTC",
 			updatedAt: "2026-12-20T10:00:00Z",
 			instrumentationState: "recorded",
-			metricScopes: { userMessages: "filtered", skills: "filtered" },
-			pricing: {
-				basis: "api_equivalent",
-				currency: "USD",
-				hasHistoricalRates: false,
-				hasCurrentRateEstimates: true,
-				hasFallbackRates: false,
-				hasOpenRouterReferenceRates: true,
-				unpricedModelCount: 2,
-			},
 			totals: {
 				uncachedInput: 600_000,
 				cacheCreation: 100_000,
@@ -2091,11 +2071,14 @@ describe("UsagePane Phase 3: token accounting, pricing coverage & details", () =
 				processedTokens: 1_300_000,
 				cacheReuseRate: 0.4,
 				estimatedCostUsd: 4.25,
-				costStatus: "partial",
-				userMessages: 12,
-				assistantMessages: 15,
+				providerReportedCostUsd: null,
+				providerCostRecords: 0,
+				apiKeyTurns: 15,
+				costStatus: "complete",
+				userMessages: null,
+				assistantMessages: null,
 				turns: 15,
-				unpricedRecords: 2,
+				unpricedRecords: 0,
 				estimatedOutputTurns: 1,
 				missingUsageTurns: 3,
 			},
@@ -2108,8 +2091,6 @@ describe("UsagePane Phase 3: token accounting, pricing coverage & details", () =
 					output: 200_000,
 					displayedTokens: 900_000,
 					processedTokens: 1_300_000,
-					estimatedCostUsd: 4.25,
-					costStatus: "partial",
 				},
 			],
 			providerDaily: [],
@@ -2123,226 +2104,46 @@ describe("UsagePane Phase 3: token accounting, pricing coverage & details", () =
 					output: 150_000,
 					displayedTokens: 750_000,
 					processedTokens: 1_150_000,
-					estimatedCostUsd: 4.25,
-					costStatus: "complete",
 					turns: 10,
 				},
-				{
-					provider: "ollama",
-					model: "llama3",
-					uncachedInput: 50_000,
-					cacheCreation: 0,
-					cachedInput: 0,
-					output: 25_000,
-					displayedTokens: 75_000,
-					processedTokens: 75_000,
-					estimatedCostUsd: null,
-					costStatus: "unavailable",
-					turns: 2,
-				},
-				{
-					provider: "openrouter",
-					model: "meta-llama/llama-3.3-70b:free",
-					uncachedInput: 50_000,
-					cacheCreation: 0,
-					cachedInput: 0,
-					output: 25_000,
-					displayedTokens: 75_000,
-					processedTokens: 75_000,
-					estimatedCostUsd: 0.0,
-					costStatus: "complete",
-					turns: 3,
-				},
 			],
-			agents: [
-				{
-					agentId: "full",
-					agentName: "Main Assistant",
-					uncachedInput: 600_000,
-					cacheCreation: 100_000,
-					cachedInput: 400_000,
-					output: 200_000,
-					displayedTokens: 900_000,
-					processedTokens: 1_300_000,
-					estimatedCostUsd: 4.25,
-					costStatus: "partial",
-					turns: 15,
-				},
-			],
-			skills: [],
 		});
 
 		const w = await mountAs();
-		expect(w.text()).toContain("US$4.25");
-		expect(w.text()).toContain("900k");
-		const summary = w.find('[aria-label="Usage summary"]').text();
-		expect(summary).toContain("Partial estimate");
-		expect(summary).toContain("Uses OpenRouter reference pricing");
-
-		// Open Breakdown -> Model tab distinguishes free (US$0.00) vs unpriced (Unavailable)
-		await w.find('button[aria-controls="usage-breakdown-body"]').trigger("click");
-		expect(w.text()).toContain("US$0.00");
-		expect(w.text()).toContain("Unavailable");
-
-		// Agent tab shows (partial) marker on partial agent row
-		await w.find('button[data-value="agent"]').trigger("click");
-		expect(w.text()).toContain("US$4.25 (partial)");
-
-		// Switch to Details tab -> verify Phase 3 advanced metrics + notices
-		await w.find('button[data-value="details"]').trigger("click");
-		const detailsText = w.find("#usage-breakdown-body").text();
-		expect(detailsText).toContain("700k"); // uncachedInput (600k) + cacheCreation (100k)
-		expect(detailsText).toContain("200k");
-		expect(detailsText).toContain("Reused input");
-		expect(detailsText).toContain("400k");
-		expect(detailsText).toContain("Cache creation");
-		expect(detailsText).toContain("100k");
-		expect(detailsText).toContain("Reasoning");
-		expect(detailsText).toContain("50k");
-		expect(detailsText).toContain("Included in Output");
-		expect(detailsText).toContain("Processed tokens");
-		expect(detailsText).toContain("1.3m");
-
-		const notices = w.find('[data-testid="usage-accuracy-notices"]').text();
-		expect(notices).toContain("Partial estimate: pricing unavailable for 2 models.");
-		expect(notices).toContain("Some output tokens are estimated.");
-		expect(notices).toContain("Usage data is incomplete for 3 replies.");
-		expect(notices).toContain("Estimated using available current rates.");
+		const summary = w.get('[aria-label="Usage summary"]').text();
+		expect(summary).toContain("900k");
+		expect(summary).toContain("400k reused in cache");
+		expect(summary).toContain("Some output tokens are estimated");
+		expect(summary).not.toContain("Estimated API cost");
+		expect(summary).not.toContain("US$4.25");
+		expect(w.text()).not.toContain("Breakdown");
 	});
 
-	it("hides accuracy notices and unavailable reasoning when dataset is complete and formats tiny costs", async () => {
-		api.getUsageDashboard.mockResolvedValue({
-			period: "7d",
-			scope: "me",
-			canWorkspaceScope: false,
-			agentId: null,
-			agentUnavailable: false,
-			availableAgents: [],
-			subscriptionProviders: [],
-			startDate: "2026-12-14",
-			endDate: "2026-12-20",
-			timeZone: "UTC",
-			updatedAt: "2026-12-20T10:00:00Z",
-			instrumentationState: "recorded",
-			metricScopes: { userMessages: "filtered", skills: "filtered" },
-			pricing: {
-				basis: "api_equivalent",
-				currency: "USD",
-				hasHistoricalRates: true,
-				hasCurrentRateEstimates: false,
-				hasFallbackRates: false,
-				unpricedModelCount: 0,
-			},
-			totals: {
-				uncachedInput: 1000,
-				cacheCreation: 0,
-				cachedInput: null,
-				output: 200,
-				reasoningTokens: null,
-				displayedTokens: 1200,
-				processedTokens: 1200,
-				cacheReuseRate: null,
-				estimatedCostUsd: 0.002,
-				costStatus: "complete",
-				userMessages: 1,
-				assistantMessages: 1,
-				turns: 1,
-				unpricedRecords: 0,
-				estimatedOutputTurns: 0,
-				missingUsageTurns: 0,
-			},
-			daily: [
-				{
-					date: "2026-12-20",
-					uncachedInput: 1000,
-					cacheCreation: 0,
-					cachedInput: null,
-					output: 200,
-					displayedTokens: 1200,
-					processedTokens: 1200,
-					estimatedCostUsd: 0.002,
-					costStatus: "complete",
-				},
-			],
-			providerDaily: [],
-			models: [
-				{
-					provider: "openai",
-					model: "gpt-4o-mini",
-					uncachedInput: 1000,
-					cacheCreation: 0,
-					cachedInput: null,
-					output: 200,
-					displayedTokens: 1200,
-					processedTokens: 1200,
-					estimatedCostUsd: 0.002,
-					costStatus: "complete",
-					turns: 1,
-				},
-			],
-			agents: [],
-			skills: [],
-		});
-
-		const w = await mountAs();
-		expect(w.text()).toContain("US$0.0020");
-
-		// Switch metric Cost -> Tokens without extra dashboard/provider calls
-		const callsBefore = api.getUsageDashboard.mock.calls.length;
-		await w.find('button[data-value="tokens"]').trigger("click");
-		expect(api.getUsageDashboard.mock.calls.length).toBe(callsBefore);
-		expect(api.getProviderBalances).not.toHaveBeenCalled();
-
-		// Open Details -> Reasoning & Cache & Accuracy notices must stay hidden
-		await w.find('button[aria-controls="usage-breakdown-body"]').trigger("click");
-		await w.find('button[data-value="details"]').trigger("click");
-		const detailsText = w.find("#usage-breakdown-body").text();
-		expect(detailsText).not.toContain("Reasoning");
-		expect(detailsText).not.toContain("Cache creation");
-		expect(w.find('[data-testid="usage-accuracy-notices"]').exists()).toBe(false);
-	});
-
-	it("renders mixed reasoning inclusion, separate provider-reported cost, and long-context/service-tier notices", async () => {
+	it("renders reported USD cost only for external provider records without mixing estimated dollars", async () => {
 		api.getUsageDashboard.mockResolvedValue({
 			period: "30d",
 			scope: "me",
 			canWorkspaceScope: false,
-			agentId: null,
-			agentUnavailable: false,
-			availableAgents: [],
 			subscriptionProviders: [],
+			apiKeyProviders: ["openrouter"],
 			startDate: "2026-12-01",
 			endDate: "2026-12-20",
 			timeZone: "UTC",
 			updatedAt: "2026-12-20T10:00:00Z",
 			instrumentationState: "recorded",
-			metricScopes: { userMessages: "filtered", skills: "filtered" },
-			pricing: {
-				basis: "api_equivalent",
-				currency: "USD",
-				hasHistoricalRates: false,
-				hasCurrentRateEstimates: true,
-				hasProviderReportedCost: true,
-				providerReportedCostUsd: 0.42,
-				hasApproximateLongContext: true,
-				hasUnpricedServiceTiers: true,
-				unpricedModelCount: 0,
-			},
 			totals: {
 				uncachedInput: 10_000,
 				cacheCreation: 0,
 				cachedInput: null,
 				output: 200,
-				reasoningTokens: 55,
-				reasoningIncludedInOutput: null,
 				displayedTokens: 10_215,
 				processedTokens: 10_215,
-				cacheReuseRate: null,
 				estimatedCostUsd: 1.5,
 				providerReportedCostUsd: 0.42,
-				costStatus: "partial",
-				userMessages: 2,
-				assistantMessages: 2,
+				providerCostRecords: 1,
+				apiKeyTurns: 2,
+				userMessages: null,
+				assistantMessages: null,
 				turns: 2,
 				unpricedRecords: 0,
 				estimatedOutputTurns: 0,
@@ -2357,8 +2158,6 @@ describe("UsagePane Phase 3: token accounting, pricing coverage & details", () =
 					output: 200,
 					displayedTokens: 10_215,
 					processedTokens: 10_215,
-					estimatedCostUsd: 1.5,
-					costStatus: "partial",
 				},
 			],
 			providerDaily: [],
@@ -2372,267 +2171,36 @@ describe("UsagePane Phase 3: token accounting, pricing coverage & details", () =
 					output: 200,
 					displayedTokens: 10_215,
 					processedTokens: 10_215,
-					estimatedCostUsd: 1.5,
-					costStatus: "partial",
+					providerReportedCostUsd: 0.42,
+					providerCostRecords: 1,
 					turns: 2,
 				},
 			],
-			agents: [],
-			skills: [],
 		});
 
 		const w = await mountAs();
-		expect(w.text()).toContain("US$1.50");
-		expect(w.text()).toContain("10.22k");
-
-		await w.find('button[aria-controls="usage-breakdown-body"]').trigger("click");
-		await w.find('button[data-value="details"]').trigger("click");
-		const detailsText = w.find("#usage-breakdown-body").text();
-		expect(detailsText).toContain("Mixed inclusion");
-		expect(detailsText).toContain("Provider reported");
-		expect(detailsText).toContain("US$0.42");
-
-		const notices = w.find('[data-testid="usage-accuracy-notices"]').text();
-		expect(notices).toContain(
-			"Long-context threshold is approximate on grouped legacy records."
-		);
-		expect(notices).toContain(
-			"Standard rates used where service-tier pricing was unavailable."
-		);
-	});
-});
-
-describe("UsagePane Phase 3.2: auxiliary separation, reply counts & mixed reasoning reconciliation", () => {
-	it("shows separate Background AI operations without inflating Replies and reconciles mixed reasoning Output", async () => {
-		api.getUsageDashboard.mockResolvedValue({
-			period: "7d",
-			scope: "me",
-			canWorkspaceScope: false,
-			agentId: null,
-			agentUnavailable: false,
-			availableAgents: [
-				{ id: "full", label: "Main Assistant" },
-				{ id: "background", label: "Background AI" },
-			],
-			subscriptionProviders: [],
-			startDate: "2026-12-14",
-			endDate: "2026-12-20",
-			timeZone: "UTC",
-			updatedAt: "2026-12-20T10:00:00Z",
-			instrumentationState: "recorded",
-			metricScopes: {
-				userMessages: "filtered",
-				assistantMessages: "filtered",
-				skills: "filtered",
-			},
-			pricing: {
-				basis: "api_equivalent",
-				currency: "USD",
-				hasHistoricalRates: true,
-				unpricedModelCount: 0,
-			},
-			totals: {
-				uncachedInput: 1000,
-				cacheCreation: 0,
-				cachedInput: null,
-				output: 200,
-				reasoningTokens: 55,
-				includedReasoningTokens: 40,
-				additionalReasoningTokens: 15,
-				reasoningIncludedInOutput: null,
-				displayedTokens: 1215,
-				processedTokens: 1215,
-				cacheReuseRate: null,
-				estimatedCostUsd: 0.05,
-				costStatus: "complete",
-				userMessages: 1,
-				assistantMessages: 1,
-				interactiveTurns: 1,
-				auxiliaryOperations: 3,
-				turns: 4,
-				unpricedRecords: 0,
-				estimatedOutputTurns: 0,
-				missingUsageTurns: 0,
-			},
-			daily: [
-				{
-					date: "2026-12-20",
-					uncachedInput: 1000,
-					cacheCreation: 0,
-					cachedInput: null,
-					output: 200,
-					displayedTokens: 1215,
-					processedTokens: 1215,
-					estimatedCostUsd: 0.05,
-					costStatus: "complete",
-				},
-			],
-			providerDaily: [],
-			models: [
-				{
-					provider: "google",
-					model: "gemini-2.5-pro",
-					uncachedInput: 1000,
-					cacheCreation: 0,
-					cachedInput: null,
-					output: 200,
-					displayedTokens: 1215,
-					processedTokens: 1215,
-					estimatedCostUsd: 0.05,
-					costStatus: "complete",
-					turns: 4,
-				},
-			],
-			agents: [],
-			skills: [],
-		});
-
-		const w = await mountAs();
-		expect(w.text()).toContain("1.22k");
-
-		await w.find('button[aria-controls="usage-breakdown-body"]').trigger("click");
-		await w.find('button[data-value="details"]').trigger("click");
-		const detailsText = w.find("#usage-breakdown-body").text();
-		// Input (1k) + Output (215) reconciles with Tokens (1,215)
-		expect(detailsText).toContain("215");
-		expect(detailsText).toContain("200 completion + 15 separate reasoning");
-		expect(detailsText).toContain("Mixed inclusion (15 separate)");
-		expect(detailsText).toContain("Replies");
-		expect(detailsText).toContain("1");
-		expect(detailsText).toContain("Background AI operations");
-		expect(detailsText).toContain("3");
-	});
-
-	it("renders auxiliary-only workspace usage with 0 Replies and marks Replies Unavailable under agent filter", async () => {
-		api.getUsageDashboard
-			.mockResolvedValueOnce({
-				period: "7d",
-				scope: "workspace",
-				canWorkspaceScope: true,
-				agentId: null,
-				agentUnavailable: false,
-				availableAgents: [
-					{ id: "background", label: "Background AI" },
-					{ id: "role-hr", label: "Hr" },
-				],
-				subscriptionProviders: [],
-				startDate: "2026-12-14",
-				endDate: "2026-12-20",
-				timeZone: "UTC",
-				updatedAt: "2026-12-20T10:00:00Z",
-				instrumentationState: "recorded",
-				metricScopes: {
-					userMessages: "filtered",
-					assistantMessages: "filtered",
-					skills: "filtered",
-				},
-				pricing: { basis: "api_equivalent", currency: "USD", unpricedModelCount: 0 },
-				totals: {
-					uncachedInput: 300,
-					cacheCreation: 0,
-					cachedInput: null,
-					output: 50,
-					reasoningTokens: null,
-					displayedTokens: 350,
-					processedTokens: 350,
-					estimatedCostUsd: 0.01,
-					costStatus: "complete",
-					userMessages: 0,
-					assistantMessages: 0,
-					interactiveTurns: 0,
-					auxiliaryOperations: 3,
-					turns: 3,
-					unpricedRecords: 0,
-					estimatedOutputTurns: 0,
-					missingUsageTurns: 0,
-				},
-				daily: [],
-				providerDaily: [],
-				models: [],
-				agents: [],
-				skills: [],
-			})
-			.mockResolvedValueOnce({
-				period: "7d",
-				scope: "workspace",
-				canWorkspaceScope: true,
-				agentId: "role-hr",
-				agentUnavailable: false,
-				availableAgents: [{ id: "role-hr", label: "Hr" }],
-				subscriptionProviders: [],
-				startDate: "2026-12-14",
-				endDate: "2026-12-20",
-				timeZone: "UTC",
-				updatedAt: "2026-12-20T10:00:00Z",
-				instrumentationState: "recorded",
-				metricScopes: {
-					userMessages: "unavailable_for_agent_filter",
-					assistantMessages: "unavailable_for_agent_filter",
-					skills: "unavailable_for_agent_filter",
-				},
-				pricing: { basis: "api_equivalent", currency: "USD", unpricedModelCount: 0 },
-				totals: {
-					uncachedInput: 500,
-					cacheCreation: 0,
-					cachedInput: null,
-					output: 100,
-					reasoningTokens: null,
-					displayedTokens: 600,
-					processedTokens: 600,
-					estimatedCostUsd: 0.02,
-					costStatus: "complete",
-					userMessages: null,
-					assistantMessages: null,
-					interactiveTurns: 1,
-					auxiliaryOperations: 0,
-					turns: 1,
-					unpricedRecords: 0,
-					estimatedOutputTurns: 0,
-					missingUsageTurns: 0,
-				},
-				daily: [],
-				providerDaily: [],
-				models: [],
-				agents: [],
-				skills: [],
-			});
-
-		const w = await mountAs();
-		expect(w.text()).toContain("350");
-		await w.find('button[aria-controls="usage-breakdown-body"]').trigger("click");
-		await w.find('button[data-value="details"]').trigger("click");
-		let detailsText = w.find("#usage-breakdown-body").text();
-		expect(detailsText).toContain("Background AI operations");
-		expect(detailsText).toContain("3");
-		expect(detailsText).toContain("Replies0");
-
-		// Trigger agent filter refresh to role-hr
-		const agentSelect = w
-			.findAll("select")
-			.find((s) => s.findAll("option").some((o) => o.attributes("value") === "role-hr"));
-		expect(agentSelect).toBeTruthy();
-		await agentSelect.setValue("role-hr");
-		await flushPromises();
-		await w.find('button[data-value="details"]').trigger("click");
-		detailsText = w.find("#usage-breakdown-body").text();
-		expect(detailsText).toContain("RepliesUnavailable");
-		expect(detailsText).toContain("Not tracked per agent");
+		const summary = w.get('[aria-label="Usage summary"]').text();
+		expect(summary).toContain("Reported cost");
+		expect(summary).toContain("US$0.42");
+		expect(summary).toContain("1 of 2");
+		expect(summary).not.toContain("Estimated API cost");
+		expect(summary).not.toContain("US$1.50");
+		expect(summary).not.toContain("US$1.92");
+		expect(summary).toContain("10.22k");
 	});
 });
 
 describe("Usage history and current capacity", () => {
-	it("places current limits before history filters and the selected period", async () => {
+	it("places current limits before history filters and the selected period on API keys view", async () => {
 		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
-		api.getSubscriptionUsage.mockResolvedValue(planLimitsResp());
 		api.getUsage.mockResolvedValue({
 			measured: { monthly_token_limit: 10000, period_tokens: 3000, limit_period: "Daily" },
 		});
 		const w = await mountAs();
 		const summary = w.get('[aria-label="Usage summary"]');
-		expect(summary.findAll("dt")).toHaveLength(3);
+		expect(summary.findAll("dt").length).toBeGreaterThanOrEqual(1);
 		const limit = w.get('[data-testid="configured-limit"]');
 		expect(limit.text()).toContain("Daily token limit");
-		expect(limit.get('[role="progressbar"]').attributes("aria-label")).toContain("Daily");
 		const currentLimits = w.get('[aria-label="Current limits"]');
 		for (const history of [w.get('[aria-label="Usage history filters"]'), summary]) {
 			expect(
@@ -2640,49 +2208,6 @@ describe("Usage history and current capacity", () => {
 					Node.DOCUMENT_POSITION_FOLLOWING
 			).toBeTruthy();
 		}
-		expect(
-			w.get('[data-testid="plan-limit"] [role="progressbar"]').attributes("aria-valuetext")
-		).toContain("58% remaining");
-	});
-
-	it("keeps the expanded disclosure linked to the active table and labels each share", async () => {
-		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
-		const w = await mountAs();
-		const trigger = w.get("button[aria-expanded][aria-controls]");
-		expect(trigger.attributes("aria-expanded")).toBe("false");
-		await trigger.trigger("click");
-		expect(trigger.attributes("aria-expanded")).toBe("true");
-		const body = w.get("#" + trigger.attributes("aria-controls"));
-		expect(body.text()).toContain("Cost share");
-		await tab(w, "tokens").trigger("click");
-		expect(body.text()).toContain("Token share");
-		expect(api.getUsageDashboard).toHaveBeenCalledTimes(1);
-	});
-
-	it("returns to the model breakdown when refreshed data no longer has skills", async () => {
-		const response = sampleDashboardResp();
-		api.getUsageDashboard
-			.mockResolvedValueOnce({
-				...response,
-				skills: [
-					{
-						skillName: "Invoices",
-						skillId: "invoices",
-						toolCalls: 1,
-						users: 1,
-						share: 1,
-					},
-				],
-			})
-			.mockResolvedValue(response);
-		const w = await mountAs();
-		await openBreakdown(w);
-		await tab(w, "skill").trigger("click");
-		expect(w.text()).toContain("Invoices");
-		await w.get('button[aria-label="Refresh usage"]').trigger("click");
-		await flushPromises();
-		expect(tab(w, "skill")).toBeUndefined();
-		expect(w.text()).toContain("claude-sonnet-4-5");
 	});
 });
 
@@ -2709,24 +2234,246 @@ describe("Usage capacity accessibility", () => {
 	});
 });
 
-describe("Usage cost states", () => {
-	it("explains zero cost and keeps the token trend reachable", async () => {
+describe("Usage reported cost", () => {
+	it("retains reported zero on external providers", async () => {
 		const response = sampleDashboardResp();
-		for (const row of [
-			response.totals,
-			...response.daily,
-			...response.models,
-			...response.providerDaily,
-		]) {
-			row.costStatus = "complete";
-			row.estimatedCostUsd = 0;
-		}
+		response.totals.providerReportedCostUsd = 0;
+		response.totals.providerCostRecords = 1;
 		api.getUsageDashboard.mockResolvedValue(response);
 		const w = await mountAs();
-		expect(w.text()).toContain("Estimated API cost is zero");
-		expect(w.find(".stub-echart").exists()).toBe(false);
-		await tab(w, "tokens").trigger("click");
+
+		expect(w.get('[aria-label="Usage summary"]').text()).toContain("US$0.00");
 		expect(w.find(".stub-echart").exists()).toBe(true);
-		expect(api.getUsageDashboard).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("Usage section separation & provider rules", () => {
+	it("shows toggle when both Chat subscription and API keys exist, keeping them completely separate", async () => {
+		const resp = {
+			period: "30d",
+			scope: "me",
+			canWorkspaceScope: true,
+			subscriptionProviders: ["openai"],
+			apiKeyProviders: ["anthropic"],
+			startDate: "2026-12-15",
+			endDate: "2026-12-17",
+			timeZone: "UTC",
+			updatedAt: "2026-12-17T16:16:45Z",
+			instrumentationState: "recorded",
+			totals: {
+				displayedTokens: 1_000_000,
+				processedTokens: 1_000_000,
+				subscriptionTurns: 40,
+				apiKeyTurns: 1,
+				turns: 41,
+				estimatedCostUsd: 0.04,
+				providerReportedCostUsd: null,
+			},
+			daily: [],
+			providerDaily: [],
+			models: [],
+			apiKey: {
+				totals: {
+					uncachedInput: 10,
+					cachedInput: 0,
+					cacheCreation: 32_186,
+					output: 303,
+					displayedTokens: 32_499,
+					processedTokens: 32_499,
+					estimatedCostUsd: 0.041758,
+					providerReportedCostUsd: null,
+					providerCostRecords: 0,
+					apiKeyTurns: 1,
+					subscriptionTurns: 0,
+					userMessages: null,
+					assistantMessages: null,
+					turns: 1,
+				},
+				daily: [{ date: "2026-12-17", displayedTokens: 32_499, processedTokens: 32_499 }],
+				providerDaily: [
+					{
+						date: "2026-12-17",
+						provider: "anthropic",
+						displayedTokens: 32_499,
+						processedTokens: 32_499,
+					},
+				],
+				models: [
+					{
+						provider: "anthropic",
+						model: "claude-haiku-4-5",
+						displayedTokens: 32_499,
+						processedTokens: 32_499,
+					},
+				],
+				providers: ["anthropic"],
+				hasReportedCost: false,
+			},
+		};
+		api.getUsageDashboard.mockResolvedValue(resp);
+		api.getSubscriptionUsage.mockResolvedValue(planLimitsResp());
+		api.getProviderBalances.mockResolvedValue({
+			authorized: true,
+			providers: [
+				{
+					provider: "openrouter",
+					displayName: "OpenRouter",
+					accountId: "or-1",
+					accountLabel: "Workspace account",
+					status: "available",
+					balance: { remaining: 12.5, currency: "USD" },
+					balances: [{ remaining: 12.5, currency: "USD" }],
+				},
+			],
+		});
+
+		const w = await mountAs({ isAdmin: true });
+		const toggle = w.get('[data-testid="usage-section-toggle"]');
+		expect(toggle.text()).toContain("Chat subscription");
+		expect(toggle.text()).toContain("API keys");
+		const limits = w.get('[aria-label="Current limits"]');
+		expect(
+			toggle.element.compareDocumentPosition(limits.element) &
+				Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+
+		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(2);
+		expect(w.find('[data-testid="api-credits-section"]').exists()).toBe(false);
+		expect(w.find('[aria-label="Usage history filters"]').exists()).toBe(false);
+		expect(w.find('[aria-label="Usage summary"]').exists()).toBe(false);
+
+		await tab(w, "api_key").trigger("click");
+		await flushPromises();
+		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(0);
+		expect(w.get('[data-testid="api-credits-section"]').text()).toContain("US$12.50 left");
+		expect(w.find('[aria-label="Usage history filters"]').exists()).toBe(true);
+		expect(w.find('select[aria-label="Filter by agent"]').exists()).toBe(false);
+		const summary = w.get('[aria-label="Usage summary"]').text();
+		expect(summary).toContain("32.5k");
+		expect(summary).not.toContain("1m");
+		expect(summary).not.toContain("Estimated API cost");
+		expect(summary).not.toContain("US$0.04");
+		expect(w.text()).not.toContain("Breakdown");
+	});
+
+	it("keeps Users & limits as a separate right-end button and opens complete user report popup on user click", async () => {
+		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
+		api.adminListUserUsage.mockResolvedValue({
+			ok: true,
+			data: [
+				{
+					user: "alice@example.test",
+					full_name: "Alice",
+					month_tokens: 150000,
+					total_tokens: 900000,
+					monthly_token_limit: 0,
+					limit_period: "All time",
+					period_tokens: 0,
+					last_usage_at: null,
+					per_model: [],
+				},
+			],
+		});
+		api.adminGetUserUsageReport.mockResolvedValue({
+			ok: true,
+			data: {
+				period: "30d",
+				user: {
+					user: "alice@example.test",
+					full_name: "Alice",
+					monthly_token_limit: 0,
+					limit_period: "All time",
+					per_model: [],
+				},
+				summary: {
+					displayedTokens: 150000,
+					uncachedInput: 120000,
+					cachedInput: 0,
+					cacheCreation: 0,
+					output: 30000,
+					turns: 4,
+					providerReportedCostUsd: null,
+				},
+				models: [
+					{
+						provider: "anthropic",
+						model: "claude-haiku-4-5",
+						displayedTokens: 150000,
+						turns: 4,
+					},
+				],
+				dailyModels: [
+					{
+						date: "2026-12-21",
+						provider: "anthropic",
+						model: "claude-haiku-4-5",
+						uncachedInput: 120000,
+						cachedInput: 0,
+						cacheCreation: 0,
+						output: 30000,
+						displayedTokens: 150000,
+						turns: 4,
+					},
+				],
+			},
+		});
+
+		// Member never sees Users & limits button
+		const memberW = await mountAs({ isAdmin: false });
+		expect(memberW.find('[data-testid="users-limits-button"]').exists()).toBe(false);
+
+		// Admin on single-mode dashboard keeps Chat subscription / API keys toggle hidden, while Users & limits button sits on the right end
+		const adminW = await mountAs({ isAdmin: true });
+		expect(adminW.find('[data-testid="usage-section-toggle"]').exists()).toBe(false);
+		const usersBtn = adminW.get('[data-testid="users-limits-button"]');
+		expect(usersBtn.text()).toContain("Users & limits");
+		expect(usersBtn.classes()).toContain("ml-auto");
+
+		await usersBtn.trigger("click");
+		await flushPromises();
+		const usersSec = adminW.get('[data-testid="users-usage-section"]');
+		expect(usersSec.text()).toContain("Alice");
+		expect(usersSec.text()).toContain("150k this month · 900k total · unlimited");
+
+		// Clicking a user opens the complete report popup (not a dropdown)
+		await usersSec.get('button[aria-label="Open usage report for Alice"]').trigger("click");
+		await flushPromises();
+		expect(api.adminGetUserUsageReport).toHaveBeenCalledWith("alice@example.test", "30d");
+		const reportPopup = adminW.get('[data-testid="user-usage-report-dialog"]');
+		expect(reportPopup.text()).toContain("2026-12-21");
+		expect(reportPopup.text()).toContain("claude-haiku-4-5");
+		expect(reportPopup.text()).toContain("150k");
+
+		// Edit limit from the row button still opens TokenLimitDialog cleanly
+		await usersSec.get('button[aria-label="Edit token limit for Alice"]').trigger("click");
+		const limitDialog = adminW
+			.findAll(".stub-dialog")
+			.find((d) => d.find("h4").text() === "Token limit · Alice");
+		expect(limitDialog).toBeTruthy();
+		const preset500k = limitDialog.findAll("button").find((b) => b.text() === "500K");
+		await preset500k.trigger("click");
+		await limitDialog.find("select.stub-select").setValue("Monthly");
+		await limitDialog
+			.findAll("button")
+			.find((b) => b.text() === "Save")
+			.trigger("click");
+		await flushPromises();
+
+		expect(api.adminSetUserLimit).toHaveBeenCalledWith(
+			"alice@example.test",
+			500000,
+			"Monthly"
+		);
+		expect(usersSec.text()).toContain("500k · monthly");
+
+		// Reset tokens from popup confirms and resets counters to 0
+		await reportPopup
+			.findAll("button")
+			.find((b) => b.text() === "Reset tokens")
+			.trigger("click");
+		await flushPromises();
+		expect(mockConfirm.confirm).toHaveBeenCalled();
+		expect(api.adminResetUserTokens).toHaveBeenCalledWith("alice@example.test");
+		expect(usersSec.text()).toContain("0 of 500k this month · 0%");
 	});
 });

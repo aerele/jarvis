@@ -1,7 +1,32 @@
 <template>
-	<Dialog v-model="show" :options="{ title }">
+	<Dialog
+		v-model="show"
+		:options="{ title }"
+		:disable-outside-click-to-close="saving"
+		@after-leave="$emit('after-leave')"
+	>
 		<template #body-content>
 			<div class="flex flex-col gap-4">
+				<div class="flex flex-col gap-1.5">
+					<span class="text-xs font-medium text-ink-gray-6">Quick presets</span>
+					<div
+						class="flex flex-wrap items-center gap-1.5"
+						role="group"
+						aria-label="Quick cap presets"
+					>
+						<Button
+							v-for="preset in presets"
+							:key="preset.value"
+							:label="preset.label"
+							size="sm"
+							:variant="
+								Number(limitDraft || 0) === preset.value ? 'subtle' : 'outline'
+							"
+							:disabled="saving"
+							@click="limitDraft = preset.value"
+						/>
+					</div>
+				</div>
 				<FormControl
 					type="number"
 					label="Limit (tokens)"
@@ -48,7 +73,7 @@ const props = defineProps({
 	limit: { type: Number, default: 0 },
 	period: { type: String, default: "All time" },
 });
-const emit = defineEmits(["update:modelValue", "saved"]);
+const emit = defineEmits(["update:modelValue", "saved", "after-leave"]);
 
 const show = computed({
 	get: () => props.modelValue,
@@ -57,13 +82,21 @@ const show = computed({
 const limitDraft = ref(props.limit);
 const periodDraft = ref(props.period);
 const saving = ref(false);
+const presets = [
+	{ label: "Unlimited", value: 0 },
+	{ label: "100K", value: 100_000 },
+	{ label: "500K", value: 500_000 },
+	{ label: "1M", value: 1_000_000 },
+	{ label: "5M", value: 5_000_000 },
+];
 watch(
-	() => props.modelValue,
-	(open) => {
+	() => [props.modelValue, props.user, props.model, props.limit, props.period],
+	([open]) => {
 		if (!open) return;
 		limitDraft.value = props.limit;
 		periodDraft.value = props.period;
-	}
+	},
+	{ immediate: true }
 );
 
 const title = computed(() =>

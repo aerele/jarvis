@@ -118,6 +118,7 @@ class TestCorrectedDashboardPrice(TestCase):
 			last_at=datetime(2026, 12, 20),
 			model="fixture",
 			recorded_provider="anthropic",
+			recorded_auth_mode="api_key",
 			profile_agent_id="full",
 			turns=1,
 			tokens_in=1_000_000,

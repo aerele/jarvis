@@ -9,17 +9,20 @@ function dashboard() {
     uncachedInput: 900,
     output: 100,
     processedTokens: 1000,
-    estimatedCostUsd: (index + 1) / 100,
+    providerReportedCostUsd: (index + 1) / 100,
   }));
   const totals = {
     turns: 7,
-    userMessages: 7,
-    assistantMessages: 7,
+    userMessages: null,
+    assistantMessages: null,
     uncachedInput: 6300,
     output: 700,
     processedTokens: 7000,
-    estimatedCostUsd: 0.28,
-    costStatus: "complete",
+    estimatedCostUsd: null,
+    providerReportedCostUsd: 0.28,
+    providerCostRecords: 7,
+    apiKeyTurns: 7,
+    subscriptionTurns: 0,
   };
   return {
     period: "7d",
@@ -28,8 +31,8 @@ function dashboard() {
     totals,
     startDate: daily[0].date,
     endDate: daily[6].date,
-    availableAgents: [{ id: "full", label: "Main Assistant" }],
     subscriptionProviders: ["anthropic"],
+    apiKeyProviders: ["deepseek"],
     apiBalanceProviders: ["deepseek"],
     models: [
       {
@@ -38,11 +41,21 @@ function dashboard() {
         provider: "deepseek",
       },
     ],
-    agents: [{ ...totals, agentId: "full", agentName: "Main Assistant" }],
-    skills: [
-      { skillId: "sample", skillName: "Example", calls: 1, users: 1, share: 1 },
-    ],
     providerDaily: daily.map((row) => ({ ...row, provider: "deepseek" })),
+    apiKey: {
+      totals,
+      daily,
+      providerDaily: daily.map((row) => ({ ...row, provider: "deepseek" })),
+      models: [
+        {
+          ...totals,
+          model: "custom-" + "longmodel".repeat(12),
+          provider: "deepseek",
+        },
+      ],
+      providers: ["deepseek"],
+      hasReportedCost: true,
+    },
   };
 }
 
@@ -134,22 +147,25 @@ for (const theme of ["light", "dark"]) {
     await page.goto("/jarvis/?settings=usage&nosocket", {
       waitUntil: "domcontentloaded",
     });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.getByTestId("usage-section-toggle")).toBeVisible({
+      timeout: 20000,
+    });
+    await expect(page.getByTestId("plan-limit")).toContainText("11% remaining");
+    await page.getByRole("radio", { name: "API keys" }).click();
     const summary = page.locator('[aria-label="Usage summary"]');
     await expect(summary).toBeVisible({ timeout: 20000 });
+    await expect(summary).toContainText("Tokens");
+    await expect(summary).toContainText("Reported cost");
     await expect(summary).toContainText("US$0.28");
+    await expect(summary).not.toContainText("Estimated API cost");
     await expect(page.getByText("Workspace pool", { exact: true })).toHaveCount(
       0
     );
-    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await expect(page.getByTestId("plan-limit")).toContainText("11% remaining");
+    await expect(page.getByText("Breakdown", { exact: true })).toHaveCount(0);
     await expect(page.getByTestId("api-credit-row")).toContainText(
       "123,456.78"
     );
-    const trigger = page.getByRole("button", {
-      name: "Breakdown",
-      exact: true,
-    });
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
     const refresh = page.getByRole("button", {
       name: "Refresh usage",
       exact: true,
@@ -160,16 +176,10 @@ for (const theme of ["light", "dark"]) {
     });
     await expect(refresh).toBeVisible();
     await expect(close).toBeVisible();
-    await trigger.focus();
-    await page.keyboard.press("Enter");
-    await expect(trigger).toHaveAttribute("aria-expanded", "true");
     const scroll = summary.locator(
       'xpath=ancestor::*[contains(@class,"jv-scroll-overlay")][1]'
     );
     await expect(scroll.locator(".jv-echart svg").first()).toBeVisible();
-    await expect(
-      scroll.getByRole("region", { name: "Usage by model" })
-    ).toContainText("custom-" + "longmodel".repeat(12));
     for (const width of [320, 360, 390, 414, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 840 });
       await expect
@@ -208,10 +218,6 @@ for (const theme of ["light", "dark"]) {
         /NaN|Infinity|Invalid Date|undefined/
       );
     }
-    await scroll.getByText("Details", { exact: true }).click();
-    await expect(scroll.getByText("Replies", { exact: true })).toBeVisible();
-    await trigger.press("Space");
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(errors).toEqual([]);
   });
 }

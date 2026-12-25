@@ -220,8 +220,9 @@ def update_my_settings(
 
 @frappe.whitelist(methods=["POST"])
 def admin_list_user_usage() -> dict:
-	"""Every user with a settings row, joined to enabled site users: usage
-	counters (rollover-aware), limits, and last activity. Admins only."""
+	"""Every enabled workspace user (plus any enabled user with settings), joined
+	to usage counters (rollover-aware), limits, and last activity, sorted by spend.
+	Admins only."""
 	require_jarvis_admin()
 	rows = frappe.get_all(
 		USER_SETTINGS,
@@ -238,44 +239,212 @@ def admin_list_user_usage() -> dict:
 			*usage.period_select_fields(),
 		],
 	)
-	# One batched query for both "is this user enabled" and full_name, instead
-	# of an enabled-set query plus a frappe.db.get_value per row (N+1). Only
-	# enabled users are returned, same as before: a user missing from
-	# user_map (disabled, or deleted) is skipped below.
-	user_map = {
-		u.name: u.full_name
+	settings_by_user = {r.user: r for r in rows if r.user}
+
+	system_users = frappe.get_all(
+		"User",
+		filters={"enabled": 1, "user_type": "System User", "name": ["!=", "Guest"]},
+		fields=["name", "full_name"],
+	)
+	user_map: dict[str, str] = {u.name: u.full_name for u in system_users}
+
+	missing_settings_users = [u for u in settings_by_user if u not in user_map]
+	if missing_settings_users:
 		for u in frappe.get_all(
 			"User",
-			filters={"name": ["in", [r.user for r in rows]], "enabled": 1},
+			filters={"name": ["in", missing_settings_users], "enabled": 1},
 			fields=["name", "full_name"],
-		)
-	}
+		):
+			user_map[u.name] = u.full_name
+
 	# One batched query for every listed user's current-month per-model rows,
-	# bucketed in Python, instead of one _per_model_rows(user) call per row
-	# (N+1). The single-user path (get_my_settings / _measured_usage) keeps
-	# using _per_model_rows directly - it's already a single query there.
-	per_model_by_user = _per_model_rows_by_user([r.user for r in rows])
+	# bucketed in Python, instead of one _per_model_rows(user) call per row (N+1).
+	per_model_by_user = _per_model_rows_by_user(list(settings_by_user.keys()))
 	out = []
-	for r in rows:
-		if r.user not in user_map:
-			continue
-		out.append(
-			{
-				"user": r.user,
-				"full_name": user_map[r.user] or r.user,
+	for uid, full_name in user_map.items():
+		r = settings_by_user.get(uid)
+		if r is not None:
+			month_tokens = _month_tokens_effective(r.usage_month, r.month_tokens)
+			total_tokens = cint(r.total_tokens)
+			entry = {
+				"user": uid,
+				"full_name": full_name or uid,
 				"monthly_token_limit": cint(r.monthly_token_limit),
 				**_period_fields(r),
 				"usage_month": r.usage_month,
-				"month_tokens": _month_tokens_effective(r.usage_month, r.month_tokens),
+				"month_tokens": month_tokens,
 				"month_input_tokens": _month_tokens_effective(r.usage_month, r.month_input_tokens),
 				"month_output_tokens": _month_tokens_effective(r.usage_month, r.month_output_tokens),
-				"total_tokens": cint(r.total_tokens),
+				"total_tokens": total_tokens,
 				"last_usage_at": r.last_usage_at,
 				"last_synced_at": r.last_synced_at,
-				"per_model": per_model_by_user.get(r.user, []),
+				"per_model": per_model_by_user.get(uid, []),
 			}
+		else:
+			entry = {
+				"user": uid,
+				"full_name": full_name or uid,
+				"monthly_token_limit": 0,
+				"limit_period": usage.LIMIT_PERIOD_ALL_TIME,
+				"period_tokens": 0,
+				"usage_month": None,
+				"month_tokens": 0,
+				"month_input_tokens": 0,
+				"month_output_tokens": 0,
+				"total_tokens": 0,
+				"last_usage_at": None,
+				"last_synced_at": None,
+				"per_model": [],
+			}
+		out.append(entry)
+
+	out.sort(
+		key=lambda row: (
+			-int(row.get("month_tokens") or 0),
+			-int(row.get("total_tokens") or 0),
+			-int(row.get("monthly_token_limit") or 0),
+			str(row.get("full_name") or row.get("user") or "").lower(),
 		)
+	)
 	return {"ok": True, "data": out}
+
+
+@frappe.whitelist(methods=["POST"])
+def admin_get_user_usage_report(user: str, period: str = "30d") -> dict:
+	"""Complete day-by-day and model-by-model usage report for a single user.
+
+	Strictly gated to Jarvis Admins via ``require_jarvis_admin()``. Returns
+	window summary totals, per-model totals, and per-(day, provider, model) rows
+	alongside the user's configured limits.
+	"""
+	require_jarvis_admin()
+	user = _s(user)
+	if not user or not frappe.db.exists("User", user):
+		return {"ok": False, "reason": "unknown_user"}
+
+	from datetime import timedelta
+	from decimal import Decimal
+
+	from jarvis.chat import usage_dashboard
+
+	period_key = period if period in usage_dashboard.PERIOD_DAYS else "30d"
+	days_count = usage_dashboard.PERIOD_DAYS[period_key]
+	today_dt = frappe.utils.getdate(frappe.utils.today())
+	start_date = today_dt - timedelta(days=days_count - 1)
+
+	user_info = frappe.db.get_value("User", user, ["name", "full_name"], as_dict=True) or {}
+	settings_row = frappe.db.get_value(
+		USER_SETTINGS,
+		{"user": user},
+		[
+			"monthly_token_limit",
+			"usage_month",
+			"month_tokens",
+			"month_input_tokens",
+			"month_output_tokens",
+			"total_tokens",
+			"last_usage_at",
+			*usage.period_select_fields(),
+		],
+		as_dict=True,
+	)
+
+	groups = usage_dashboard._turn_groups(
+		user=user,
+		is_workspace=False,
+		start_date=start_date,
+		end_date=today_dt,
+		agent_filter="",
+	)
+	catalog_providers, settings_providers, _ = usage_dashboard._catalog_and_settings_context()
+
+	summary_bucket = usage_dashboard._empty_bucket()
+	model_buckets: dict[tuple[str, str], dict] = {}
+	daily_model_buckets: dict[tuple[str, str, str], dict] = {}
+
+	for r in groups:
+		d_str = usage_dashboard._iso(r.day) or today_dt.isoformat()
+		model_id = (r.model or "").strip() or "unknown"
+		recorded_provider = (
+			getattr(r, "recorded_provider", None) or r.get("recorded_provider") or ""
+		).strip()
+		provider = usage_dashboard._infer_provider(
+			model_id,
+			catalog_providers,
+			settings_providers,
+			recorded_provider=recorded_provider,
+		)
+		provider_cost_count = int(r.get("provider_cost_count") or 0)
+		provider_cost_dec = (
+			Decimal(str(r.get("provider_cost_usd")))
+			if provider_cost_count > 0 and r.get("provider_cost_usd") is not None
+			else None
+		)
+		auth_mode = usage_dashboard._infer_auth_mode(
+			r,
+			provider_cost_count=provider_cost_count,
+			provider_cost_usd=provider_cost_dec,
+		)
+		for bucket in (
+			summary_bucket,
+			model_buckets.setdefault((provider, model_id), usage_dashboard._empty_bucket()),
+			daily_model_buckets.setdefault((d_str, provider, model_id), usage_dashboard._empty_bucket()),
+		):
+			usage_dashboard._accumulate(
+				bucket,
+				r,
+				None,
+				provider_cost=provider_cost_dec,
+				provider_cost_turns=provider_cost_count,
+				auth_mode=auth_mode,
+				eligible_for_estimate=False,
+			)
+
+	summary = usage_dashboard._finalize_bucket(summary_bucket, user_messages=None, assistant_messages=None)
+	models = []
+	for (provider, model_id), b in model_buckets.items():
+		fin = usage_dashboard._finalize_bucket(b, user_messages=None, assistant_messages=None)
+		fin.update(provider=provider, model=model_id)
+		models.append(fin)
+	models.sort(key=lambda x: (x["displayedTokens"], x["turns"]), reverse=True)
+
+	daily_models = []
+	for (d_iso, provider, model_id), b in daily_model_buckets.items():
+		fin = usage_dashboard._finalize_bucket(b, user_messages=None, assistant_messages=None)
+		fin.update(date=d_iso, provider=provider, model=model_id)
+		daily_models.append(fin)
+	daily_models.sort(key=lambda x: (x["date"], x["displayedTokens"], x["turns"]), reverse=True)
+
+	user_cap = {
+		"user": user,
+		"full_name": user_info.get("full_name") or user,
+		"monthly_token_limit": cint(settings_row.get("monthly_token_limit")) if settings_row else 0,
+		**(
+			_period_fields(settings_row)
+			if settings_row
+			else {"limit_period": usage.LIMIT_PERIOD_ALL_TIME, "period_tokens": 0}
+		),
+		"month_tokens": (
+			_month_tokens_effective(settings_row.get("usage_month"), settings_row.get("month_tokens"))
+			if settings_row
+			else 0
+		),
+		"total_tokens": cint(settings_row.get("total_tokens")) if settings_row else 0,
+		"last_usage_at": settings_row.get("last_usage_at") if settings_row else None,
+		"per_model": _per_model_rows(user) if settings_row else [],
+	}
+	return {
+		"ok": True,
+		"data": {
+			"period": period_key,
+			"startDate": start_date.isoformat(),
+			"endDate": today_dt.isoformat(),
+			"user": user_cap,
+			"summary": summary,
+			"models": models,
+			"dailyModels": daily_models,
+		},
+	}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -341,6 +510,94 @@ def admin_set_user_model_limit(user: str, model: str, monthly_token_limit: int =
 	usage.get_or_create_user_settings(user)
 	usage.set_model_limit(user, model, limit)
 	return {"ok": True, "data": {"user": user, "model": model, "monthly_token_limit": limit}}
+
+
+@frappe.whitelist(methods=["POST"])
+def admin_reset_user_tokens(user: str, model: str | None = None) -> dict:
+	"""Reset a user's quota & spend counters on ``Jarvis User Settings`` (and
+	current-month ``Jarvis User Model Usage``) to 0 without deleting historical
+	``Jarvis Turn Usage`` logs. When ``model`` is given, only that model's
+	current-month counter is reset. Admins only."""
+	require_jarvis_admin()
+	user = _s(user)
+	if not user or not frappe.db.exists("User", user):
+		return {"ok": False, "reason": "unknown_user"}
+	doc = usage.get_or_create_user_settings(user)
+	now = frappe.utils.now_datetime()
+	month = usage.current_month_key()
+	model_clean = _s(model) if model is not None else ""
+
+	if model_clean:
+		frappe.db.sql(
+			"""UPDATE `tabJarvis User Model Usage`
+			   SET month_input_tokens = 0, month_output_tokens = 0, modified = %(now)s
+			   WHERE parent = %(parent)s AND parenttype = %(ptype)s
+				 AND parentfield = %(pfield)s AND month_key = %(month)s
+				 AND model = %(model)s""",
+			{
+				"now": now,
+				"parent": doc.name,
+				"ptype": USER_SETTINGS,
+				"pfield": usage.MODEL_USAGE_FIELD,
+				"month": month,
+				"model": model_clean,
+			},
+		)
+	else:
+		current_period = getattr(doc, "limit_period", None) or usage.LIMIT_PERIOD_ALL_TIME
+		frappe.db.set_value(
+			USER_SETTINGS,
+			doc.name,
+			{
+				"period_tokens": 0,
+				"period_key": usage.current_period_key(current_period),
+				"month_tokens": 0,
+				"month_input_tokens": 0,
+				"month_output_tokens": 0,
+				"usage_month": month,
+				"total_tokens": 0,
+			},
+			update_modified=False,
+		)
+		frappe.db.sql(
+			"""UPDATE `tabJarvis User Model Usage`
+			   SET month_input_tokens = 0, month_output_tokens = 0, modified = %(now)s
+			   WHERE parent = %(parent)s AND parenttype = %(ptype)s
+				 AND parentfield = %(pfield)s AND month_key = %(month)s""",
+			{
+				"now": now,
+				"parent": doc.name,
+				"ptype": USER_SETTINGS,
+				"pfield": usage.MODEL_USAGE_FIELD,
+				"month": month,
+			},
+		)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- reset durable before reply
+	return {
+		"ok": True,
+		"data": {
+			"user": user,
+			"model": model_clean,
+			"total_tokens": 0 if not model_clean else cint(getattr(doc, "total_tokens", 0)),
+			"month_tokens": (
+				0
+				if not model_clean
+				else _month_tokens_effective(
+					getattr(doc, "usage_month", None), getattr(doc, "month_tokens", 0)
+				)
+			),
+			"period_tokens": (
+				0
+				if not model_clean
+				else usage.period_tokens_effective(
+					getattr(doc, "limit_period", None),
+					getattr(doc, "period_key", None),
+					getattr(doc, "period_tokens", 0),
+				)
+			),
+			"per_model": _per_model_rows(doc.name),
+		},
+	}
 
 
 @frappe.whitelist(methods=["POST"])

@@ -94,3 +94,4 @@ jarvis.patches.v2_36_remove_unserializable_pcal_rq_jobs
 jarvis.patches.v2_37_retire_payment_calendar_v1
 jarvis.patches.v2_38_reload_turn_usage_phase3
 jarvis.patches.v2_39_reload_turn_usage_phase3_2
+jarvis.patches.v2_40_reload_turn_usage_auth_mode

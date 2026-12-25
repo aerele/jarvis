@@ -60,7 +60,7 @@ class TestProviderAwarePricing(FrappeTestCase):
 	def setUp(self):
 		pricing.clear_pricing_cache()
 
-	def test_openrouter_reference_only_for_exact_unpriced_subscription(self):
+	def test_subscription_usage_never_uses_openrouter_reference_estimates(self):
 		mid = "gpt-6.2-sol"
 		direct = dict(model_id=mid, tier="subscription", input_price_per_1m_usd=0, output_price_per_1m_usd=0)
 		gateway = dict(
@@ -75,6 +75,7 @@ class TestProviderAwarePricing(FrappeTestCase):
 			model=mid,
 			profile_agent_id="",
 			recorded_provider="openai",
+			recorded_auth_mode="subscription",
 			turns=1,
 			tokens_in=1_000_000,
 			tokens_out=100_000,
@@ -83,46 +84,24 @@ class TestProviderAwarePricing(FrappeTestCase):
 			cache_reported=0,
 		)
 
-		def check(cost, referenced):
-			with (
-				patch.object(usage_dashboard, "_turn_groups", return_value=[row]),
-				patch.object(usage_dashboard, "_collection_bounds", return_value=(None, None)),
-				patch.object(usage_dashboard, "_available_agents", return_value=[]),
-				patch.object(usage_dashboard, "_messages_by_day", return_value=({}, {})),
-				patch.object(usage_dashboard, "_skill_breakdown", return_value=([], None)),
-				patch.object(usage_dashboard, "_catalog_and_settings_context", return_value=({}, {}, {})),
-				patch("jarvis.admin_client.get_model_catalog", return_value=catalog),
-				patch.object(usage_dashboard, "has_jarvis_admin_access", return_value=False),
-			):
-				dash = usage_dashboard.build_usage_dashboard(user=USER_P3, period="7d")
-			self.assertEqual(dash["totals"]["estimatedCostUsd"], cost)
-			self.assertEqual(dash["pricing"]["hasOpenRouterReferenceRates"], referenced)
-			self.assertEqual(dash["models"][0]["provider"], row.recorded_provider)
-
-		check(3, True)
-		self.assertFalse(pricing.resolve_model_pricing(mid, provider="openai", catalog=catalog).is_priced)
-		row.recorded_provider = "ollama"
-		check(None, False)
-		row.recorded_provider = "openai"
-		for overrides in (
-			{"currency": "CNY"},
-			{"model_id": "openai/" + mid + "-pro"},
-			{"input_price_per_1m_usd": 0},
-			{"output_price_per_1m_usd": "NaN"},
+		with (
+			patch.object(usage_dashboard, "_turn_groups", return_value=[row]),
+			patch.object(usage_dashboard, "_collection_bounds", return_value=(None, None)),
+			patch.object(usage_dashboard, "_available_agents", return_value=[]),
+			patch.object(usage_dashboard, "_messages_by_day", return_value=({}, {})),
+			patch.object(usage_dashboard, "_skill_breakdown", return_value=([], None)),
+			patch.object(usage_dashboard, "_catalog_and_settings_context", return_value=({}, {}, {})),
+			patch("jarvis.admin_client.get_model_catalog", return_value=catalog),
+			patch.object(usage_dashboard, "has_jarvis_admin_access", return_value=False),
 		):
-			catalog[1]["models"] = [{**gateway, **overrides}]
-			check(None, False)
-		catalog[1]["models"] = [gateway]
-		direct.update(input_price_per_1m_usd=4, output_price_per_1m_usd=20)
-		check(6, False)
-		row.update(
-			pricing_recorded=1,
-			input_price_per_1m=1,
-			output_price_per_1m=5,
-			has_input_price=1,
-			has_output_price=1,
-		)
-		check(1.5, False)
+			dash = usage_dashboard.build_usage_dashboard(user=USER_P3, period="7d")
+		self.assertIsNone(dash["totals"]["estimatedCostUsd"])
+		self.assertEqual(dash["totals"]["costStatus"], "none")
+		self.assertEqual(dash["totals"]["subscriptionTurns"], 1)
+		self.assertEqual(dash["totals"]["apiEstimatedTurns"], 0)
+		self.assertEqual(dash["totals"]["unpricedRecords"], 0)
+		self.assertFalse(dash["pricing"]["hasOpenRouterReferenceRates"])
+		self.assertEqual(dash["models"][0]["provider"], "openai")
 
 	def test_same_model_id_under_two_providers_does_not_collide_regardless_of_order(self):
 		cat_ab = [
@@ -557,6 +536,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="claude-sonnet-4-6",
 				profile_agent_id="",
 				recorded_provider="anthropic",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=100_000,
 				tokens_out=20_000,
@@ -568,12 +548,13 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				missing_turns=0,
 				estimated_turns=0,
 			),
-			# 2. Claude subscription request with API-equivalent cost
+			# 2. Claude subscription request (never receives estimated API cost)
 			frappe._dict(
 				day=d0,
 				model="claude-sonnet-4-6",
 				profile_agent_id="",
 				recorded_provider="anthropic",
+				recorded_auth_mode="subscription",
 				turns=1,
 				tokens_in=50_000,
 				tokens_out=10_000,
@@ -591,6 +572,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="gpt-4o",
 				profile_agent_id="",
 				recorded_provider="openai",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=80_000,
 				tokens_out=20_000,
@@ -608,6 +590,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="o3-mini",
 				profile_agent_id="role-erp",
 				recorded_provider="openai",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=40_000,
 				tokens_out=30_000,
@@ -620,12 +603,13 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				missing_turns=0,
 				estimated_turns=0,
 			),
-			# 5. ChatGPT subscription request
+			# 5. ChatGPT subscription request (never receives estimated API cost)
 			frappe._dict(
 				day=d0,
 				model="gpt-4o",
 				profile_agent_id="",
 				recorded_provider="openai",
+				recorded_auth_mode="subscription",
 				turns=1,
 				tokens_in=20_000,
 				tokens_out=5_000,
@@ -712,6 +696,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="kimi-k3",
 				profile_agent_id="",
 				recorded_provider="moonshot",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=50_000,
 				tokens_out=10_000,
@@ -729,6 +714,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="llama3",
 				profile_agent_id="",
 				recorded_provider="ollama",
+				recorded_auth_mode="local",
 				turns=1,
 				tokens_in=50_000,
 				tokens_out=10_000,
@@ -746,6 +732,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="custom-qwen-32b",
 				profile_agent_id="",
 				recorded_provider="openai_compat",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=30_000,
 				tokens_out=10_000,
@@ -763,6 +750,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="meta-llama/llama-3.3-70b:free",
 				profile_agent_id="",
 				recorded_provider="openrouter",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=40_000,
 				tokens_out=10_000,
@@ -780,6 +768,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="unknown-future-x",
 				profile_agent_id="",
 				recorded_provider="other",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=10_000,
 				tokens_out=5_000,
@@ -797,6 +786,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="claude-sonnet-4-6",
 				profile_agent_id="",
 				recorded_provider="anthropic",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=10_000,
 				tokens_out=2_000,
@@ -814,6 +804,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="gpt-4o",
 				profile_agent_id="role-ap",
 				recorded_provider="openai",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=25_000,
 				tokens_out=5_000,
@@ -831,6 +822,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="claude-sonnet-4-6",
 				profile_agent_id="role-erp",
 				recorded_provider="anthropic",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=30_000,
 				tokens_out=8_000,
@@ -848,6 +840,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="gpt-4o",
 				profile_agent_id="",
 				recorded_provider="openai",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=10_000,
 				tokens_out=2_000,
@@ -865,6 +858,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="gemini-2.5-pro",
 				profile_agent_id="",
 				recorded_provider="google",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=20_000,
 				tokens_out=4_000,
@@ -882,6 +876,7 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 				model="gpt-4o",
 				profile_agent_id="",
 				recorded_provider="openai",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=0,
 				tokens_out=0,
@@ -929,31 +924,35 @@ class TestReconciliationAndMultiProviderIntegration(FrappeTestCase):
 		self.assertEqual(t["processedTokens"], 1_851_000)
 		self.assertEqual(t["estimatedOutputTurns"], 1)
 		self.assertEqual(t["missingUsageTurns"], 1)
-		self.assertEqual(t["unpricedRecords"], 3)
-		self.assertEqual(t["pricedRecords"], 17)
+		self.assertEqual(t["subscriptionTurns"], 2)
+		self.assertEqual(t["apiKeyTurns"], 17)
+		self.assertEqual(t["apiEstimatedTurns"], 17)
+		self.assertEqual(t["unpricedRecords"], 2)
+		self.assertEqual(t["pricedRecords"], 15)
 		self.assertEqual(t["costStatus"], "partial")
-		self.assertEqual(dash["pricing"]["unpricedModelCount"], 3)
+		self.assertEqual(dash["pricing"]["unpricedModelCount"], 2)
+		self.assertTrue(dash["pricing"]["hasMixedAuthModes"])
 
-		# Independent expected cost calculation:
-		# 1. claude-sonnet-4-6 (anth): 100k*3 + 20k*15 + 200k*0.3 + 50k*3.75 = 0.3 + 0.3 + 0.06 + 0.1875 = 0.8475
-		# 2. claude-sonnet-4-6 (anth): 50k*3 + 10k*15 = 0.15 + 0.15 = 0.30
-		# 3. gpt-4o (openai): 80k*2.5 + 20k*10 + 100k*1.25 = 0.2 + 0.2 + 0.125 = 0.525
-		# 4. o3-mini (openai): 40k*1.1 + 30k*4.4 = 0.044 + 0.132 = 0.176
-		# 5. gpt-4o (openai): 20k*2.5 + 5k*10 = 0.05 + 0.05 = 0.10
-		# 6. gemini-2.5-pro: 60k*1.25 + 15k*10 + 40k*0.125 = 0.075 + 0.15 + 0.005 = 0.230
-		# 7. deepseek-flash: 100k*0.27 + 50k*1.1 + 300k*0.027 = 0.027 + 0.055 + 0.0081 = 0.0901
-		# 8. anthropic/claude-sonnet-4-6 (openrouter): 100k*3.3 + 10k*16.5 + 50k*0.33 = 0.33 + 0.165 + 0.0165 = 0.5115
-		# 9. openai/gpt-4o (openrouter): 40k*2.75 + 10k*11 = 0.11 + 0.11 = 0.22
-		# 10. kimi-k3 (moonshot): 50k*2 + 10k*8 = 0.1 + 0.08 = 0.18
-		# 11-14: 0 (unpriced / free)
-		# 15. claude-sonnet-4-6 (anth): 10k*3 + 2k*15 = 0.03 + 0.03 = 0.06
-		# 16. gpt-4o (openai): 25k*2.5 + 5k*10 = 0.0625 + 0.05 = 0.1125
-		# 17. claude-sonnet-4-6 (anth): 30k*3 + 8k*15 + 10k*0.3 = 0.09 + 0.12 + 0.003 = 0.213
-		# 18. gpt-4o (openai): 10k*2.5 + 2k*10 = 0.025 + 0.02 = 0.045
-		# 19. gemini-2.5-pro: 20k*1.25 + 4k*10 = 0.025 + 0.04 = 0.065
+		# Independent expected cost calculation (excludes subscription scenarios #2 and #5):
+		# 1. claude-sonnet-4-6 (anth): 0.8475
+		# 2. claude-sonnet-4-6 (subscription): excluded
+		# 3. gpt-4o (openai): 0.525
+		# 4. o3-mini (openai): 0.176
+		# 5. gpt-4o (subscription): excluded
+		# 6. gemini-2.5-pro: 0.230
+		# 7. deepseek-flash: 0.0901
+		# 8. anthropic/claude-sonnet-4-6 (openrouter): 0.5115
+		# 9. openai/gpt-4o (openrouter): 0.22
+		# 10. kimi-k3 (moonshot): 0.18
+		# 11-14: 0 (local / unpriced / free)
+		# 15. claude-sonnet-4-6 (anth): 0.06
+		# 16. gpt-4o (openai): 0.1125
+		# 17. claude-sonnet-4-6 (anth): 0.213
+		# 18. gpt-4o (openai): 0.045
+		# 19. gemini-2.5-pro: 0.065
 		# 20. gpt-4o missing: 0
-		# Total expected cost = 3.6756 USD
-		self.assertAlmostEqual(t["estimatedCostUsd"], 3.6756, places=6)
+		# Total expected cost = 3.2756 USD
+		self.assertAlmostEqual(t["estimatedCostUsd"], 3.2756, places=6)
 
 		# Reconcile daily, model, and agent totals against overall totals
 		self.assertEqual(sum(d["displayedTokens"] for d in dash["daily"]), t["displayedTokens"])
@@ -1022,6 +1021,7 @@ class TestHistoricalPricingPermissionsAndFiltering(FrappeTestCase):
 				model="gpt-4o",
 				profile_agent_id="",
 				recorded_provider="openai",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=500_000,
 				tokens_out=250_000,
@@ -1040,12 +1040,13 @@ class TestHistoricalPricingPermissionsAndFiltering(FrappeTestCase):
 				cache_read_price_per_1m=None,
 				cache_write_price_per_1m=None,
 			),
-			# Un-snapshotted legacy row falls back to current $4/$12 catalog rate
+			# Un-snapshotted legacy API-key row falls back to current $4/$12 catalog rate
 			frappe._dict(
 				day=d_feb,
 				model="gpt-4o",
 				profile_agent_id="",
 				recorded_provider="openai",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=500_000,
 				tokens_out=250_000,
@@ -1105,6 +1106,7 @@ class TestHistoricalPricingPermissionsAndFiltering(FrappeTestCase):
 				model="claude-sonnet-4-6",
 				profile_agent_id="",
 				recorded_provider="anthropic",
+				recorded_auth_mode="api_key",
 				turns=2,
 				tokens_in=160_000,
 				tokens_out=20_000,
@@ -1351,6 +1353,10 @@ class TestHistoricalPricingPermissionsAndFiltering(FrappeTestCase):
 
 	def test_dashboard_db_query_count_bounded_no_n_plus_1(self):
 		_ensure_user(USER_P3)
+		# Load the settings doc and doctype metadata first: a cold cache adds dozens of
+		# one-time metadata queries that say nothing about an N+1 in the dashboard.
+		frappe.get_cached_doc("Jarvis Settings")
+		frappe.get_meta(usage.MODEL_USAGE)
 		with (
 			patch("jarvis.admin_client.get_model_catalog", return_value=[]),
 			patch.object(usage_dashboard, "has_jarvis_admin_access", return_value=False),
@@ -1469,6 +1475,7 @@ class TestPhase31AuditFixes(FrappeTestCase):
 				model="partial-model",
 				profile_agent_id="",
 				recorded_provider="custom_cloud",
+				recorded_auth_mode="api_key",
 				turns=1,
 				tokens_in=1_000_000,
 				tokens_out=1_000_000,

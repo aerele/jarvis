@@ -11,17 +11,22 @@ those capabilities as ``False`` rather than fabricating placeholder figures.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
 
 from jarvis.chat.gateway_ids import provider_from_gateway
+
+_POOL_INDEX_SUFFIX_RE = re.compile(r"^([a-z0-9_]+)-(\d+)$")
 
 # Canonical provider keys aligned with usage_dashboard.py and frontend ProviderLogo.
 _PROVIDER_ALIASES: dict[str, str] = {
 	"anthropic": "anthropic",
 	"claude": "anthropic",
 	"anthropic_cli": "anthropic",
+	"claude-cli": "anthropic",
 	"openai": "openai",
 	"codex": "openai",
+	"openai-codex": "openai",
 	"chatgpt": "openai",
 	"google": "google",
 	"gemini": "google",
@@ -228,11 +233,28 @@ _CAPABILITIES: dict[str, ProviderCapability] = {
 }
 
 
+def is_numbered_pool_api_provider(raw: str | None) -> bool:
+	"""True when ``raw`` is a native-pool numbered API-key route (``<provider>-<index>``)."""
+	key = (raw or "").strip().lower()
+	match = _POOL_INDEX_SUFFIX_RE.match(key)
+	if not match:
+		return False
+	base = provider_from_gateway(match.group(1))
+	return (base or "").strip().lower() in _PROVIDER_ALIASES
+
+
 def canonical_provider(raw: str | None) -> str:
 	"""Normalize a provider id, label, or wire alias into a canonical usage key."""
 	unwired = provider_from_gateway((raw or "").strip())
 	key = (unwired or "").strip().lower()
-	return _PROVIDER_ALIASES.get(key, key or "other")
+	if key in _PROVIDER_ALIASES:
+		return _PROVIDER_ALIASES[key]
+	match = _POOL_INDEX_SUFFIX_RE.match(key)
+	if match:
+		base = (provider_from_gateway(match.group(1)) or "").strip().lower()
+		if base in _PROVIDER_ALIASES:
+			return _PROVIDER_ALIASES[base]
+	return key or "other"
 
 
 def get_provider_capability(provider: str | None) -> ProviderCapability:

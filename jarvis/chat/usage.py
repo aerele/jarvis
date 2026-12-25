@@ -36,7 +36,11 @@ from frappe.query_builder.functions import Coalesce
 
 from jarvis.chat import pricing, token_accounting, txn
 from jarvis.chat.gateway_ids import provider_from_gateway
-from jarvis.chat.provider_capabilities import canonical_provider
+from jarvis.chat.provider_capabilities import (
+	canonical_provider,
+	get_provider_capability,
+	is_numbered_pool_api_provider,
+)
 from jarvis.chat.runtime_notices import is_runtime_notice
 
 # The pool-mode "Auto" sentinel model id. turn_handler._session_model_for
@@ -1170,6 +1174,183 @@ def _resolve_recorded_provider(model: str, raw_provider: str) -> str:
 	return ""
 
 
+_SUBSCRIPTION_WIRE_PROVIDERS: frozenset[str] = frozenset(
+	{"anthropic_cli", "claude-cli", "openai-codex", "cliproxy-subs"}
+)
+
+
+def _normalize_auth_mode(raw) -> str:
+	val = str(raw or "").strip().lower()
+	if val == "api_key":
+		return "api_key"
+	if val in ("subscription", "oauth"):
+		return "subscription"
+	if val == "local":
+		return "local"
+	return ""
+
+
+def _model_id_matches(configured: str, executed: str) -> bool:
+	c = (configured or "").strip()
+	e = (executed or "").strip()
+	if not c or not e:
+		return False
+	if c == e:
+		return True
+	return c.rsplit("/", 1)[-1] == e.rsplit("/", 1)[-1]
+
+
+def _resolve_execution_identity(
+	row: dict | None,
+	*,
+	model: str = "",
+	raw_provider: str = "",
+	explicit_auth_mode: str = "",
+) -> tuple[str, str]:
+	"""Resolve ``(recorded_provider, recorded_auth_mode)`` from actual execution credentials.
+
+	Precedence:
+	1. Explicit caller / payload credential markers.
+	2. Trusted provider-reported USD billing cost (API-key execution).
+	3. Authoritative gateway runtime / wire provider markers (``claude-cli``,
+	   ``anthropic_cli``, ``openai-codex``, ``cliproxy-subs``, or numbered pool
+	   API-key lanes ``<provider>-<index>``).
+	4. Structurally API-key-only providers.
+	5. Active execution credentials configured in ``Jarvis Settings`` at execution
+	   time (snapshotted immediately so later settings edits never alter history).
+	"""
+	raw_prov_clean = (raw_provider or "").strip()
+	raw_prov_low = raw_prov_clean.lower()
+	recorded_provider = _resolve_recorded_provider(model, raw_prov_clean)
+
+	auth = _normalize_auth_mode(explicit_auth_mode)
+	if auth:
+		return recorded_provider, auth
+
+	if isinstance(row, dict):
+		for key in (
+			"credentialType",
+			"credential_type",
+			"authMode",
+			"auth_mode",
+			"executionAuthMode",
+			"execution_auth_mode",
+		):
+			auth = _normalize_auth_mode(row.get(key))
+			if auth:
+				return recorded_provider, auth
+
+	if (
+		isinstance(row, dict)
+		and token_accounting.extract_provider_cost_usd(row, provider=recorded_provider or raw_prov_clean)
+		is not None
+	):
+		return recorded_provider, "api_key"
+
+	is_cli = is_claude_cli_row(row)
+	if is_cli or raw_prov_low in ("anthropic_cli", "claude-cli"):
+		return recorded_provider or "anthropic", "subscription"
+	if raw_prov_low in ("openai-codex", "cliproxy-subs"):
+		fallback_prov = "openai" if raw_prov_low == "openai-codex" else ""
+		return recorded_provider or fallback_prov, "subscription"
+	if is_numbered_pool_api_provider(raw_prov_clean):
+		return recorded_provider, "api_key"
+
+	eff_prov = canonical_provider(recorded_provider or raw_prov_clean)
+	if eff_prov not in ("other", "pool", "openai_compat", "ollama", "vllm"):
+		cap = get_provider_capability(eff_prov)
+		if cap.supported_credential_types == ("api_key",):
+			return recorded_provider or eff_prov, "api_key"
+
+	try:
+		settings = frappe.get_cached_doc("Jarvis Settings")
+	except Exception:
+		settings = None
+
+	if settings is not None:
+		try:
+			from jarvis.jarvis.pool_serialize import (
+				_credential_type,
+				_enabled_models,
+				_field,
+				_fleet_sort_key,
+				_subscription_upstream,
+				accepts_any_model,
+				normalize_provider,
+			)
+
+			enabled = sorted(_enabled_models(settings), key=_fleet_sort_key)
+		except Exception:
+			enabled = []
+
+		if enabled:
+			entries: list[tuple[str, str, str, object]] = []
+			for m in enabled:
+				cred = _normalize_auth_mode(_credential_type(m)) or "api_key"
+				m_model = (_field(m, "model") or "").strip()
+				if cred == "subscription":
+					m_prov = canonical_provider(_subscription_upstream(m))
+				else:
+					m_prov = canonical_provider(normalize_provider(_field(m, "provider")))
+				entries.append((m_prov, cred, m_model, m))
+
+			# Bifrost proxy door ("openai_compat") can front either an openai_compat
+			# API-key row OR proxy-backed subscription / API-key rows.
+			if raw_prov_low == "openai_compat":
+				compat_exact = [
+					e for e in entries if e[0] == "openai_compat" and _model_id_matches(e[2], model)
+				]
+				if compat_exact:
+					return recorded_provider or "openai_compat", compat_exact[0][1]
+				door_exact = [e for e in entries if e[0] != "anthropic" and _model_id_matches(e[2], model)]
+				if door_exact:
+					chosen = door_exact[0]
+					return (chosen[0] if chosen[0] != "other" else recorded_provider), chosen[1]
+
+			if eff_prov != "other":
+				prov_rows = [e for e in entries if e[0] == eff_prov]
+				if prov_rows:
+					exact = [e for e in prov_rows if _model_id_matches(e[2], model)]
+					if exact:
+						if eff_prov == "anthropic" and not is_cli:
+							api_exact = [e for e in exact if e[1] == "api_key"]
+							if api_exact:
+								return recorded_provider, "api_key"
+						return recorded_provider, exact[0][1]
+					creds = {e[1] for e in prov_rows}
+					if len(creds) == 1:
+						return recorded_provider, next(iter(creds))
+					# Unpinned catalog model when both subscription and api_key rows exist:
+					# only api_key rows accept arbitrary catalog models.
+					if any(accepts_any_model(e[3]) for e in prov_rows):
+						return recorded_provider, "api_key"
+			else:
+				model_rows = [e for e in entries if _model_id_matches(e[2], model)]
+				if model_rows:
+					creds = {e[1] for e in model_rows}
+					provs = {e[0] for e in model_rows if e[0] != "other"}
+					if len(creds) == 1:
+						out_prov = next(iter(provs)) if len(provs) == 1 else recorded_provider
+						return out_prov, next(iter(creds))
+				if len(entries) == 1:
+					only = entries[0]
+					out_prov = (
+						only[0] if (only[0] != "other" and not recorded_provider) else recorded_provider
+					)
+					return out_prov, only[1]
+		else:
+			auth_mode = _normalize_auth_mode(getattr(settings, "llm_auth_mode", ""))
+			llm_prov = canonical_provider(getattr(settings, "llm_provider", ""))
+			if auth_mode == "subscription" and (eff_prov in ("other", llm_prov) or llm_prov == "other"):
+				out_prov = recorded_provider or (llm_prov if llm_prov != "other" else "")
+				return out_prov, "subscription"
+			if auth_mode == "api_key" and (llm_prov != "other" or eff_prov != "other"):
+				out_prov = recorded_provider or (llm_prov if llm_prov != "other" else "")
+				return out_prov, "api_key"
+
+	return recorded_provider, ""
+
+
 def _snapshot_pricing_fields(
 	model: str,
 	recorded_provider: str,
@@ -1320,7 +1501,9 @@ def _write_turn_usage_row(
 	re-raised for caller replay). Never makes external catalog network calls."""
 	try:
 		model, raw_provider = resolved_model_identity(row)
-		recorded_provider = _resolve_recorded_provider(model, raw_provider)
+		recorded_provider, recorded_auth_mode = _resolve_execution_identity(
+			row, model=model, raw_provider=raw_provider
+		)
 		if norm is None:
 			norm = token_accounting.normalize_usage_payload(
 				row,
@@ -1363,6 +1546,8 @@ def _write_turn_usage_row(
 			fields["recorded_period_key"] = recorded_period_key[:32]
 		if _tu_has_column("recorded_provider"):
 			fields["recorded_provider"] = recorded_provider[:140]
+		if _tu_has_column("recorded_auth_mode"):
+			fields["recorded_auth_mode"] = recorded_auth_mode[:32]
 
 		fields.update(_reasoning_storage_fields(norm))
 
@@ -1397,15 +1582,21 @@ def _write_turn_usage_row(
 		if _tu_has_column("provider_cost_usd") and provider_cost is not None:
 			fields["provider_cost_usd"] = float(provider_cost)
 
-		fields.update(
-			_snapshot_pricing_fields(
-				model,
-				recorded_provider,
-				service_tier=service_tier,
-				cache_ttl=cache_ttl,
-				total_input_tokens=t_in + cache_read + cache_write,
+		if recorded_auth_mode in ("subscription", "local"):
+			if _tu_has_column("pricing_recorded"):
+				fields["pricing_recorded"] = 0
+			if _tu_has_column("price_source"):
+				fields["price_source"] = "unpriced"
+		else:
+			fields.update(
+				_snapshot_pricing_fields(
+					model,
+					recorded_provider,
+					service_tier=service_tier,
+					cache_ttl=cache_ttl,
+					total_input_tokens=t_in + cache_read + cache_write,
+				)
 			)
-		)
 
 		_insert_turn_usage_row(fields)
 	except Exception as e:
@@ -1521,6 +1712,7 @@ def reconcile_estimated_turn_usage(
 	]
 	for opt_col in (
 		"recorded_provider",
+		"recorded_auth_mode",
 		"service_tier",
 		"cache_ttl",
 		"pricing_recorded",
@@ -1603,6 +1795,14 @@ def reconcile_estimated_turn_usage(
 				updates["provider_cost_reported"] = 1
 			if _tu_has_column("provider_cost_usd"):
 				updates["provider_cost_usd"] = float(norm.provider_cost_usd)
+			if _tu_has_column("recorded_auth_mode"):
+				updates["recorded_auth_mode"] = "api_key"
+		elif _tu_has_column("recorded_auth_mode") and not (tu.get("recorded_auth_mode") or "").strip():
+			_, rec_auth = _resolve_execution_identity(
+				row, model=eff_model, raw_provider=_raw_prov or recorded_provider
+			)
+			if rec_auth:
+				updates["recorded_auth_mode"] = rec_auth[:32]
 
 		eff_cr = int(updates["cache_read"]) if "cache_read" in updates else int(tu.cache_read or 0)
 		eff_cw = int(updates["cache_write"]) if "cache_write" in updates else int(tu.cache_write or 0)
@@ -1781,6 +1981,7 @@ def record_auxiliary_usage(
 	conversation: str = "",
 	attribution_scope: str = "",
 	usage_kind: str = "",
+	auth_mode: str = "",
 ) -> None:
 	"""Best-effort historical usage recording for auxiliary AI operations (titles,
 	suggested replies, polish, wiki lint, compaction, voice STT) without inflating
@@ -1796,7 +1997,12 @@ def record_auxiliary_usage(
 
 		eff_model = (model or usage_payload.get("model") or "").strip()
 		raw_prov = (provider or usage_payload.get("provider") or "").strip()
-		recorded_provider = _resolve_recorded_provider(eff_model, raw_prov)
+		recorded_provider, recorded_auth_mode = _resolve_execution_identity(
+			usage_payload,
+			model=eff_model,
+			raw_provider=raw_prov,
+			explicit_auth_mode=auth_mode,
+		)
 		norm = token_accounting.normalize_usage_payload(
 			usage_payload,
 			provider=recorded_provider or raw_prov or None,
@@ -1873,6 +2079,8 @@ def record_auxiliary_usage(
 			fields["auxiliary_feature"] = str(feature).strip()[:64]
 		if _tu_has_column("recorded_provider"):
 			fields["recorded_provider"] = recorded_provider[:140]
+		if _tu_has_column("recorded_auth_mode"):
+			fields["recorded_auth_mode"] = recorded_auth_mode[:32]
 		fields.update(_reasoning_storage_fields(norm))
 		if _tu_has_column("service_tier"):
 			fields["service_tier"] = norm.service_tier[:32]
@@ -1887,15 +2095,21 @@ def record_auxiliary_usage(
 			fields["provider_cost_reported"] = 1 if p_cost is not None else 0
 		if _tu_has_column("provider_cost_usd") and p_cost is not None:
 			fields["provider_cost_usd"] = float(p_cost)
-		fields.update(
-			_snapshot_pricing_fields(
-				eff_model,
-				recorded_provider,
-				service_tier=norm.service_tier,
-				cache_ttl=norm.cache_ttl,
-				total_input_tokens=t_in + c_read + c_write,
+		if recorded_auth_mode in ("subscription", "local"):
+			if _tu_has_column("pricing_recorded"):
+				fields["pricing_recorded"] = 0
+			if _tu_has_column("price_source"):
+				fields["price_source"] = "unpriced"
+		else:
+			fields.update(
+				_snapshot_pricing_fields(
+					eff_model,
+					recorded_provider,
+					service_tier=norm.service_tier,
+					cache_ttl=norm.cache_ttl,
+					total_input_tokens=t_in + c_read + c_write,
+				)
 			)
-		)
 		_insert_turn_usage_row(fields)
 	except Exception as e:
 		if txn.is_write_conflict(e):

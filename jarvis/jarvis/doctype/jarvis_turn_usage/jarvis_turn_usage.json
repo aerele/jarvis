@@ -17,6 +17,7 @@
   "profile_tier",
   "model",
   "recorded_provider",
+  "recorded_auth_mode",
   "tokens_in",
   "tokens_out",
   "tokens_out_estimated",
@@ -133,6 +134,14 @@
    "length": 140,
    "search_index": 1,
    "description": "Canonical billing/inference provider resolved at turn recording time so future settings changes never rewrite historical attribution."
+  },
+  {
+   "fieldname": "recorded_auth_mode",
+   "fieldtype": "Data",
+   "label": "Recorded Auth Mode",
+   "length": 32,
+   "search_index": 1,
+   "description": "Execution credential mode resolved at turn recording time ('api_key', 'subscription', 'local', or blank when unattributed) so settings changes never rewrite historical cost attribution."
   },
   {
    "fieldname": "tokens_in",

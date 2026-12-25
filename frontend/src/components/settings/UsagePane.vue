@@ -13,218 +13,265 @@
 			/>
 		</template>
 
-		<section
-			v-if="
-				showStatusStrip ||
-				planLimits.length ||
-				(canSeeWorkspaceUsage && providerBalances.length)
-			"
-			class="mb-6 flex flex-col gap-3 border-b border-outline-gray-1 pb-4"
-			aria-label="Current limits"
-		>
-			<h3 class="text-base font-semibold text-ink-gray-9">Current limits</h3>
-
-			<!-- Compact Context & Token Cap Strip (this chat + user/tenant limits) -->
-			<div
-				v-if="showStatusStrip"
-				class="flex flex-col gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 px-4 py-3"
-			>
-				<div
-					v-if="usage"
-					class="flex flex-wrap items-center justify-between gap-2 text-xs"
-				>
-					<span class="text-ink-gray-6">
-						This chat:
-						<strong class="font-medium text-ink-gray-9">{{ context.text }}</strong>
-					</span>
-					<span v-if="s" class="text-ink-gray-6 tabular-nums">
-						{{ s.msgCount }} messages · {{ usage.chat_tool_calls ?? 0 }} tool calls ·
-						{{ s.convCount }} conversations
-					</span>
-				</div>
-
-				<div
-					v-if="hasConfiguredLimit"
-					class="flex flex-col gap-1.5"
-					data-testid="configured-limit"
-				>
-					<div
-						class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs tabular-nums"
-					>
-						<span class="text-ink-gray-7">{{ limitTitle }}</span>
-						<span class="font-medium text-ink-gray-8">
-							{{ remainingLimitText(limitUsage.used, measured.monthly_token_limit) }}
-						</span>
-					</div>
-					<UsageLimitBar :used-pct="rawMeasuredPct" :aria-label="limitTitle" />
-					<div
-						class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs text-ink-gray-6 tabular-nums"
-					>
-						<span>
-							{{ fmtTokens(limitUsage.used) }} of
-							{{ fmtTokens(measured.monthly_token_limit) }} {{ limitUsage.label }},
-							{{ measuredPct }}%
-						</span>
-						<span v-if="measured.last_usage_at">
-							Last usage {{ timeAgo(measured.last_usage_at) }}
-						</span>
-					</div>
-				</div>
-
-				<div v-else-if="usage && usage.budget_monthly" class="flex flex-col gap-1.5">
-					<UsageLimitBar :used-pct="rawUsagePct" aria-label="Monthly token budget" />
-					<div
-						class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs text-ink-gray-6 tabular-nums"
-					>
-						<span>
-							{{ fmtTokens(usage.month_tokens) }} of
-							{{ fmtTokens(usage.budget_monthly) }} this month, {{ usagePct }}%
-						</span>
-						<span>{{
-							remainingLimitText(usage.month_tokens, usage.budget_monthly)
-						}}</span>
-					</div>
-				</div>
-
-				<!-- Per-model monthly limits: only the models that have one -->
-				<div
-					v-for="m in cappedModels"
-					:key="m.model"
-					class="flex flex-col gap-1.5"
-					data-testid="model-limit"
-				>
-					<div
-						class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs"
-					>
-						<span class="min-w-0 break-words text-ink-gray-7">{{
-							modelDisplayLabel(m.model)
-						}}</span>
-						<span class="shrink-0 font-medium tabular-nums text-ink-gray-8">
-							{{ remainingLimitText(m.month_tokens, m.monthly_token_limit) }}
-						</span>
-					</div>
-					<UsageLimitBar
-						:used-pct="m.rawPct"
-						:aria-label="`${modelDisplayLabel(m.model)} monthly token limit`"
-					/>
-					<div class="text-xs text-ink-gray-6 tabular-nums">
-						{{ fmtTokens(m.month_tokens) }} of
-						{{ fmtTokens(m.monthly_token_limit) }} this month, {{ m.pct }}%
-					</div>
-				</div>
-			</div>
-
-			<UsagePlans v-if="planLimits.length" :limits="planLimits" />
-
-			<!-- Authorized workspace API credit balances & key spending limits -->
-			<UsageProviderBalances
-				v-if="canSeeWorkspaceUsage && providerBalances.length"
-				:providers="providerBalances"
-				:updated-at="providerBalancesUpdatedAt"
-			/>
-		</section>
-
 		<div
-			class="mb-4 grid grid-cols-[repeat(auto-fit,minmax(min(100%,7.5rem),1fr))] gap-2 sm:flex sm:flex-wrap sm:items-center"
-			role="group"
-			aria-label="Usage history filters"
+			v-if="showSectionToggle || isAdmin"
+			class="mb-4 flex flex-wrap items-center justify-between gap-2"
+			data-testid="usage-top-bar"
 		>
-			<Select
-				v-if="canSeeWorkspaceUsage"
-				class="w-full min-w-0 sm:w-auto sm:min-w-[110px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
-				size="sm"
-				variant="subtle"
-				:options="scopeOptions"
-				v-model="scope"
-				aria-label="Usage scope"
-			/>
-			<Select
-				v-if="agentOptions.length > 1 || agentId !== 'all'"
-				class="w-full min-w-0 sm:w-auto sm:min-w-[130px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
-				size="sm"
-				variant="subtle"
-				:options="agentOptions"
-				v-model="agentId"
-				aria-label="Filter by agent"
-			/>
-			<Select
-				class="w-full min-w-0 sm:w-auto sm:min-w-[125px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
-				size="sm"
-				variant="subtle"
-				:options="USAGE_PERIODS"
-				v-model="period"
-				aria-label="Usage period"
-			/>
-		</div>
-
-		<p class="sr-only" role="status">
-			{{
-				dashboardLoading
-					? dashboard
-						? "Refreshing usage history"
-						: "Loading usage history"
-					: ""
-			}}
-		</p>
-		<div
-			v-if="dashboardLoading && !dashboard"
-			class="flex flex-col gap-4 motion-safe:animate-pulse"
-			aria-hidden="true"
-		>
-			<div class="h-24 rounded-lg bg-surface-gray-2" />
-			<div class="h-[260px] rounded-lg bg-surface-gray-2" />
-		</div>
-
-		<!-- Dashboard load error -->
-		<div
-			v-else-if="dashboardError && !dashboard"
-			class="flex flex-col items-start gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-5"
-			data-testid="dashboard-error"
-		>
-			<p class="text-sm text-ink-gray-7">Could not load usage analytics right now.</p>
-			<Button
-				variant="subtle"
-				size="sm"
-				label="Retry"
-				iconLeft="refresh-cw"
-				:loading="dashboardLoading"
-				@click="loadDashboard"
-			/>
-		</div>
-
-		<!-- Usage Report -->
-		<div
-			v-else-if="dashboard"
-			class="flex min-w-0 flex-col gap-4"
-			:aria-busy="dashboardLoading"
-		>
-			<div
-				v-if="dashboardRefreshError"
-				class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-gray-1 bg-surface-gray-1 px-4 py-2.5 text-xs text-ink-gray-6"
-				role="status"
-				data-testid="dashboard-stale-notice"
-			>
-				<span>Could not refresh usage analytics. Showing previously loaded data.</span>
-				<Button
-					variant="subtle"
-					size="sm"
-					label="Retry"
-					iconLeft="refresh-cw"
-					:loading="dashboardLoading"
-					@click="loadDashboard"
+			<div v-if="showSectionToggle" data-testid="usage-section-toggle">
+				<TabButtons
+					:model-value="showingUsers ? '' : selectedSection"
+					:buttons="usageSectionOptions"
+					aria-label="Usage section"
+					@update:model-value="selectSection"
 				/>
 			</div>
-
-			<UsageReport :result="dashboard" :metric="metric" :dark="dark">
-				<template #trend-controls>
-					<TabButtons
-						v-model="metric"
-						:buttons="USAGE_METRICS"
-						aria-label="Chart and breakdown metric"
-					/>
-				</template>
-			</UsageReport>
+			<div v-else-if="showingUsers">
+				<Button
+					variant="ghost"
+					size="sm"
+					iconLeft="arrow-left"
+					label="Back to usage"
+					@click="showingUsers = false"
+				/>
+			</div>
+			<Button
+				v-if="isAdmin"
+				class="ml-auto"
+				:variant="showingUsers ? 'subtle' : 'outline'"
+				size="sm"
+				iconLeft="users"
+				label="Users & limits"
+				:aria-pressed="showingUsers"
+				data-testid="users-limits-button"
+				@click="showingUsers = !showingUsers"
+			/>
 		</div>
+
+		<UsageUsersSection
+			v-if="showingUsers && isAdmin"
+			ref="usersSectionRef"
+			:show-sync-action="true"
+		/>
+
+		<template v-else>
+			<section
+				v-if="
+					showStatusStrip ||
+					(activeSection === 'subscription' && planLimits.length) ||
+					(activeSection === 'api_key' &&
+						canSeeWorkspaceUsage &&
+						providerBalances.length)
+				"
+				class="mb-6 flex flex-col gap-3 border-b border-outline-gray-1 pb-4"
+				aria-label="Current limits"
+			>
+				<h3 class="text-base font-semibold text-ink-gray-9">Current limits</h3>
+
+				<!-- Compact Context & Token Cap Strip (this chat + user/tenant limits) -->
+				<div
+					v-if="showStatusStrip"
+					class="flex flex-col gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 px-4 py-3"
+				>
+					<div
+						v-if="usage"
+						class="flex flex-wrap items-center justify-between gap-2 text-xs"
+					>
+						<span class="text-ink-gray-6">
+							This chat:
+							<strong class="font-medium text-ink-gray-9">{{ context.text }}</strong>
+						</span>
+						<span v-if="s" class="text-ink-gray-6 tabular-nums">
+							{{ s.msgCount }} messages · {{ usage.chat_tool_calls ?? 0 }} tool calls
+							· {{ s.convCount }} conversations
+						</span>
+					</div>
+
+					<div
+						v-if="hasConfiguredLimit"
+						class="flex flex-col gap-1.5"
+						data-testid="configured-limit"
+					>
+						<div
+							class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs tabular-nums"
+						>
+							<span class="text-ink-gray-7">{{ limitTitle }}</span>
+							<span class="font-medium text-ink-gray-8">
+								{{
+									remainingLimitText(
+										limitUsage.used,
+										measured.monthly_token_limit
+									)
+								}}
+							</span>
+						</div>
+						<UsageLimitBar :used-pct="rawMeasuredPct" :aria-label="limitTitle" />
+						<div
+							class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs text-ink-gray-6 tabular-nums"
+						>
+							<span>
+								{{ fmtTokens(limitUsage.used) }} of
+								{{ fmtTokens(measured.monthly_token_limit) }}
+								{{ limitUsage.label }}, {{ measuredPct }}%
+							</span>
+							<span v-if="measured.last_usage_at">
+								Last usage {{ timeAgo(measured.last_usage_at) }}
+							</span>
+						</div>
+					</div>
+
+					<div v-else-if="usage && usage.budget_monthly" class="flex flex-col gap-1.5">
+						<UsageLimitBar :used-pct="rawUsagePct" aria-label="Monthly token budget" />
+						<div
+							class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs text-ink-gray-6 tabular-nums"
+						>
+							<span>
+								{{ fmtTokens(usage.month_tokens) }} of
+								{{ fmtTokens(usage.budget_monthly) }} this month, {{ usagePct }}%
+							</span>
+							<span>{{
+								remainingLimitText(usage.month_tokens, usage.budget_monthly)
+							}}</span>
+						</div>
+					</div>
+
+					<!-- Per-model monthly limits: only the models that have one -->
+					<div
+						v-for="m in cappedModels"
+						:key="m.model"
+						class="flex flex-col gap-1.5"
+						data-testid="model-limit"
+					>
+						<div
+							class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs"
+						>
+							<span class="min-w-0 break-words text-ink-gray-7">{{
+								modelDisplayLabel(m.model)
+							}}</span>
+							<span class="shrink-0 font-medium tabular-nums text-ink-gray-8">
+								{{ remainingLimitText(m.month_tokens, m.monthly_token_limit) }}
+							</span>
+						</div>
+						<UsageLimitBar
+							:used-pct="m.rawPct"
+							:aria-label="`${modelDisplayLabel(m.model)} monthly token limit`"
+						/>
+						<div class="text-xs text-ink-gray-6 tabular-nums">
+							{{ fmtTokens(m.month_tokens) }} of
+							{{ fmtTokens(m.monthly_token_limit) }} this month, {{ m.pct }}%
+						</div>
+					</div>
+				</div>
+
+				<UsagePlans
+					v-if="activeSection === 'subscription' && planLimits.length"
+					:limits="planLimits"
+				/>
+
+				<!-- Authorized workspace API credit balances & key spending limits -->
+				<UsageProviderBalances
+					v-if="
+						activeSection === 'api_key' &&
+						canSeeWorkspaceUsage &&
+						providerBalances.length
+					"
+					:providers="providerBalances"
+					:updated-at="providerBalancesUpdatedAt"
+				/>
+			</section>
+
+			<template v-if="activeSection !== 'subscription'">
+				<div
+					class="mb-4 grid grid-cols-[repeat(auto-fit,minmax(min(100%,7.5rem),1fr))] gap-2 sm:flex sm:flex-wrap sm:items-center"
+					role="group"
+					aria-label="Usage history filters"
+				>
+					<Select
+						v-if="canSeeWorkspaceUsage"
+						class="w-full min-w-0 sm:w-auto sm:min-w-[110px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
+						size="sm"
+						variant="subtle"
+						:options="scopeOptions"
+						v-model="scope"
+						aria-label="Usage scope"
+					/>
+					<Select
+						class="w-full min-w-0 sm:w-auto sm:min-w-[125px] [&>.grid]:grid-cols-[minmax(0,1fr)]"
+						size="sm"
+						variant="subtle"
+						:options="USAGE_PERIODS"
+						v-model="period"
+						aria-label="Usage period"
+					/>
+				</div>
+
+				<p class="sr-only" role="status">
+					{{
+						dashboardLoading
+							? dashboard
+								? "Refreshing usage history"
+								: "Loading usage history"
+							: ""
+					}}
+				</p>
+				<div
+					v-if="dashboardLoading && !dashboard"
+					class="flex flex-col gap-4 motion-safe:animate-pulse"
+					aria-hidden="true"
+				>
+					<div class="h-24 rounded-lg bg-surface-gray-2" />
+					<div class="h-[260px] rounded-lg bg-surface-gray-2" />
+				</div>
+
+				<!-- Dashboard load error -->
+				<div
+					v-else-if="dashboardError && !dashboard"
+					class="flex flex-col items-start gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 p-5"
+					data-testid="dashboard-error"
+				>
+					<p class="text-sm text-ink-gray-7">
+						Could not load usage analytics right now.
+					</p>
+					<Button
+						variant="subtle"
+						size="sm"
+						label="Retry"
+						iconLeft="refresh-cw"
+						:loading="dashboardLoading"
+						@click="loadDashboard"
+					/>
+				</div>
+
+				<!-- API key usage report -->
+				<div
+					v-else-if="apiReportResult"
+					class="flex min-w-0 flex-col gap-4"
+					:aria-busy="dashboardLoading"
+				>
+					<div
+						v-if="dashboardRefreshError"
+						class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-gray-1 bg-surface-gray-1 px-4 py-2.5 text-xs text-ink-gray-6"
+						role="status"
+						data-testid="dashboard-stale-notice"
+					>
+						<span
+							>Could not refresh usage analytics. Showing previously loaded
+							data.</span
+						>
+						<Button
+							variant="subtle"
+							size="sm"
+							label="Retry"
+							iconLeft="refresh-cw"
+							:loading="dashboardLoading"
+							@click="loadDashboard"
+						/>
+					</div>
+
+					<UsageReport :result="apiReportResult" :dark="dark" />
+				</div>
+			</template>
+		</template>
 	</SettingsPane>
 </template>
 
@@ -238,13 +285,13 @@ import UsageLimitBar from "@/components/settings/UsageLimitBar.vue";
 import UsagePlans from "@/components/settings/UsagePlans.vue";
 import UsageProviderBalances from "@/components/settings/UsageProviderBalances.vue";
 import UsageReport from "@/components/settings/UsageReport.vue";
+import UsageUsersSection from "@/components/settings/UsageUsersSection.vue";
 import { fmtTokens, contextReading, limitWindow, LIMIT_PERIOD_OPTIONS } from "@/lib/tokens.js";
 import { modelDisplayLabel } from "@/utils/usageModel";
 import { useJarvisTheme } from "@/theme";
 import { useKeptAlive } from "@/composables/useKeptAlive";
 import { useProviderRefresh } from "@/composables/useProviderRefresh";
 import {
-	USAGE_METRICS,
 	USAGE_PERIODS,
 	isValidBalancePayload,
 	isValidDashboardPayload,
@@ -259,11 +306,17 @@ const isSM = !!window.is_system_manager;
 const isAdmin = !!window.is_jarvis_admin;
 const canSeeWorkspaceUsage = isSM || isAdmin;
 
-// ---- Filter controls -------------------------------------------------------
-const metric = ref("cost");
+// ---- Filter controls & section selection ---------------------------------
 const period = ref("30d");
 const scope = ref("me");
-const agentId = ref("all");
+const selectedSection = ref("subscription");
+const showingUsers = ref(isAdmin && shell.settingsSection === "usageadmin");
+const usersSectionRef = ref(null);
+
+function selectSection(section) {
+	selectedSection.value = section;
+	showingUsers.value = false;
+}
 
 const scopeOptions = [
 	{ label: "My usage", value: "me" },
@@ -357,27 +410,112 @@ async function loadUsage() {
 // ---- Usage analytics dashboard -------------------------------------------
 const dashboard = ref(null);
 const dashboardLoadedKey = ref("");
-const dashboardLoadedScope = ref("");
-const scopeAgents = ref([]);
 const dashboardLoading = ref(false);
 const dashboardError = ref(false);
 const dashboardRefreshError = ref(false);
 
+function hasUsdAmount(value) {
+	return (
+		value !== null &&
+		value !== undefined &&
+		value !== "" &&
+		typeof value !== "boolean" &&
+		Number.isFinite(Number(value)) &&
+		Number(value) >= 0
+	);
+}
+
+const hasSubscriptionSection = computed(
+	() =>
+		planLimits.value.length > 0 ||
+		(dashboard.value?.subscriptionProviders || []).length > 0 ||
+		Number(dashboard.value?.totals?.subscriptionTurns || 0) > 0
+);
+
+const apiKeyOnlyResult = computed(() => {
+	const r = dashboard.value;
+	if (!r) return null;
+	if (r.apiKey && typeof r.apiKey === "object") {
+		const apiTurns = Number(r.apiKey?.totals?.turns || 0);
+		return {
+			...r,
+			totals: r.apiKey.totals || {},
+			daily: Array.isArray(r.apiKey.daily) ? r.apiKey.daily : [],
+			providerDaily: Array.isArray(r.apiKey.providerDaily) ? r.apiKey.providerDaily : [],
+			models: Array.isArray(r.apiKey.models) ? r.apiKey.models : [],
+			instrumentationState:
+				apiTurns > 0
+					? "recorded"
+					: r.instrumentationState === "recorded"
+					? "empty_in_window"
+					: r.instrumentationState,
+		};
+	}
+	const t = r.totals || {};
+	const apiTurns = Number(t.apiKeyTurns || 0);
+	const subTurns = Number(t.subscriptionTurns || 0);
+	const hasReported =
+		hasUsdAmount(t.providerReportedCostUsd) || Number(t.providerCostRecords || 0) > 0;
+	const hasApiConfig =
+		(r.apiKeyProviders || []).length > 0 ||
+		(r.apiBalanceProviders || []).length > 0 ||
+		(canSeeWorkspaceUsage && providerBalances.value.length > 0);
+	if (
+		apiTurns > 0 ||
+		hasReported ||
+		(subTurns === 0 && (hasApiConfig || Number(t.apiEstimatedTurns || 0) > 0))
+	) {
+		return r;
+	}
+	return null;
+});
+
+const hasApiKeySection = computed(() => {
+	const r = dashboard.value;
+	const apiTotals = apiKeyOnlyResult.value?.totals || {};
+	return Boolean(
+		(canSeeWorkspaceUsage && providerBalances.value.length > 0) ||
+			(canSeeWorkspaceUsage && (r?.apiBalanceProviders || []).length > 0) ||
+			(r?.apiKeyProviders || []).length > 0 ||
+			Number(apiTotals.turns || 0) > 0 ||
+			Number(apiTotals.apiKeyTurns || 0) > 0 ||
+			Number(apiTotals.providerCostRecords || 0) > 0 ||
+			hasUsdAmount(apiTotals.providerReportedCostUsd)
+	);
+});
+
+const usageSectionOptions = computed(() => {
+	const opts = [];
+	if (hasSubscriptionSection.value) {
+		opts.push({ label: "Chat subscription", value: "subscription" });
+	}
+	if (hasApiKeySection.value) {
+		opts.push({ label: "API keys", value: "api_key" });
+	}
+	return opts;
+});
+
+const showSectionToggle = computed(() => usageSectionOptions.value.length > 1);
+
+const activeSection = computed(() => {
+	const opts = usageSectionOptions.value;
+	if (opts.some((o) => o.value === selectedSection.value)) return selectedSection.value;
+	return opts.length ? opts[0].value : null;
+});
+
+const apiReportResult = computed(() => apiKeyOnlyResult.value || dashboard.value);
+
 async function loadDashboard() {
 	if (typeof api.getUsageDashboard !== "function") return true;
 	const requestedPeriod = period.value;
-	const requestedAgent = agentId.value;
 	const requestedScope = canSeeWorkspaceUsage ? scope.value : "me";
-	const filterKey = `${requestedPeriod}|${requestedAgent}|${requestedScope}`;
+	const filterKey = `${requestedPeriod}|${requestedScope}`;
 	const isSameFilter = dashboard.value !== null && dashboardLoadedKey.value === filterKey;
 
 	// Never expose a previous scope/filter's data while loading or after failure of a new filter.
 	if (!isSameFilter) {
 		dashboard.value = null;
 		dashboardLoadedKey.value = "";
-		if (dashboardLoadedScope.value !== requestedScope) {
-			scopeAgents.value = [];
-		}
 	}
 
 	const reqId = ++dashboardReqId;
@@ -389,7 +527,6 @@ async function loadDashboard() {
 	try {
 		const res = await api.getUsageDashboard({
 			period: requestedPeriod,
-			agentId: requestedAgent === "all" ? "" : requestedAgent,
 			scope: requestedScope,
 		});
 		if (unmounted || reqId !== dashboardReqId) return false;
@@ -405,23 +542,10 @@ async function loadDashboard() {
 			return false;
 		}
 
-		const availableList = Array.isArray(res.availableAgents) ? res.availableAgents : [];
-		const availableIds = new Set(availableList.map((a) => a.id));
-		const agentInvalid =
-			requestedAgent !== "all" &&
-			(res.agentUnavailable || (res.agentId === null && !availableIds.has(requestedAgent)));
-
 		dashboard.value = res;
 		dashboardLoadedKey.value = filterKey;
-		dashboardLoadedScope.value = requestedScope;
-		scopeAgents.value = availableList;
 		dashboardError.value = false;
 		dashboardRefreshError.value = false;
-
-		if (agentInvalid && agentId.value === requestedAgent) {
-			// Clear the unavailable agent selection; the filter watcher reloads cleanly for "all".
-			agentId.value = "all";
-		}
 		return true;
 	} catch {
 		if (unmounted || reqId !== dashboardReqId) return false;
@@ -440,14 +564,6 @@ async function loadDashboard() {
 		}
 	}
 }
-
-const agentOptions = computed(() => {
-	const list = dashboard.value?.availableAgents || scopeAgents.value || [];
-	return [
-		{ label: "All agents", value: "all" },
-		...list.map((a) => ({ label: a.label, value: a.id })),
-	];
-});
 
 // ---- Plan limits & API credit balances -------------------------------------
 // Read independently of historical analytics so provider failures never hide usage.
@@ -701,6 +817,7 @@ async function refreshAll() {
 		loadDashboard(),
 		loadPlanLimits(),
 		canSeeWorkspaceUsage ? loadProviderBalances() : true,
+		usersSectionRef.value ? usersSectionRef.value.loadUsers() : true,
 	]);
 	return !results.includes(false);
 }
@@ -729,11 +846,20 @@ const { resetAutoTracking } = useProviderRefresh({
 });
 
 watch(
+	() => shell.settingsSection,
+	(sec) => {
+		if (sec === "usageadmin" && isAdmin) {
+			showingUsers.value = true;
+		}
+	}
+);
+
+watch(
 	() => shell.chatContext?.conversationId,
 	() => (isActive() ? loadUsage() : markStale())
 );
 
-watch([period, agentId, scope], () => {
+watch([period, scope], () => {
 	if (isActive()) loadDashboard();
 	else markStale();
 });

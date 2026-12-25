@@ -139,3 +139,54 @@ class TestUsageMigration(unittest.TestCase):
 					"scope_day_idx": ["attribution_scope", "day"],
 				},
 			)
+
+	def test_v2_40_backfill_only_unambiguous_auth_modes(self):
+		with closing(sqlite3.connect(":memory:")) as database:
+			database.execute(
+				f"""CREATE TABLE `{TABLE}` (
+					name TEXT PRIMARY KEY,
+					recorded_provider TEXT,
+					recorded_auth_mode TEXT,
+					provider_cost_reported INT,
+					provider_cost_usd REAL
+				)"""
+			)
+			database.executemany(
+				f"INSERT INTO `{TABLE}` VALUES (?, ?, ?, ?, ?)",
+				[
+					("or_reported", "openrouter", "", 1, 0.25),
+					("ds_api", "deepseek", "", 0, None),
+					("cli_sub", "anthropic_cli", "", 0, None),
+					("codex_sub", "openai-codex", "", 0, None),
+					("dual_openai", "openai", "", 0, None),
+					("dual_anthropic", "anthropic", "", 0, None),
+					("already_set", "openai", "subscription", 0, None),
+				],
+			)
+
+			def has_column(doctype, column):
+				return column in {row[1] for row in database.execute(f"PRAGMA table_info(`{TABLE}`)")}
+
+			frappe = Mock()
+			frappe.db.has_column.side_effect = has_column
+			frappe.db.sql.side_effect = database.execute
+
+			spec = importlib.util.spec_from_file_location(
+				"v2_40_reload_turn_usage_auth_mode",
+				JARVIS / "patches" / "v2_40_reload_turn_usage_auth_mode.py",
+			)
+			mod = importlib.util.module_from_spec(spec)
+			with patch.dict(sys.modules, frappe=frappe):
+				spec.loader.exec_module(mod)
+
+			mod.execute()
+			mod.execute()
+
+			got = dict(database.execute(f"SELECT name, recorded_auth_mode FROM `{TABLE}`").fetchall())
+			self.assertEqual(got["or_reported"], "api_key")
+			self.assertEqual(got["ds_api"], "api_key")
+			self.assertEqual(got["cli_sub"], "subscription")
+			self.assertEqual(got["codex_sub"], "subscription")
+			self.assertEqual(got["dual_openai"], "")
+			self.assertEqual(got["dual_anthropic"], "")
+			self.assertEqual(got["already_set"], "subscription")

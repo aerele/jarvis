@@ -1735,6 +1735,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				profile_tier="full",
 				usage_kind="interactive",
 				recorded_provider="openai",
+				recorded_auth_mode="api_key",
 				turns=1,
 				auxiliary_turns=0,
 				interactive_turns=1,
@@ -1748,7 +1749,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				missing_turns=0,
 				estimated_turns=0,
 			),
-			# 2. Claude CLI estimated output (still estimated): in=100k, out=50k => $0.30 + $0.75 = $1.05
+			# 2. Claude CLI estimated output (subscription: excluded from API cost): in=100k, out=50k
 			frappe._dict(
 				day=d0,
 				model="claude-sonnet-4-6",
@@ -1756,6 +1757,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				profile_tier="full",
 				usage_kind="interactive",
 				recorded_provider="anthropic",
+				recorded_auth_mode="subscription",
 				turns=1,
 				auxiliary_turns=0,
 				interactive_turns=1,
@@ -1769,7 +1771,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				missing_turns=0,
 				estimated_turns=1,
 			),
-			# 3. Reconciled authoritative turn: in=100k, out=100k => $0.30 + $1.50 = $1.80
+			# 3. Reconciled authoritative API turn: in=100k, out=100k => $0.30 + $1.50 = $1.80
 			frappe._dict(
 				day=d1,
 				model="claude-sonnet-4-6",
@@ -1777,6 +1779,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				profile_tier="full",
 				usage_kind="interactive",
 				recorded_provider="anthropic",
+				recorded_auth_mode="api_key",
 				turns=1,
 				auxiliary_turns=0,
 				interactive_turns=1,
@@ -1799,6 +1802,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				profile_tier="full",
 				usage_kind="interactive",
 				recorded_provider="google",
+				recorded_auth_mode="api_key",
 				turns=1,
 				auxiliary_turns=0,
 				interactive_turns=1,
@@ -1823,6 +1827,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				profile_tier="auxiliary",
 				usage_kind="auxiliary_user",
 				recorded_provider="openai",
+				recorded_auth_mode="api_key",
 				turns=2,
 				auxiliary_turns=2,
 				interactive_turns=0,
@@ -1844,6 +1849,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				profile_tier="auxiliary",
 				usage_kind="auxiliary_workspace",
 				recorded_provider="openai",
+				recorded_auth_mode="api_key",
 				turns=1,
 				auxiliary_turns=1,
 				interactive_turns=0,
@@ -1865,6 +1871,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				profile_tier="full",
 				usage_kind="interactive",
 				recorded_provider="openrouter",
+				recorded_auth_mode="api_key",
 				turns=1,
 				auxiliary_turns=0,
 				interactive_turns=1,
@@ -1886,6 +1893,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				profile_tier="full",
 				usage_kind="interactive",
 				recorded_provider="unknown_p",
+				recorded_auth_mode="api_key",
 				turns=1,
 				auxiliary_turns=0,
 				interactive_turns=1,
@@ -1907,6 +1915,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 				profile_tier="full",
 				usage_kind="interactive",
 				recorded_provider="custom_partial",
+				recorded_auth_mode="api_key",
 				turns=1,
 				auxiliary_turns=0,
 				interactive_turns=1,
@@ -1941,7 +1950,7 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 		# additionalReasoning = 15_000 (included = 40_000, total = 55_000)
 		# displayedTokens = 2_370_000 + 200_000 + 865_000 + 15_000 = 3_450_000
 		# processedTokens = 3_450_000 + 500_000 = 3_950_000
-		# cost = 4.00 + 1.05 + (0.30 + 1.50 + 0.15 + 0.75) + 1.72 + 0.30 + 0.40 + 0.00 + 2.00 = 12.17
+		# cost = 4.00 + (0.30 + 1.50 + 0.15 + 0.75) + 1.72 + 0.30 + 0.40 + 0.00 + 2.00 = 11.12 (subscription #2 excluded)
 		self.assertEqual(t["uncachedInput"], 2_370_000)
 		self.assertEqual(t["cacheCreation"], 200_000)
 		self.assertEqual(t["cachedInput"], 500_000)
@@ -1951,7 +1960,10 @@ class TestIssue5MixedReasoningAndEndToEnd25(FrappeTestCase):
 		self.assertEqual(t["reasoningTokens"], 55_000)
 		self.assertEqual(t["displayedTokens"], 3_450_000)
 		self.assertEqual(t["processedTokens"], 3_950_000)
-		self.assertAlmostEqual(t["estimatedCostUsd"], 12.17, places=6)
+		self.assertAlmostEqual(t["estimatedCostUsd"], 11.12, places=6)
+		self.assertEqual(t["subscriptionTurns"], 1)
+		self.assertEqual(t["apiKeyTurns"], 9)
+		self.assertEqual(t["apiEstimatedTurns"], 9)
 		self.assertEqual(t["costStatus"], "partial")
 		self.assertEqual(t["unpricedRecords"], 1)
 		self.assertEqual(t["turns"], 10)
