@@ -318,7 +318,8 @@ class WikiPage(Request):
 
 
 class Intake(Request):
-	# The rule owner may have no Jarvis access and decides on the desk form.
+	# A rule owner who has lost Jarvis access is still told, as before #3226: they can
+	# read the request on the desk form, though only a Jarvis user can answer it.
 	needs_jarvis_access = False
 
 	def _rule_owner(self, doc) -> str | None:
