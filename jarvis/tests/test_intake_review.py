@@ -469,7 +469,7 @@ class TestIntakeReview(FrappeTestCase):
 	def test_reviewer_bell_opens_what_the_reviewer_can_use(self):
 		name = self._pending_and_notified()
 		self.assertEqual(self._bells(OWNER, "Approval needed")[0].link, f"/jarvis/approvals/{name}")
-		# A manager with no Jarvis access decides on the desk form.
+		# Without Jarvis access only the desk form opens.
 		self.assertEqual(
 			self._bells(MANAGER, "Approval needed")[0].link, f"/app/jarvis-approval-request/{name}"
 		)
