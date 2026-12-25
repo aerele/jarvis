@@ -32,20 +32,23 @@ vi.mock("frappe-ui", () => {
 		Button: passthrough("Button", "button"),
 		Switch: passthrough("Switch", "span"),
 		ErrorMessage: passthrough("ErrorMessage", "span"),
-		toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
+		toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 		call: vi.fn(),
 	};
 });
 
 const openSettings = vi.fn();
+const loadConversations = vi.fn();
+const settingsActions = {};
 vi.mock("@/stores/shell", () => ({
 	useShellStore: () => ({
 		chatContext: null,
 		openSettings,
+		loadConversations,
 		activityDetail: false,
 		notifyEnabled: false,
 		notifySupported: false,
-		settingsActions: {},
+		settingsActions,
 		setActivityDetail: vi.fn(),
 		toggleNotify: vi.fn(),
 		syncSettingsFromServer: vi.fn(),
@@ -68,7 +71,7 @@ vi.mock("@/api", () => ({
 	workspaceResetState: vi.fn(() => Promise.resolve({})),
 	requestWorkspaceReset: vi.fn(() => Promise.resolve({})),
 	resetOnboarding: vi.fn(() => Promise.resolve({ ok: true })),
-	clearAllHistory: vi.fn(() => Promise.resolve({})),
+	clearChatHistory: vi.fn(() => Promise.resolve({ ok: true, deleted: 2 })),
 }));
 
 vi.mock("@/holidayTouch", () => ({ holidayTouch: { setShown: vi.fn() } }));
@@ -77,6 +80,7 @@ import * as api from "@/api";
 import { holidayTouch } from "@/holidayTouch";
 import { suggestRepliesOn } from "@/lib/suggestRepliesPref";
 import { toast } from "frappe-ui";
+import { CLEAR_HISTORY_CONFIRM } from "@/lib/clearHistory";
 import GeneralPane from "./GeneralPane.vue";
 
 /** Labels of every Button the pane rendered. */
@@ -116,6 +120,88 @@ it("stacks the three workspace action rows below the sm breakpoint", async () =>
 		);
 	}
 	w.unmount();
+});
+
+describe("GeneralPane Delete my chats", () => {
+	const button = '[data-label="Delete my chats"]';
+	async function clickDelete({ confirmed = true } = {}) {
+		confirmMock.mockResolvedValue(confirmed);
+		const w = await mountAs({ admin: false });
+		await w.get(button).trigger("click");
+		await flushPromises();
+		return w;
+	}
+
+	beforeEach(() => {
+		confirmMock.mockReset();
+		api.clearChatHistory.mockReset();
+		api.clearChatHistory.mockResolvedValue({ ok: true, deleted: 2 });
+	});
+	afterEach(() => {
+		delete settingsActions.clearAllHistory;
+	});
+
+	it("works with no chat open: asks, deletes, says so and reloads the list", async () => {
+		const w = await clickDelete();
+		expect(w.text()).not.toContain("Open a conversation to use this.");
+		expect(confirmMock).toHaveBeenCalledWith({
+			title: "Delete your chats?",
+			message: CLEAR_HISTORY_CONFIRM,
+			confirmLabel: "Delete my chats",
+			danger: true,
+		});
+		expect(api.clearChatHistory).toHaveBeenCalledTimes(1);
+		expect(toast.success).toHaveBeenCalledWith("Your chats were deleted.");
+		expect(loadConversations).toHaveBeenCalledTimes(1);
+	});
+
+	it("deletes nothing when the confirm is dismissed", async () => {
+		await clickDelete({ confirmed: false });
+		expect(confirmMock).toHaveBeenCalledTimes(1);
+		expect(api.clearChatHistory).not.toHaveBeenCalled();
+		expect(loadConversations).not.toHaveBeenCalled();
+	});
+
+	it("leaves it to ChatView, once, when a chat is open", async () => {
+		settingsActions.clearAllHistory = vi.fn();
+		await clickDelete();
+		expect(settingsActions.clearAllHistory).toHaveBeenCalledTimes(1);
+		expect(confirmMock).not.toHaveBeenCalled();
+		expect(api.clearChatHistory).not.toHaveBeenCalled();
+	});
+
+	it("says which chats were kept", async () => {
+		api.clearChatHistory.mockResolvedValue({ deleted: 3, skipped: 1, kept: ["a"] });
+		await clickDelete();
+		expect(toast.info.mock.calls[0][0]).toContain("1 chat was kept");
+		expect(toast.success).not.toHaveBeenCalled();
+	});
+
+	it("reports chats that could not be deleted as an error", async () => {
+		api.clearChatHistory.mockResolvedValue({ deleted: 1, failed: 1, failed_names: ["a"] });
+		await clickDelete();
+		expect(toast.error.mock.calls[0][0]).toContain("1 chat could not be deleted");
+		expect(toast.success).not.toHaveBeenCalled();
+	});
+
+	it("on a failed request warns that some may be gone, escapes it, and reloads", async () => {
+		const err = Object.assign(new Error("x"), { status: 500, messages: ["Busy & <b>x"] });
+		api.clearChatHistory.mockRejectedValue(err);
+		await clickDelete();
+		const said = toast.error.mock.calls[0][0];
+		expect(said).toContain("Some chats may already have been deleted.");
+		expect(said).toContain("Busy &amp;");
+		expect(said).not.toContain("<b>");
+		expect(loadConversations).toHaveBeenCalledTimes(1);
+	});
+
+	it("ignores a second click while the first is running", async () => {
+		api.clearChatHistory.mockImplementation(PENDING);
+		const w = await clickDelete();
+		await w.get(button).trigger("click");
+		await flushPromises();
+		expect(api.clearChatHistory).toHaveBeenCalledTimes(1);
+	});
 });
 
 describe("GeneralPane Erase and start over button", () => {

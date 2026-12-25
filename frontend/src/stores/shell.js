@@ -132,8 +132,8 @@ function setChatContext(v) {
 }
 
 // Actions with chat side-effects, registered by ChatView while mounted so panes
-// can invoke them when present (and disable/hint when absent). ChatView
-// registers { clearAllHistory }.
+// can invoke them when present. ChatView registers { clearAllHistory }; without
+// it GeneralPane deletes the chats itself.
 const settingsActions = reactive({});
 function registerSettingsActions(obj) {
 	Object.assign(settingsActions, obj || {});
