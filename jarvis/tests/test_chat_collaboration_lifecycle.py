@@ -131,7 +131,11 @@ class TestCollaborationLifecycle(CommittedCollaborationCase):
 		with patch("frappe.enqueue") as enqueue:
 			self.assertTrue(self.retire())
 			frappe.db.commit()
-			enqueue.assert_not_called()
+		# Only the notices of the two closed items are taken back; nothing continues.
+		self.assertEqual(
+			[(call.args[0], call.kwargs["item_name"]) for call in enqueue.call_args_list],
+			[("jarvis.notifications.sync.sync", name) for name in (action, question)],
+		)
 		self.assertEqual(frappe.db.get_value("Jarvis Pending Action", action, "status"), "Cancelled")
 		self.assertTrue(frappe.db.get_value("Jarvis Pending Action", action, "settled"))
 		self.assertEqual(frappe.db.get_value("Jarvis Approval Request", question, "status"), "Dismissed")
