@@ -121,6 +121,48 @@ class TestPendingActionNotices(NoticeCase):
 		self.assertEqual(self.notice(name, OWNER, PA).link, f"/jarvis/c/{conv}")
 		self.assertFalse(self.events("notice:new")[OWNER]["toast"])
 
+	def test_a_chat_card_is_named_in_plain_words(self):
+		for tool, card, title in (
+			(
+				"create_doc",
+				{"kind": "create", "doctype": "Supplier", "name": "Acme"},
+				"New supplier: Acme",
+			),
+			("create_doc", {"kind": "create", "doctype": "ToDo", "name": None}, "New todo"),
+			(
+				"update_doc",
+				{"kind": "update", "doctype": "Sales Order", "name": "SO-1"},
+				"Update sales order: SO-1",
+			),
+			(
+				"submit_doc",
+				{"kind": "verb", "verb": "Submit", "doctype": "Sales Order", "targets": ["SO-1"], "count": 1},
+				"Submit sales order: SO-1",
+			),
+			(
+				"cancel_doc",
+				{
+					"kind": "verb",
+					"verb": "Cancel",
+					"doctype": "Sales Order",
+					"targets": ["A", "B"],
+					"count": 3,
+				},
+				"Cancel sales order: A + 2 more",
+			),
+			(
+				"apply_workflow_action",
+				{"kind": "verb", "verb": "apply", "action": "Approve", "doctype": "Leave Application"},
+				"Approve leave application",
+			),
+			("send_email", {"kind": "email"}, "Send email"),
+			("jarvis__send_email", None, "Send email"),
+		):
+			doc = frappe._dict(tool=tool, card=json.dumps(card), summary=f"{tool} doctype=X")
+			with self.subTest(tool=tool, card=card):
+				self.assertEqual(sources.ChatCard().title(doc), title)
+				self.assertEqual(sources.SharedChatCard().title(doc), title)
+
 	def test_held_record_reaches_its_owner_and_managers(self):
 		name = self.park(self.make_conv(), kind="file_box_held")
 		self.assertEqual(self.sync(name, PA), {OWNER, SM_USER})
