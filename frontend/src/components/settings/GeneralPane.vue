@@ -130,10 +130,6 @@
 						in progress, an active physical count plan, or recorded counts are kept.
 						Macros and skills stay.
 					</span>
-					<!-- ChatView registers clearAllHistory only on chat routes. -->
-					<span v-if="!canClear" class="max-w-lg text-p-sm text-ink-gray-5">
-						Open a conversation to use this.
-					</span>
 				</div>
 				<Button
 					class="shrink-0 self-start"
@@ -141,7 +137,6 @@
 					theme="red"
 					label="Delete my chats"
 					:loading="clearing"
-					:disabled="!canClear"
 					@click="onClearAllHistory"
 				/>
 			</div>
@@ -186,9 +181,16 @@ import { brand } from "@/branding";
 import { holidayTouch } from "@/holidayTouch";
 import { suggestRepliesOn } from "@/lib/suggestRepliesPref";
 import * as api from "@/api";
-import { errHtml } from "@/lib/errors";
+import { errHtml, escapeHtml } from "@/lib/errors";
+import { causeOf, nextStepOf } from "@/lib/chatErrorCopy";
+import {
+	CLEAR_HISTORY_CONFIRM,
+	clearHistoryFailedNotice,
+	clearHistoryOutcome,
+} from "@/lib/clearHistory";
 
 const store = useShellStore();
+const { confirm } = useConfirm();
 
 // Same tier as the server's require_jarvis_admin: shows Troubleshooting.
 const isSM = !!(window.is_system_manager || window.is_jarvis_admin);
@@ -317,22 +319,42 @@ async function onToggleSuggestReplies(value) {
 	}
 }
 
-// ChatView registers the Delete my chats action.
+// On a chat route ChatView registers its own action, which also resets the open
+// chat. On any other route there is no open chat, so this pane asks and deletes.
 const clearing = ref(false);
-const canClear = computed(() => typeof store.settingsActions.clearAllHistory === "function");
 async function onClearAllHistory() {
-	const fn = store.settingsActions.clearAllHistory;
-	if (typeof fn !== "function") return;
+	if (clearing.value) return;
 	clearing.value = true;
 	try {
-		await Promise.resolve(fn());
+		await (store.settingsActions.clearAllHistory || deleteMyChats)();
 	} finally {
 		clearing.value = false;
 	}
 }
 
+async function deleteMyChats() {
+	const ok = await confirm({
+		title: "Delete your chats?",
+		message: CLEAR_HISTORY_CONFIRM,
+		confirmLabel: "Delete my chats",
+		danger: true,
+	});
+	if (!ok) return;
+	try {
+		const { notice, failed } = clearHistoryOutcome(await api.clearChatHistory(), "");
+		if (!notice) toast.success("Your chats were deleted.");
+		else toast[failed ? "error" : "info"](escapeHtml(notice), { duration: 9 });
+	} catch (e) {
+		// The server deletes chat by chat, so some may be gone although this failed.
+		const what = clearHistoryFailedNotice(causeOf(e) || "Couldn't delete your chats");
+		toast.error(escapeHtml([what, nextStepOf(e)].filter(Boolean).join(" ")), {
+			duration: 9,
+		});
+	}
+	store.loadConversations();
+}
+
 // -- Reset workspace (Troubleshooting) -------------------------------------
-const { confirm } = useConfirm();
 const resetOpen = ref(false);
 const resetReason = ref("");
 const resetBusy = ref(false);
