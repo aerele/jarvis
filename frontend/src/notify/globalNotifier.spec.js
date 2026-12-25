@@ -46,7 +46,9 @@ const localStorageStub = {
 vi.stubGlobal("localStorage", localStorageStub);
 window.focus = vi.fn();
 
-const { attachGlobalNotifier, useToasts, dismissToast } = await import("./globalNotifier");
+const { attachGlobalNotifier, useToasts, dismissToast, holdToast, startToastTimer } = await import(
+	"./globalNotifier"
+);
 
 /** A socket that hands every emitted payload to the attached listener. */
 function fakeSocket() {
@@ -744,5 +746,46 @@ describe("approval notices (#3226)", () => {
 		socket.emit(asked({ name: "AR-3", link: undefined }));
 		useToasts().value[1].onClick();
 		expect(router.push).toHaveBeenLastCalledWith("/approvals");
+	});
+});
+
+describe("how long a pop-up stays", () => {
+	const waiting = (over = {}) =>
+		socket.emit({ kind: "approval:new", name: "AR-T", question: "Which one?", ...over });
+	const shown = () => useToasts().value.length;
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => {
+		store.mobile = false;
+		vi.useRealTimers();
+	});
+
+	it("keeps one that waits on the user for 12 seconds, any other for 6", () => {
+		waiting();
+		socket.emit(terminal());
+		expect(useToasts().value.map((t) => t.waiting)).toEqual([true, false]);
+		vi.advanceTimersByTime(6000);
+		expect(useToasts().value.map((t) => t.waiting)).toEqual([true]);
+		vi.advanceTimersByTime(5999);
+		expect(shown()).toBe(1);
+		vi.advanceTimersByTime(1);
+		expect(shown()).toBe(0);
+	});
+
+	it("does not close while it is held, and counts again once let go", () => {
+		waiting();
+		const { id } = useToasts().value[0];
+		holdToast(id);
+		vi.advanceTimersByTime(60000);
+		expect(shown()).toBe(1);
+		startToastTimer(id);
+		vi.advanceTimersByTime(12000);
+		expect(shown()).toBe(0);
+	});
+
+	it("keeps the phone width at 6 seconds", () => {
+		store.mobile = true;
+		waiting();
+		vi.advanceTimersByTime(6000);
+		expect(shown()).toBe(0);
 	});
 });
