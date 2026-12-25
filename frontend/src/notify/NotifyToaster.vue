@@ -20,7 +20,7 @@
 				<div
 					v-if="stands(t)"
 					data-testid="toast-waiting"
-					class="absolute inset-y-0 left-0 w-1 bg-current text-ink-amber-3"
+					class="absolute inset-y-0 left-0 w-1 [background:var(--brand-grad)]"
 				/>
 				<JarvisMark :size="32" :radius="8" />
 				<div class="min-w-0 flex-1">
