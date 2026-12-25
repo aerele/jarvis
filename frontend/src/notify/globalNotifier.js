@@ -9,7 +9,7 @@
 //   - tab hidden            → browser Notification (opt-in: localStorage
 //     `jarvis-notify` === "1" AND Notification.permission === "granted"),
 //     tag `jarvis-<conversation>` + renotify so bursts alert again.
-//   - visible but elsewhere → in-app toast (bottom-right, see NotifyToaster),
+//   - visible but elsewhere → in-app toast (see NotifyToaster),
 //     never a browser notification.
 //   - visible on the event's conversation → no attention signal (ChatView renders it).
 // All conversation events, including the open chat, invalidate server-owned
@@ -32,7 +32,8 @@ import { loadNotices, noticePath, onNoticeEvent, openNoticeLink } from "./notice
 // ---- toast state (rendered by NotifyToaster.vue) -----------------------------
 const MAX_TOASTS = 3;
 const TOAST_MS = 6000;
-const toasts = ref([]); // [{ id, title, body, onClick }]
+const WAITING_TOAST_MS = 12000;
+const toasts = ref([]); // [{ id, title, body, onClick, waiting }]
 let _seq = 0;
 const _timers = new Map();
 
@@ -40,33 +41,44 @@ export function useToasts() {
 	return toasts;
 }
 
-export function pushToast({ title, body, onClick }) {
+// `waiting`: something needs this user's answer. On desktop it stays longer and stands out.
+export function pushToast({ title, body, onClick, waiting = false }) {
 	const id = ++_seq;
 	const next = [
 		...toasts.value,
-		{ id, title: title || brand.agentName, body: body || "", onClick },
+		{ id, title: title || brand.agentName, body: body || "", onClick, waiting },
 	];
 	// max 3 stacked — drop the oldest (and its timer) instead of growing a pile
 	while (next.length > MAX_TOASTS) {
 		const drop = next.shift();
-		const tm = _timers.get(drop.id);
-		if (tm) clearTimeout(tm);
-		_timers.delete(drop.id);
+		holdToast(drop.id);
 	}
 	toasts.value = next;
-	_timers.set(
-		id,
-		setTimeout(() => dismissToast(id), TOAST_MS)
-	);
+	startToastTimer(id);
 	return id;
 }
 
-export function dismissToast(id) {
+// (Re)start a toast's countdown; also what the toaster calls when the pointer leaves it.
+export function startToastTimer(id) {
+	const t = toasts.value.find((x) => x.id === id);
+	if (!t) return;
+	holdToast(id);
+	const ms = t.waiting && !useShellStore().mobile ? WAITING_TOAST_MS : TOAST_MS;
+	_timers.set(
+		id,
+		setTimeout(() => dismissToast(id), ms)
+	);
+}
+
+// Stop the countdown while the user is on the toast.
+export function holdToast(id) {
 	const tm = _timers.get(id);
-	if (tm) {
-		clearTimeout(tm);
-		_timers.delete(id);
-	}
+	if (tm) clearTimeout(tm);
+	_timers.delete(id);
+}
+
+export function dismissToast(id) {
+	holdToast(id);
 	toasts.value = toasts.value.filter((t) => t.id !== id);
 }
 
@@ -210,11 +222,11 @@ export function attachGlobalNotifier({ socket, router }) {
 
 	// hidden → browser notification; visible-but-elsewhere → toast;
 	// visible on the conversation → nothing.
-	function signal({ conv, title, body, tag, open, toastAnywhere = false }) {
+	function signal({ conv, title, body, tag, open, toastAnywhere = false, waiting = false }) {
 		if (document.hidden) {
 			browserNotify({ title, body, tag, onclick: open });
 		} else if (toastAnywhere || conv !== onScreenConv()) {
-			return pushToast({ title, body, onClick: open });
+			return pushToast({ title, body, onClick: open, waiting });
 		}
 	}
 
@@ -317,6 +329,7 @@ export function attachGlobalNotifier({ socket, router }) {
 				if (conv === dashboardsPaneConv() && !document.hidden) return;
 				signal({
 					conv,
+					waiting: true,
 					title: convTitle(conv) || brand.agentName,
 					body: `${brand.agentName} needs your confirmation` + (tool ? ": " + tool : ""),
 					tag: "jarvis-" + (conv || "confirm"),
@@ -339,6 +352,7 @@ export function attachGlobalNotifier({ socket, router }) {
 				if (noticed) return;
 				const toast = signal({
 					conv: null,
+					waiting: true,
 					toastAnywhere: true, // waiting-on-you is worth a toast even on-conversation
 					title: `${brand.agentName} is waiting on you`,
 					body: dashboardApproval
@@ -365,6 +379,7 @@ export function attachGlobalNotifier({ socket, router }) {
 				if (onScreen(p.link)) return;
 				const toast = signal({
 					conv: null,
+					waiting: true,
 					toastAnywhere: true,
 					title: `${brand.agentName} is waiting on you`,
 					body: _excerpt(p.title) || "An item needs your answer.",
