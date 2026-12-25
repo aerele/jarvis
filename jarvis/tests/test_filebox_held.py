@@ -22,6 +22,7 @@ from jarvis import api
 from jarvis.chat import api as chat_api
 from jarvis.chat import approvals_api, filebox, held_parties, held_writes
 from jarvis.chat.pending_actions import _reconcile, _seal, park
+from jarvis.notifications import channels, sync
 from jarvis.tests._pending_action_helpers import as_user, draft_doctype, ensure_user
 
 PA = "Jarvis Pending Action"
@@ -89,10 +90,13 @@ class _Base(FrappeTestCase):
 		self.addCleanup(mint.stop)
 		# The resume job is recorded, never run: tests drive resume_waiters directly.
 		self.jobs = []
+		self.notice_jobs = []
 
 		def _enqueue(method, *a, **k):
 			if method == "jarvis.chat.held_writes.resume_waiters":
 				self.jobs.append(k.get("pa_name"))
+			elif method == "jarvis.notifications.sync.sync":
+				self.notice_jobs.append((k["item_doctype"], k["item_name"]))
 
 		enqueue = patch("frappe.enqueue", side_effect=_enqueue)
 		enqueue.start()
@@ -211,7 +215,9 @@ class TestPolicy(_Base):
 		[w] = self.waiters(row.name)
 		self.assertEqual((w.conversation, w.role), (conv, "primary"))
 		self.assertFalse(frappe.db.exists("Supplier", {"supplier_name": PARTY}))
-		self.assertTrue(frappe.db.exists("Notification Log", {"for_user": OWNER}))
+		self.assertIn((PA, row.name), self.notice_jobs)
+		sync.sync(PA, row.name)
+		self.assertIn(OWNER, channels.notified_users(PA, row.name))
 
 	def test_a_held_card_carries_the_trial_warning(self):
 		"""J1-cards: the held card is built from the same trial, so the Approval Board
