@@ -45,9 +45,10 @@ class NoticeCase(PendingActionTestMixin, FrappeTestCase):
 		enqueue = patch.object(frappe, "enqueue", side_effect=self._enqueue)
 		enqueue.start()
 		self.addCleanup(enqueue.stop)
-		conf = patch.dict(frappe.conf, {"jarvis_approval_notices_enabled": 1})
+		conf = patch.dict(frappe.conf)
 		conf.start()
 		self.addCleanup(conf.stop)
+		frappe.conf.pop("jarvis_approval_notices_enabled", None)  # on by default, as on a real site
 		publish = patch(PUBLISH)
 		self.published = publish.start()
 		self.addCleanup(publish.stop)
@@ -308,6 +309,12 @@ class TestRequestNotices(NoticeCase):
 class TestDelivery(NoticeCase):
 	def held(self):
 		return self.park(self.make_conv(), kind="file_box_held")
+
+	def test_on_unless_the_site_config_says_no(self):
+		self.assertTrue(trigger.enabled())
+		for value, on in ((1, True), (0, False), ("0", False)):
+			with patch.dict(frappe.conf, {"jarvis_approval_notices_enabled": value}):
+				self.assertEqual(trigger.enabled(), on)
 
 	def test_switched_off_nothing_is_queued_or_written(self):
 		name = self.held()

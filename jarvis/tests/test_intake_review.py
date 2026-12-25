@@ -6,8 +6,10 @@ from unittest import mock
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from jarvis import permissions
 from jarvis.chat import approvals_api
 from jarvis.intake import draft, review
+from jarvis.notifications import channels, sync
 from jarvis.tests.test_intake_draft import _field, _make_doctype, _perm, _user
 
 PARENT = "Intake Rev Order"
@@ -21,6 +23,7 @@ ROLE = "Intake Rev Maker"
 UPLOADER = "intake-rev-up@example.com"
 OWNER = "intake-rev-owner@example.com"
 STRANGER = "intake-rev-other@example.com"
+MANAGER = "intake-rev-manager@example.com"
 
 
 class TestIntakeReview(FrappeTestCase):
@@ -62,6 +65,7 @@ class TestIntakeReview(FrappeTestCase):
 		_user(UPLOADER, [ROLE, "Jarvis User"])
 		_user(OWNER, ["Jarvis User"])
 		_user(STRANGER, ["Jarvis User"])
+		_user(MANAGER, ["System Manager"])
 		frappe.db.commit()
 
 	@classmethod
@@ -70,7 +74,7 @@ class TestIntakeReview(FrappeTestCase):
 		for dt in (PARENT, CHILD, CUSTOMER, RECORD):
 			frappe.db.delete(dt)
 			frappe.delete_doc("DocType", dt, force=True, ignore_permissions=True)
-		for u in (UPLOADER, OWNER, STRANGER):
+		for u in (UPLOADER, OWNER, STRANGER, MANAGER):
 			frappe.delete_doc("User", u, force=True, ignore_permissions=True)
 		frappe.delete_doc("Role", ROLE, force=True, ignore_permissions=True)
 		frappe.db.commit()
@@ -160,6 +164,30 @@ class TestIntakeReview(FrappeTestCase):
 		row.reload()
 		self.assertEqual(row.status, "Needs Review")
 		return rule, row, row.approval_request
+
+	def _pending_and_notified(self) -> str:
+		"""A new review, with the notice job it queued run at once."""
+		real_access = permissions.has_jarvis_access
+		no_access = mock.patch.object(
+			permissions,
+			"has_jarvis_access",
+			side_effect=lambda user=None: user != MANAGER and real_access(user),
+		)
+		no_access.start()
+		self.addCleanup(no_access.stop)
+		self.addCleanup(self._drop_notices)
+		with mock.patch("jarvis.notifications.trigger.enqueue_after_commit") as queued:
+			_rule, _row, name = self._pending()
+		queued.assert_called_with("jarvis.notifications.sync.sync", item_doctype=AR, item_name=name)
+		sync.sync(AR, name)
+		return name
+
+	def _drop_notices(self):
+		"""The notice job commits, so what this test made is dropped for good."""
+		frappe.set_user("Administrator")
+		self._drop_rules()
+		frappe.db.delete("Notification Log", {"name": ["like", channels.PREFIX + "%"]})
+		frappe.db.commit()
 
 	def _decide(self, user, request, answers, approve=1):
 		frappe.set_user(user)
@@ -427,17 +455,24 @@ class TestIntakeReview(FrappeTestCase):
 		self.assertLessEqual(len(row.summary), 140)
 
 	def test_raising_a_review_bells_the_rule_owner_and_system_managers(self):
-		_rule, row, name = self._pending()
-		owner_bell = self._bells(OWNER, "Review needed")
-		self.assertTrue(owner_bell)
-		self.assertIn("sheet.png", owner_bell[0].subject)
-		self.assertFalse(self._bells(STRANGER, "Review needed"))
-		self.assertFalse(self._bells("Administrator", "Review needed"))
+		name = self._pending_and_notified()
+		[owner_bell] = self._bells(OWNER, "Approval needed: Review sheet.png")
+		self.assertEqual((owner_bell.document_type, owner_bell.document_name), (AR, name))
+		self.assertTrue(self._bells(MANAGER, "Approval needed: Review sheet.png"))
+		self.assertFalse(self._bells(STRANGER, "Approval needed"))
+		self.assertFalse(self._bells("Administrator", "Approval needed"))
+		self._decide(OWNER, name, {"items.2.qty": "5"})
+		frappe.set_user("Administrator")
+		sync.sync(AR, name)
+		self.assertEqual(channels.notified_users(AR, name), set())
 
-	def test_reviewer_bell_links_to_the_board_for_jarvis_users(self):
-		_rule, row, name = self._pending()
-		bell = self._bells(OWNER, "Review needed")[0]
-		self.assertEqual(bell.link, f"/jarvis/approvals/{name}")
+	def test_reviewer_bell_opens_what_the_reviewer_can_use(self):
+		name = self._pending_and_notified()
+		self.assertEqual(self._bells(OWNER, "Approval needed")[0].link, f"/jarvis/approvals/{name}")
+		# A manager with no Jarvis access decides on the desk form.
+		self.assertEqual(
+			self._bells(MANAGER, "Approval needed")[0].link, f"/app/jarvis-approval-request/{name}"
+		)
 
 	def test_row_ended_bell_links_and_says_the_next_step(self):
 		from jarvis.intake import notify
