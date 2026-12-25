@@ -27,6 +27,7 @@ from jarvis.chat import pending_actions as pa
 from jarvis.chat import turn_state as ts
 from jarvis.chat.pending_actions import _reconcile, _seal, _store
 from jarvis.chat.turn_message_binding import clear_run_cancel, request_run_cancel
+from jarvis.notifications import channels, sync
 from jarvis.tests._pending_action_helpers import as_user, ensure_user
 from jarvis.tests.test_filebox_sheets import (
 	AR,
@@ -78,6 +79,7 @@ class _SealBase(_Base):
 	def _clear_logs(self):
 		frappe.db.delete("Error Log", {"method": ["in", _TITLES]})
 		frappe.db.delete("Jarvis Turn Effect", {"turn": ["like", "fbss-%"]})
+		frappe.db.delete("Notification Log", {"name": ["like", channels.PREFIX + "%"]})
 		frappe.db.commit()
 
 	# -- fixtures ---------------------------------------------------------------- #
@@ -129,6 +131,10 @@ class _SealBase(_Base):
 		return frappe.get_all(AR, filters={"sheet": sheet}, fields=["name", "status", "decision"])
 
 	def notices(self, owner=OWNER):
+		"""``owner``'s approval bells once the queued notice jobs have run."""
+		for args, kwargs in self.enqueued:
+			if args and args[0] == "jarvis.notifications.sync.sync":
+				sync.sync(**{k: v for k, v in kwargs.items() if k.startswith("item_")})
 		return frappe.db.count(
 			"Notification Log", {"for_user": owner, "subject": ["like", "Approval needed%"]}
 		)
