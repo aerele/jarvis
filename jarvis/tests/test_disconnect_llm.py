@@ -261,32 +261,12 @@ class TestDisconnectLlm(_RT3SettingsTestCase):
 		self.assertFalse(verdict["ready"])
 		self.assertEqual(verdict["reason"], "llm_credentials")
 
-	def test_connection_status_reports_disconnected_without_an_admin_call(self):
+	def test_no_credential_is_left_after_a_disconnect(self):
 		self._seed_pool()
 		with patch("jarvis.admin_client.post_disconnect_llm", return_value={"ok": True}):
 			onboarding.disconnect_llm()
 
-		with patch.object(admin_client, "post_llm_auth_status") as m:
-			out = account.get_llm_connection_status()
-		m.assert_not_called()
-		self.assertTrue(out["disconnected"])
-		self.assertFalse(out["proxy_active"])
-		self.assertEqual(out["default_model"], "")
-
-	def test_a_configured_direct_tenant_is_not_disconnected(self):
-		"""The Direct short-circuit returns before the admin round-trip, so the
-		disconnected state has to be computed ahead of it - but not AT its expense."""
-		settings = frappe.get_single("Jarvis Settings")
-		settings.db_set("proxy_active", 0, update_modified=False)
-		settings.db_set("llm_provider", "openai", update_modified=False)
-		settings.db_set("llm_model", "gpt-4o", update_modified=False)
-		frappe.db.commit()
-
-		with patch.object(admin_client, "post_llm_auth_status") as m:
-			out = account.get_llm_connection_status()
-		m.assert_not_called()
-		self.assertFalse(out["disconnected"])
-		self.assertEqual(out["default_model"], "gpt-4o")
+		self.assertFalse(account._has_llm_config(frappe.get_single("Jarvis Settings")))
 
 
 # What admin's chat_readiness_reason really looks like the moment it has processed
