@@ -10,8 +10,9 @@ from typing import NamedTuple
 from urllib.parse import quote
 
 import frappe
-from frappe.query_builder import Order
-from frappe.query_builder.functions import Coalesce, Count, IfNull
+from frappe.query_builder import Case, CustomFunction, Order
+from frappe.query_builder.functions import Coalesce, Count, IfNull, Sum
+from pypika.functions import Floor
 from pypika.terms import ExistsCriterion
 
 from jarvis.chat import admission, txn, user_settings_api
@@ -3651,14 +3652,14 @@ def _persona_feature_enabled() -> bool:
 		return True
 
 
-def _est_tokens(text: str | None) -> int:
-	"""Rough token estimate for ``text`` (~4 chars/token, the standard English
-	approximation). We can't do better: agent's gateway stream doesn't emit
-	real per-turn token counts, so everything here is clearly labelled an
-	estimate in the UI."""
-	if not text:
-		return 0
-	return (len(text) + 3) // 4
+# Characters, not bytes (LENGTH counts bytes, which over-counts non-English text).
+_CHAR_LENGTH = CustomFunction("CHAR_LENGTH", ["text"])
+
+
+def _est_tokens(field):
+	"""SQL for a rough token estimate of a text column: ~4 chars/token, rounded up,
+	0 when empty. Everything built on it is labelled an estimate in the UI."""
+	return Coalesce(Floor((_CHAR_LENGTH(field) + 3) / 4), 0)
 
 
 def _tool_label(name: str | None) -> str:
@@ -3864,19 +3865,41 @@ def get_usage(conversation: str | None = None) -> dict:
 
 		out["context"] = compaction.context_payload(conversation)
 
-	rows = frappe.get_all(
-		MSG,
-		filters={"conversation": ["in", convs]},
-		fields=["conversation", "content", "tool_args", "tool_result", "creation"],
+	# The database adds these up. Reading the text of every message to measure it
+	# here grew with the user's whole history.
+	msg, conv = frappe.qb.DocType(MSG), frappe.qb.DocType(CONV)
+	tokens = _est_tokens(msg.content) + _est_tokens(msg.tool_args) + _est_tokens(msg.tool_result)
+	total, month, chat = (
+		frappe.qb.from_(msg)
+		.join(conv)
+		.on(conv.name == msg.conversation)
+		.where(conv.owner == user)
+		.select(
+			Sum(tokens),
+			Sum(Case().when(msg.creation >= month_start, tokens).else_(0)),
+			Sum(Case().when(msg.conversation == (conversation or ""), tokens).else_(0)),
+		)
+	).run()[0]
+	out["total_tokens"], out["month_tokens"], out["chat_tokens"] = (
+		int(total or 0),
+		int(month or 0),
+		int(chat or 0),
 	)
-	for m in rows:
-		t = _est_tokens(m.content) + _est_tokens(m.tool_args) + _est_tokens(m.tool_result)
-		out["total_tokens"] += t
-		if m.creation and get_datetime(m.creation) >= month_start:
-			out["month_tokens"] += t
-		if conversation and m.conversation == conversation:
-			out["chat_tokens"] += t
 	return out
+
+
+@frappe.whitelist(methods=["POST"])
+def get_usage_dashboard(period: str = "30d", scope: str = "me") -> dict:
+	"""Usage history of the current user, or of the workspace when ``scope='workspace'``
+	and the caller is a Jarvis Admin / System Manager. Owner-scoped by default."""
+	require_jarvis_access()
+	from jarvis.chat.usage_dashboard import build_usage_dashboard
+
+	return build_usage_dashboard(
+		user=frappe.session.user,
+		period=period.strip() if isinstance(period, str) else "30d",
+		scope=scope.strip() if isinstance(scope, str) else "me",
+	)
 
 
 @frappe.whitelist(methods=["POST"])

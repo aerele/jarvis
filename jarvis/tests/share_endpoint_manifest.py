@@ -232,11 +232,12 @@ _unrelated(
 
 _unrelated(
 	"jarvis.chat.api",
-	"Workspace catalogue/search/prewarm or doctype metadata, not a conversation-directed operation.",
+	"Workspace catalogue/search/prewarm, usage dashboard or doctype metadata, not a conversation-directed operation.",
 	"""
     get_chat_ui_settings
     get_doctype_fields
     get_model_catalog_ui
+    get_usage_dashboard
     list_tools
     search_workspace
     warm_session
