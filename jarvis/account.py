@@ -2211,3 +2211,11 @@ def _bust_chat_gate() -> None:
 		frappe.cache().delete_keys(_CHAT_GATE_CACHE_KEY)
 	except Exception:
 		pass
+	try:
+		from jarvis.chat.provider_balances import invalidate_provider_balance_cache
+		from jarvis.chat.subscription_usage import invalidate_plan_usage_cache
+
+		invalidate_plan_usage_cache()
+		invalidate_provider_balance_cache()
+	except Exception:
+		pass
