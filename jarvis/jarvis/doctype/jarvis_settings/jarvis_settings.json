@@ -1075,7 +1075,7 @@
    "read_only": 1
   },
   {
-   "description": "JSON map {account_ref: {upstream, label, email, state, source, since}} of chat-subscription sign-ins that stopped working. Written only by jarvis.subscription_health (admin's heartbeat reply and failed chat turns); 'direct:openai' keys a lone direct-mode OpenAI subscription. Backend-only - the SPA reads it through get_subscription_notice and get_llm_connection_status, not the form.",
+   "description": "JSON map {account_ref: {upstream, label, email, state, source, since}} of chat-subscription sign-ins that stopped working. Written only by jarvis.subscription_health (admin's heartbeat reply and failed chat turns); 'direct:openai' keys a lone direct-mode OpenAI subscription. Backend-only - the SPA reads it through get_subscription_notice, not the form.",
    "fieldname": "subscription_health",
    "fieldtype": "Long Text",
    "hidden": 1,

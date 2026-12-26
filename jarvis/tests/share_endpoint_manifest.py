@@ -54,8 +54,6 @@ _unrelated(
     get_billing_profile
     get_invoices
     get_llm_apply_operation
-    get_llm_connection_health
-    get_llm_connection_status
     get_llm_usage
     get_subscription_status
     is_onboarded
