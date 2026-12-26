@@ -439,6 +439,7 @@ class TestRoutineRunner(UserAgentCase):
 		)
 
 	def test_erp_send_email_queues_once(self):
+		self._start(patch("jarvis.agents.runner.mail_blocked", return_value=False))  # CI has no mail account
 		# The address is a fetched record's value (Amendments 7): the ToDo's owner.
 		todo = self.a_todo()
 		subject = f"{self.marker} source 1"
