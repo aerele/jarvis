@@ -40,6 +40,9 @@ OWN_CARD = ("computer_act", "save_routine")
 UNDER_WAY = ("queued", "running", "waiting_agent", "waiting_approval")
 FLAG = "jarvis_task_changes_running"
 MASKED = "******"
+# Said to the site, not part of the change: the reason has its own column, the other tells the chat
+# whether the agent works on after a confirm (a task chat has no such turn).
+NOT_SHOWN = ("why", "continue")
 
 GO_ON = (
 	"Kept for the owner, not made yet. The owner answers all changes of this task on one card after "
@@ -169,7 +172,7 @@ def _shown(row, args: dict | None) -> tuple[dict, bool, dict]:
 	title, hidden_more = card.get("title") or row.summary or row.tool, False
 	if args is None:
 		return {"change": title}, True, {}
-	values, where, own = {k: v for k, v in args.items() if k != "why"}, {}, {}
+	values, where, own = {k: v for k, v in args.items() if k not in NOT_SHOWN}, {}, {}
 	if row.tool == "call_connector":
 		inner = args.get("args") if isinstance(args.get("args"), dict) else {}
 		app = card.get("connector_label") or args.get("connector") or ""
@@ -185,7 +188,7 @@ def _shown(row, args: dict | None) -> tuple[dict, bool, dict]:
 			title = what.format(args.get("doctype"), args.get("name"))
 			where = {"app": "ERPNext", "target": args.get("doctype") or ""}
 			# What the call says besides the record's own values (``mapped_from`` ...) is shown too.
-			skip = ("doctype", "name", "values" if row.tool == "create_doc" else "changes", "why")
+			skip = ("doctype", "name", "values" if row.tool == "create_doc" else "changes", *NOT_SHOWN)
 			more = {k: v for k, v in args.items() if k not in skip and v not in (None, "", [], {})}
 			own, hidden_more = _masked(more, args.get("doctype"))
 			values = inner

@@ -316,7 +316,10 @@ class TestWhatTheCardShows(TaskChangesCase):
 
 	def test_what_the_call_says_besides_the_values_is_shown(self):
 		args = {"doctype": "ToDo", "values": {"description": "x"}, "mapped_from": {"name": "SO-1"}}
-		self.assertEqual(self.shown("create_doc", args)["shown"]["mapped_from"], {"name": "SO-1"})
+		args["continue"] = True  # the agent's own note to the site, no part of the change
+		shown = self.shown("create_doc", args)["shown"]
+		self.assertEqual(shown["mapped_from"], {"name": "SO-1"})
+		self.assertNotIn("continue", shown)
 
 	def test_a_password_field_in_a_list_of_records_is_hidden(self):
 		docs = [{"doctype": "Email Account", "values": {"password": "hunter-two-x"}}]
