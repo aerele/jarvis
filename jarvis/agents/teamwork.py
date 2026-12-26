@@ -468,6 +468,10 @@ def _settled(conversation: str, errored: bool, message: str | None) -> None:
 	name = frappe.db.get_value(ASK, {"asked_conversation": conversation}, "name")
 	if not name:
 		return
+	# The asker commits ``waiter_gone`` on its own connection when it stops waiting. This
+	# transaction's snapshot (finalize opened it) may be older than that write, and the locking
+	# read then fails with "Record has changed since last read" (1020): the answer was lost.
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- end the snapshot before the lock; ``settled`` rolls back on error
 	row = frappe.db.get_value(ASK, name, ["status", "waiter_gone"], as_dict=True, for_update=True)
 	if row.status != "Asking":
 		return
@@ -565,6 +569,7 @@ def sweep() -> None:
 		ASK, filters={"status": "Asking", "creation": ("<", cutoff)}, pluck="name", limit=100
 	):
 		try:
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- end the snapshot before the lock (1020, as ``_settled``)
 			row = frappe.db.get_value(
 				ASK, name, ["status", "waiter_gone", "asked_conversation"], as_dict=True, for_update=True
 			)
