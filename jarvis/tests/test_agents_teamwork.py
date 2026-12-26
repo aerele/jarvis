@@ -7,6 +7,8 @@ settles the answering chat the way the turn's finalize does.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from unittest.mock import patch
 
 import frappe
@@ -22,6 +24,10 @@ REAL_ENQUEUE = _chat_api._enqueue_turn  # before any test patches it
 ASK = "Jarvis Agent Ask"
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
+REAL_WAIT = teamwork.WAIT_SECONDS  # before TeamCase sets it to 0
+# The longest one ask may keep the web worker of its tool request, with room for the steps
+# before the wait (gates, the ask row, the queued turn).
+HOLD_BUDGET_SECONDS = 7
 ONLY, ANY, NONE = (user_agents.TEAMMATES_ONLY, user_agents.TEAMMATES_ANY, user_agents.TEAMMATES_NONE)
 
 
@@ -725,3 +731,87 @@ class TestMention(TeamCase):
 	def test_the_good_at_line_skips_the_briefs_title(self):
 		row = frappe._dict(instructions="## Job\n\nHelp with the daily ERP work.")
 		self.assertEqual(teamwork._good_at(row), "Help with the daily ERP work.")
+
+
+class TestAskWait(TeamCase):
+	"""The wait inside the tool request. The answer comes from ANOTHER DB connection here, as the
+	answering turn's finalize does in a worker: a same-connection answer would be visible to the
+	waiting request without the fresh snapshot and the row lock that ``_wait`` depends on."""
+
+	def answer_later(self, after: float, text: str) -> None:
+		"""The fake turn stays open; ``after`` seconds later its answer is recorded on a
+		connection of its own."""
+		site = frappe.local.site
+		self.errors = []
+
+		def settle(conversation):
+			frappe.init(site=site)
+			frappe.connect()
+			try:
+				frappe.get_doc(
+					{"doctype": MSG, "conversation": conversation, "seq": 1, "role": "assistant", "content": text}
+				).insert(ignore_permissions=True)
+				frappe.db.commit()
+				teamwork.settled(conversation, False, None)
+			except Exception as e:  # pragma: no cover
+				self.errors.append(e)
+			finally:
+				frappe.destroy()
+
+		def turn(conversation, prompt, **kw):
+			self.timer = threading.Timer(after, settle, [conversation])
+			self.timer.start()
+			return {"run_id": "run-1"}
+
+		self.enqueue.side_effect = turn
+
+	def timed_ask(self):
+		started = time.monotonic()
+		out = self.ask()
+		return out, time.monotonic() - started
+
+	def answer_lines(self, ask: str) -> list[str]:
+		return [m.content for m in self.lines(self.asking_chat) if m.ref_name == f"{ask}:answer"]
+
+	def test_an_ask_with_no_answer_gives_the_web_worker_back_inside_the_hold_budget(self):
+		"""The break: a wait as long as the answer (it was 25 s) keeps one web worker per ask."""
+		self._start(patch.object(teamwork, "WAIT_SECONDS", REAL_WAIT))
+		self.agents()
+		self.settle_with = None
+		out, held = self.timed_ask()
+		self.assertLess(held, HOLD_BUDGET_SECONDS)
+		self.assertIn("has not answered yet", out["note"])
+		self.assertEqual(frappe.db.get_value(ASK, {"asked_agent": self.mate.name}, "waiter_gone"), 1)
+
+	def test_an_answer_from_another_connection_ends_the_wait_early_and_comes_back_once(self):
+		self._start(patch.object(teamwork, "WAIT_SECONDS", 6))
+		self.agents()
+		self.answer_later(1.0, "From the worker.")
+		out, held = self.timed_ask()
+		self.timer.join()
+		self.assertEqual(self.errors, [])
+		self.assertEqual(out.get("answer"), "From the worker.")
+		self.assertLess(held, 4, "the wait ends on the answer's signal, not at its limit")
+		ask = frappe.db.get_value(ASK, {"asked_agent": self.mate.name}, "name")
+		self.assertEqual(self.answer_lines(ask), ["Manufacturing answered: From the worker."])
+		self.assertFalse(frappe.db.get_value(CONV, self.asking_chat, "pending_agent_notes"))
+
+	def test_an_answer_at_the_wait_limit_is_returned_or_posted_never_both_never_lost(self):
+		"""The asker gives up and the answer lands in the same moment, on two connections: the
+		answer reaches the asking agent once (the tool result, or the note of a late answer) and the
+		person reads one answer line."""
+		self._start(patch.object(teamwork, "WAIT_SECONDS", 1))
+		self.agents()
+		for after in (0.9, 1.0, 1.1):
+			with self.subTest(after=after):
+				text = f"Answer after {after} s."
+				self.answer_later(after, text)
+				out = self.ask()
+				self.timer.join()
+				self.assertEqual(self.errors, [])
+				frappe.db.commit()  # a new snapshot: the other connection wrote after ours began
+				ask = frappe.get_all(ASK, filters={"asked_agent": self.mate.name}, order_by="creation desc", pluck="name")[0]
+				self.assertEqual(frappe.db.get_value(ASK, ask, "status"), "Answered")
+				self.assertEqual(self.answer_lines(ask), [f"Manufacturing answered: {text}"])
+				notes = frappe.db.get_value(CONV, self.asking_chat, "pending_agent_notes") or ""
+				self.assertNotEqual("answer" in out, text in notes, "inline or as a late note, exactly one")
