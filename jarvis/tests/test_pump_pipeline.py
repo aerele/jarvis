@@ -1192,6 +1192,27 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 
 		self.assertEqual(ctx.pending_recoveries, {}, "no tail while the run is still active")
 		self.assertGreater(ctx.quiet_waits[rid][0], pump._monotonic())
+		# The snapshot can be older than the run's end, so the next look comes soon, not in 60 s.
+		self.assertLess(ctx.quiet_waits[rid][0], pump._monotonic() + 10)
+
+	def test_quiet_recheck_that_could_not_start_is_tried_again(self):
+		"""No lease time for the read at that moment: the turn must stay on the list, or only
+		the next hop would look at it again."""
+		conv = self._mk_conv()
+		rid = "pmp_rec_quiet_defer"
+		amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=120
+		)
+		ctx = self._ctx_for(self._double(), epoch)
+		ctx.runs[rid] = object()
+		ctx.active_session_keys = set()
+		ctx.quiet_waits[rid] = (0.0, 0)
+
+		with patch.object(pump, "_io_admit", return_value=False):
+			pump._recheck_quiet(ctx)
+
+		self.assertEqual(ctx.pending_recoveries, {})
+		self.assertIn(rid, ctx.quiet_waits)
 
 	def test_quiet_turn_with_empty_window_errors_after_bounded_rechecks(self):
 		"""Nothing in the window: wait first, then error honestly once the session has
