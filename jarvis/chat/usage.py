@@ -1864,16 +1864,8 @@ def reconcile_estimated_turn_usage(
 			cur_week_key = current_period_key("Weekly", now)
 			cur_month_period_key = current_period_key("Monthly", now)
 			rec_period_key = str(tu.get("recorded_period_key") or "").strip()
-			# A correction can take the total below the mark the last reset left. Lower the
-			# mark with it, or the gap would be free tokens under an All-time cap.
-			follow_total = (
-				f"{RESET_FIELD} = LEAST({RESET_FIELD}, total_tokens),"
-				if _has_settings_column(RESET_FIELD)
-				else ""
-			)
-
 			frappe.db.sql(
-				f"""
+				"""
 				UPDATE `tabJarvis User Settings`
 				SET
 					month_input_tokens = CASE
@@ -1889,7 +1881,6 @@ def reconcile_estimated_turn_usage(
 						THEN GREATEST(0, month_tokens + %(dtot)s)
 						ELSE month_tokens END,
 					total_tokens = GREATEST(0, total_tokens + %(dtot)s),
-					{follow_total}
 					period_tokens = CASE
 						WHEN limit_period IN ('Daily', 'Weekly', 'Monthly')
 						 AND period_key = CASE limit_period
@@ -1925,6 +1916,15 @@ def reconcile_estimated_turn_usage(
 					"user": tu.user,
 				},
 			)
+			if _has_settings_column(RESET_FIELD):
+				# A correction can take the total below the mark the last reset left. Lower the
+				# mark with it, or the gap would be free tokens under an All-time cap.
+				us = frappe.qb.DocType(USER_SETTINGS)
+				(
+					frappe.qb.update(us)
+					.set(us[RESET_FIELD], us.total_tokens)
+					.where((us.user == tu.user) & (us[RESET_FIELD] > us.total_tokens))
+				).run()
 			if tu_model:
 				frappe.db.sql(
 					"""
