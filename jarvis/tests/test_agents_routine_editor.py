@@ -119,7 +119,14 @@ class TestRoutineEditor(KindsCase):
 		with _as(OWNER):
 			lists = editor.get_step_lists(name)["data"]
 		self.assertFalse([c["name"] for c in lists["calculations"] if c["label"].lower() == c["name"]])
-		self.assertNotIn(self.agent.name, [a["name"] for a in lists["agents"]])
+
+	def test_the_routines_own_agent_may_be_given_a_task_but_not_asked(self):
+		name = self.new()["routine"]["name"]
+		with _as(OWNER):
+			lists = editor.get_step_lists(name)["data"]
+		own = next(a for a in lists["agents"] if a["name"] == self.agent.name)
+		self.assertIsNone(own["task"])
+		self.assertIn("cannot ask itself", own["ask"])
 
 
 class TestTotalOfACutList(KindsCase):
