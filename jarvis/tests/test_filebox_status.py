@@ -392,12 +392,16 @@ class TestClearAndDelete(_Base):
 		self._ar(waiting)
 		busy = self._conv()
 		self._msg(busy, 1, "user", "process")
+		# #2788: drafted, then the run failed. Its chat is the only record of the failure.
+		partial = self._conv(filebox_result_doctype="Purchase Invoice", filebox_result_name="PI-2")
+		self._msg(partial, 1, "user", "process")
+		self._msg(partial, 2, "assistant", "", error="boom")
 		with _as(USER):
 			res = filebox.clear_processed_inbound()
 		self.assertEqual(res["deleted"], 2)
 		for gone in (draft, nodraft):
 			self.assertFalse(frappe.db.exists(CONV, gone))
-		for kept in (failed, waiting, busy):
+		for kept in (failed, waiting, busy, partial):
 			self.assertTrue(frappe.db.exists(CONV, kept))
 
 	def test_a_row_that_fails_mid_cascade_is_rolled_back_not_half_deleted(self):

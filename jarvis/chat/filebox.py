@@ -1915,7 +1915,8 @@ def delete_inbound_bulk(conversations: str | list | None = None) -> dict:
 def clear_processed_inbound() -> dict:
 	"""Bulk-delete the caller's OWN File-Box rows that finished with a result
 	(``draft_created`` | ``no_draft``); failed, processing and needs-approval rows,
-	and rows with a wiki note still with a reviewer, stay. Owner-only by design:
+	a drafted row whose run failed (``_drafted_run_failed``, #2788: its chat holds the
+	only record of what went wrong), and rows with a wiki note still with a reviewer, stay. Owner-only by design:
 	the list SQL also surfaces rows merely DocShared to the caller, so the clear
 	query pins ``c.owner = %(me)s`` via the ``extra`` hole — and ``_delete_one``
 	re-checks ownership as the backstop."""
@@ -1924,7 +1925,9 @@ def clear_processed_inbound() -> dict:
 	extra = f"AND c.owner = %(me)s AND NOT {_wiki_open('c')}"
 	# nosemgrep: frappe-sql-format-injection -- server-built status ladder; values bound
 	rows = frappe.db.sql(
-		f"SELECT t.name, t.live FROM ({_inbound_inner_sql(extra)}) t WHERE t.status IN %(clearable)s",
+		f"""SELECT t.name, t.live FROM ({_inbound_inner_sql(extra)}) t
+		WHERE t.status IN %(clearable)s
+		AND NOT (t.status = 'draft_created' AND COALESCE(t.fail_code, 'empty') != 'empty')""",
 		{**_ladder_params(me), "clearable": _CLEARABLE},
 		as_dict=True,
 	)
