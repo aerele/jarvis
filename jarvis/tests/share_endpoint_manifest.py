@@ -547,7 +547,9 @@ _unrelated(
 	"jarvis.chat.user_settings_api",
 	"Caller preferences and admin usage controls, separate from conversation access.",
 	"""
+    admin_get_user_usage_report
     admin_list_user_usage
+    admin_reset_user_tokens
     admin_set_user_limit
     admin_set_user_model_limit
     admin_sync_usage
