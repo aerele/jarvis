@@ -134,6 +134,8 @@ class TestOneCard(TaskChangesCase):
 class TestAppChange(TaskChangesCase):
 	def setUp(self):
 		super().setUp()
+		self._drop_app()
+		self.addCleanup(self._drop_app)
 		AbilityCase.connector_with_flags(self, "afapps")
 		self.worker = self.make_agent(
 			agent_name="App worker",
@@ -143,6 +145,11 @@ class TestAppChange(TaskChangesCase):
 			apps=[{"app_key": "afapps"}],
 		)
 		self.forget_budget(self.worker.name)
+
+	def _drop_app(self):
+		for name in frappe.get_all("Jarvis Connector", filters={"key": "afapps"}, pluck="name"):
+			frappe.delete_doc("Jarvis Connector", name, force=True, ignore_permissions=True)
+		frappe.db.commit()  # the approved change commits, so the app row outlives the class rollback
 
 	def test_an_app_change_runs_once_with_the_sealed_call_and_shows_its_why(self):
 		run = self.park()
