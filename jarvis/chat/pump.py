@@ -3737,7 +3737,40 @@ def _reconcile_one(ctx: PumpContext, r: dict, active_keys) -> None:
 		return
 
 	# dispatching / streaming — already re-stamped in place by lease_acquire.
+	if state == "dispatching":
+		r = _adopt_unacked(ctx, r)
 	_reattach_or_recover(ctx, r, active_keys)
+
+
+def _adopt_unacked(ctx: PumpContext, r: dict) -> dict:
+	"""A ``dispatching`` turn from an earlier hop: its ack went to a socket that is gone, and
+	every frame and terminal needs ``streaming``, so its answer could never be applied and it
+	hung until ``deadline_at``. Record the key it was sent under as its run id and move it to
+	``streaming``. It is never sent again: the lane shows a live run, and a finished one is
+	read from the transcript with the quiet-turn proof (``_missed_terminal_eligible``). A send
+	that never left ends there as an honest error.
+
+	Left alone when the transcript window has no lower bound although the chat has an older
+	reply: that proof could then take the older reply for this turn's answer."""
+	min_seq, _ = _recovery_window(r)
+	if not min_seq and _has_older_reply(r):
+		return r
+	run_id, version = r["run_id"], int(r["version"])
+	key = r.get("gateway_run_id") or _gateway_key(run_id, _load_dispatch(_read_dispatch_row(run_id) or {}))
+	if not ts.mark_streaming(run_id, version, ctx.epoch, gateway_run_id=key):
+		if _epoch_lost(ctx, run_id):
+			ts.lease_lost_exit(run_id)
+		return {**r, "version": _resync_version(run_id)}
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- pump owns its transaction
+	_telemetry("adopt_unacked", target=ctx.relay_target_id, run_id=run_id)
+	return {**r, "version": version + 1, "state": "streaming", "gateway_run_id": key}
+
+
+def _has_older_reply(r: dict) -> bool:
+	msg = frappe.qb.DocType(MSG)
+	query = frappe.qb.from_(msg).select(msg.name).where(msg.conversation == r["conversation"])
+	query = query.where((msg.role == "assistant") & (msg.name != (r.get("assistant_message") or "")))
+	return bool(query.limit(1).run())
 
 
 def _reattach_or_recover(ctx: PumpContext, r: dict, active_keys) -> None:
@@ -3775,6 +3808,19 @@ def _reattach_or_recover(ctx: PumpContext, r: dict, active_keys) -> None:
 			_issue_recovery_tail(ctx, r, session_key)
 			return
 	_reattach_lane(ctx, r)
+	_watch_young_quiet(ctx, r)
+
+
+def _watch_young_quiet(ctx: PumpContext, r: dict) -> None:
+	"""A quiet turn too young for the missed-terminal check gets that check from this hop
+	once it is old enough, instead of waiting for the next hop's start."""
+	if r.get("state") != "streaming" or int(r.get("last_event_seq") or 0) > 0:
+		return
+	if r["run_id"] not in ctx.runs or not (r.get("gateway_run_id") and r.get("dispatching_at")):
+		return
+	age = frappe.utils.time_diff_in_seconds(frappe.utils.now_datetime(), r["dispatching_at"])
+	if age < QUIET_RECOVERY_MIN_AGE_S:
+		ctx.quiet_waits[r["run_id"]] = (_monotonic() + QUIET_RECOVERY_MIN_AGE_S - age, 0)
 
 
 # A turn the gateway acked that showed no frame to any hop is "quiet". It is only missed-
@@ -3850,6 +3896,9 @@ def _resume_after_recovery(ctx: PumpContext, r: dict) -> None:
 # its session idle. After QUIET_EMPTY_ERROR_RECHECKS idle checks with nothing in its window
 # the run is proven to have ended with no output and it errors honestly.
 QUIET_RECHECK_S = 60
+# While the session still looks active the look is repeated this often: it only reads the
+# newest snapshot, which may be older than the run's end.
+QUIET_LOOK_S = 5
 QUIET_EMPTY_ERROR_RECHECKS = 2
 
 
@@ -3885,10 +3934,13 @@ def _recheck_quiet(ctx: PumpContext) -> None:
 		session_key = _load_dispatch(_read_dispatch_row(run_id) or {}).get("session_key")
 		keys = ctx.active_session_keys
 		if not session_key or keys is None or session_key in keys:
-			ctx.quiet_waits[run_id] = (now + QUIET_RECHECK_S, rechecks)
+			ctx.quiet_waits[run_id] = (now + QUIET_LOOK_S, rechecks)
 			continue
 		ctx.quiet_waits.pop(run_id, None)
 		_issue_recovery_tail(ctx, row, session_key, rechecks=rechecks)
+		if run_id not in ctx.pending_recoveries:
+			# The read could not start (no lease time, socket down): keep it on the list.
+			ctx.quiet_waits[run_id] = (now + QUIET_LOOK_S, rechecks)
 
 
 def _poll_recoveries(ctx: PumpContext) -> None:
@@ -4870,6 +4922,42 @@ def _finish_stop_before_dispatch(conversation: str, row: dict) -> None:
 		)
 
 
+# How long an ending hop waits for the acks of the sends it just made.
+HANDOFF_ACK_WAIT_S = 3.0
+
+
+def _settle_acks_before_handoff(ctx: PumpContext) -> None:
+	"""Process the acks of sends made in the last slices before the lease moves. Only this
+	hop can: the ack future lives in its socket. An ack it leaves behind keeps the turn
+	``dispatching``, where no frame or terminal can be applied. The wait is short and sends
+	nothing new; a turn still unacked after it is adopted by the next hop
+	(``_adopt_unacked``). A failure here must not stop the handoff."""
+	if ctx.mux is None or not ctx.pending_acks:
+		return
+	waiting, started = len(ctx.pending_acks), _monotonic()
+	try:
+		_poll_acks(ctx)
+		if ctx.pending_acks:
+			_renew_lease(ctx)
+		end = min(started + HANDOFF_ACK_WAIT_S, ctx.hard_deadline)
+		while ctx.pending_acks and _monotonic() < end and not ctx.lease_lost and not ctx.mux.is_closed():
+			txn.fresh_snapshot()  # as in drain_slice: each event starts on the present
+			ctx.mux.dispatch(block_s=SLICE_BLOCK_S)
+			_poll_acks(ctx)
+	except ts.LeaseLostExit:
+		ctx.lease_lost = ctx.relay_target_id
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(title="pump.settle_acks_before_handoff", message=frappe.get_traceback())
+	_telemetry(
+		"handoff_acks",
+		target=ctx.relay_target_id,
+		waiting=waiting,
+		left=len(ctx.pending_acks),
+		waited_ms=round((_monotonic() - started) * 1000.0, 1),
+	)
+
+
 def _drain_before_handoff(ctx: PumpContext) -> None:
 	"""Apply the lane events the reader queued after the last slice (#2367). The next
 	hop never sees those frames again (it re-attaches from the durable seq), so a step
@@ -4905,6 +4993,7 @@ def _handoff(ctx: PumpContext) -> None:
 	if _kill_switch_engaged(ctx.relay_target_id):
 		_halt_for_kill_switch(ctx)
 		return
+	_settle_acks_before_handoff(ctx)
 	_drain_before_handoff(ctx)
 	# OARF-6: flush any sub-threshold batched deltas so a tail batch is not left in
 	# memory across the hop boundary (the next hop would re-derive it from the
