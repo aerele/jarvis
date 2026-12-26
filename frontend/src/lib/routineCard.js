@@ -3,7 +3,6 @@
 // an agent and is shown as text only.
 import { dayjsLocal } from "frappe-ui";
 
-export const COLS = { tick: "6%", change: "58.1%", why: "35.9%" };
 // A value longer than this, or with a line break, sits in the grey box.
 export const LONG_VALUE = 72;
 

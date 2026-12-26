@@ -10,7 +10,6 @@ import { getApprovalCard, decideRoutineCard } from "@/api/approvals";
 import { runRoutineNow } from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
 import {
-	COLS,
 	approveLabel,
 	endsLabel,
 	failedCount,
@@ -222,81 +221,86 @@ const iconOf = (c) => ICON[c.state] || ICON.waiting;
 			>
 				{{ current.blocked }}
 			</p>
-			<table class="mt-0 w-full table-fixed border-separate border-spacing-0">
-				<colgroup>
-					<col :style="{ width: COLS.tick }" />
-					<col :style="{ width: showWhy ? COLS.change : `${58.1 + 35.9}%` }" />
-					<col v-if="showWhy" :style="{ width: COLS.why }" />
-				</colgroup>
-				<thead>
-					<tr class="text-sm text-ink-gray-6">
-						<th
-							class="border-b border-outline-gray-1 py-2 pl-4 pr-0 text-left font-normal"
-						>
-							<Checkbox
-								size="sm"
-								:model-value="count === changes.length"
-								:disabled="deciding"
-								aria-label="Select all"
-								data-testid="rc-tick-all"
-								@update:model-value="tickAll"
-							/>
-						</th>
-						<th class="border-b border-outline-gray-1 py-2 pr-4 text-left font-normal">
-							Change
-						</th>
-						<th
-							v-if="showWhy"
-							class="border-b border-outline-gray-1 py-2 pr-4 text-left font-normal"
-						>
-							Why
-						</th>
-					</tr>
-				</thead>
-				<tbody>
-					<tr v-for="c in changes" :key="c.index" data-testid="rc-row">
-						<td class="border-b border-outline-gray-1 py-3 pl-4 align-top">
-							<Checkbox
-								size="sm"
-								:model-value="ticked.has(c.index)"
-								:disabled="deciding"
-								:aria-label="`Make change ${c.index + 1}`"
-								data-testid="rc-tick"
-								@update:model-value="(v) => onTick(c, v)"
-							/>
-						</td>
-						<td class="min-w-0 border-b border-outline-gray-1 py-3 pr-4 align-top">
-							<div class="text-base text-ink-gray-9 [overflow-wrap:anywhere]">
-								{{ c.change }}
-							</div>
-							<template v-for="(f, i) in c.fields" :key="i">
-								<div
-									v-if="!isLong(f.value)"
-									class="text-p-sm text-ink-gray-6 [overflow-wrap:anywhere]"
-								>
-									{{ f.label }}: {{ f.value }}
+			<div class="overflow-x-auto">
+				<table class="mt-0 w-full min-w-80 table-fixed border-separate border-spacing-0">
+					<colgroup>
+						<!-- 6% : 58.1% : 35.9% (Change : Why = 1.618 : 1); a phone keeps 40px for the tick -->
+						<col class="w-10 sm:w-[6%]" />
+						<col />
+						<col v-if="showWhy" class="w-[35.9%]" />
+					</colgroup>
+					<thead>
+						<tr class="text-sm text-ink-gray-6">
+							<th
+								class="border-b border-outline-gray-1 py-2 pl-4 pr-0 text-left font-normal"
+							>
+								<Checkbox
+									size="sm"
+									:model-value="count === changes.length"
+									:disabled="deciding"
+									aria-label="Select all"
+									data-testid="rc-tick-all"
+									@update:model-value="tickAll"
+								/>
+							</th>
+							<th
+								class="border-b border-outline-gray-1 py-2 pr-4 text-left font-normal"
+							>
+								Change
+							</th>
+							<th
+								v-if="showWhy"
+								class="border-b border-outline-gray-1 py-2 pr-4 text-left font-normal"
+							>
+								Why
+							</th>
+						</tr>
+					</thead>
+					<tbody>
+						<tr v-for="c in changes" :key="c.index" data-testid="rc-row">
+							<td class="border-b border-outline-gray-1 py-3 pl-4 align-top">
+								<Checkbox
+									size="sm"
+									:model-value="ticked.has(c.index)"
+									:disabled="deciding"
+									:aria-label="`Make change ${c.index + 1}`"
+									data-testid="rc-tick"
+									@update:model-value="(v) => onTick(c, v)"
+								/>
+							</td>
+							<td class="min-w-0 border-b border-outline-gray-1 py-3 pr-4 align-top">
+								<div class="text-base text-ink-gray-9 [overflow-wrap:anywhere]">
+									{{ c.change }}
 								</div>
-								<div
-									v-else
-									class="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-surface-gray-2 px-3 py-2 text-p-sm text-ink-gray-8 [overflow-wrap:anywhere]"
-									role="group"
-									:aria-label="f.label"
-									tabindex="0"
-									data-testid="rc-long"
-								>
-									{{ f.value }}
-								</div>
-							</template>
-						</td>
-						<td
-							v-if="showWhy"
-							class="border-b border-outline-gray-1 py-3 pr-4 align-top text-p-sm text-ink-gray-7 [overflow-wrap:anywhere]"
-						>
-							{{ c.why }}
-						</td>
-					</tr>
-				</tbody>
-			</table>
+								<template v-for="(f, i) in c.fields" :key="i">
+									<div
+										v-if="!isLong(f.value)"
+										class="text-p-sm text-ink-gray-6 [overflow-wrap:anywhere]"
+									>
+										{{ f.label }}: {{ f.value }}
+									</div>
+									<div
+										v-else
+										class="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-surface-gray-2 px-3 py-2 text-p-sm text-ink-gray-8 [overflow-wrap:anywhere]"
+										role="group"
+										:aria-label="f.label"
+										tabindex="0"
+										data-testid="rc-long"
+									>
+										{{ f.value }}
+									</div>
+								</template>
+							</td>
+							<td
+								v-if="showWhy"
+								class="border-b border-outline-gray-1 py-3 pr-4 align-top text-p-sm text-ink-gray-7 [overflow-wrap:anywhere]"
+							>
+								{{ c.why }}
+							</td>
+						</tr>
+					</tbody>
+				</table>
+			</div>
 			<div
 				class="sticky bottom-0 flex flex-wrap items-center gap-2 bg-surface-white p-4"
 				data-testid="rc-foot"
