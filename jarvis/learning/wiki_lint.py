@@ -182,7 +182,10 @@ def _llm_confirm(contradictions: list, dupe_groups: list[list]) -> dict | None:
 			[
 				{"role": "system", "content": _CONFIRM_SYSTEM},
 				{"role": "user", "content": _confirm_prompt(suspects)},
-			]
+			],
+			usage_feature="wiki_lint",
+			usage_user="",
+			usage_scope="workspace",
 		)
 	except Exception:
 		frappe.log_error(title="wiki lint: confirm call failed", message=frappe.get_traceback())

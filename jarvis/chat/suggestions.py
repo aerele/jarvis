@@ -187,7 +187,16 @@ def refresh_job(user: str) -> None:
 			touch(user)
 			return
 		model, provider = _resolve_model_provider(user)
-		lines = _generate_via_gateway(gateway_url, titles, model=model, provider=provider)
+		from jarvis.chat import usage as _usage
+
+		eff_user = (user or "").strip()
+		if eff_user in ("Administrator", "Guest"):
+			eff_user = ""
+		with _usage.auxiliary_context(
+			user=eff_user,
+			attribution_scope="user" if eff_user else "workspace",
+		):
+			lines = _generate_via_gateway(gateway_url, titles, model=model, provider=provider)
 		if lines:
 			store(user, lines)
 		else:
@@ -230,11 +239,12 @@ def _generate_via_gateway(gateway_url, titles: list[str], *, model, provider) ->
 			skey = sess.create_session(label=label)
 			fired_at = time.time()
 			run_ended = False
+			oneshot_id = oneshot_run_id("suggest", skey, model=model, provider=provider)
 			try:
 				for ev in sess.stream_agent_turn(
 					skey,
 					prompt,
-					oneshot_run_id("suggest", skey, model=model, provider=provider),
+					oneshot_id,
 					model=model,
 					provider=provider,
 				):
@@ -247,6 +257,17 @@ def _generate_via_gateway(gateway_url, titles: list[str], *, model, provider) ->
 						lifecycle_error = str(ev["error"])
 				run_ended = True
 			finally:
+				if run_ended:
+					from jarvis.chat import usage as _usage
+
+					_usage.record_gateway_throwaway_usage(
+						sess,
+						skey,
+						feature="suggestions",
+						model=model or "",
+						provider=provider or "",
+						run_id=oneshot_id,
+					)
 				reclaim_throwaway_session(
 					sess,
 					skey,

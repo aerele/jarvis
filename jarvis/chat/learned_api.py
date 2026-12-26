@@ -1016,6 +1016,9 @@ def draft_insight_skill_update(pattern_name: str) -> dict:
 				{"role": "user", "content": _insight_draft_prompt(doc, candidates)},
 			],
 			max_tokens=4000,
+			usage_feature="insight_skill_draft",
+			usage_user=getattr(frappe.session, "user", "") or "",
+			usage_scope="user",
 		)
 	except Exception as e:
 		frappe.log_error(

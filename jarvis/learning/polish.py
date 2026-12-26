@@ -123,7 +123,10 @@ def polish_skill_draft(pattern_name: str, acting_user: str) -> dict:
 	)
 
 	try:
-		raw = _run_gateway_turn(prompt)
+		from jarvis.chat import usage as _usage
+
+		with _usage.auxiliary_context(user=acting_user, attribution_scope="user"):
+			raw = _run_gateway_turn(prompt)
 	except Exception:
 		# _run_gateway_turn already contains the WS failure paths; this is the
 		# belt-and-suspenders for anything around it (settings read, resolver).
@@ -268,6 +271,7 @@ def _run_gateway_turn(prompt: str) -> str:
 			skey = sess.create_session(label=label)
 			fired_at = time.time()
 			run_ended = False
+			oneshot_id = oneshot_run_id("polish", skey, model=model, provider=provider)
 			try:
 				# Pinning the resolved model costs this run its failover chain
 				# (#531); the prefixed run id keeps the resulting agent
@@ -275,13 +279,23 @@ def _run_gateway_turn(prompt: str) -> str:
 				for ev in sess.stream_agent_turn(
 					skey,
 					prompt,
-					oneshot_run_id("polish", skey, model=model, provider=provider),
+					oneshot_id,
 					model=model,
 					provider=provider,
 				):
 					if ev.get("kind") == "assistant":
 						text = accumulate_assistant_text(text, ev)
 				run_ended = True
+				from jarvis.chat import usage as _usage
+
+				_usage.record_gateway_throwaway_usage(
+					sess,
+					skey,
+					feature="polish",
+					model=model or "",
+					provider=provider or "",
+					run_id=oneshot_id,
+				)
 			finally:
 				# Reclaim the throwaway on the SAME pooled connection, turn
 				# succeeded or not: otherwise every polish turn leaks a session
