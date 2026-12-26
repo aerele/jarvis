@@ -241,6 +241,7 @@ class TestStatusLadder(_Base):
 		self.assertEqual(row["status"], "draft_created")
 		self.assertEqual(row["result"], "Draft Purchase Invoice PI-1 created")
 		self.assertEqual(row["result_link"], "/app/purchase-invoice/PI-1")
+		self.assertEqual(row["run_failed"], 0)
 
 	def test_draft_created_outranks_a_later_error_and_counts_the_rest(self):
 		conv = self._conv(
@@ -253,6 +254,8 @@ class TestStatusLadder(_Base):
 		self.assertEqual(
 			row["result"], "Draft Purchase Invoice PI-1 created and 2 more · ended with an error"
 		)
+		# #2788: the page needs the flag to stop showing this row as a clean green draft.
+		self.assertEqual(row["run_failed"], 1)
 
 	def test_failed_on_a_reply_error(self):
 		conv = self._conv()
@@ -389,12 +392,16 @@ class TestClearAndDelete(_Base):
 		self._ar(waiting)
 		busy = self._conv()
 		self._msg(busy, 1, "user", "process")
+		# #2788: drafted, then the run failed. Its chat is the only record of the failure.
+		partial = self._conv(filebox_result_doctype="Purchase Invoice", filebox_result_name="PI-2")
+		self._msg(partial, 1, "user", "process")
+		self._msg(partial, 2, "assistant", "", error="boom")
 		with _as(USER):
 			res = filebox.clear_processed_inbound()
 		self.assertEqual(res["deleted"], 2)
 		for gone in (draft, nodraft):
 			self.assertFalse(frappe.db.exists(CONV, gone))
-		for kept in (failed, waiting, busy):
+		for kept in (failed, waiting, busy, partial):
 			self.assertTrue(frappe.db.exists(CONV, kept))
 
 	def test_a_row_that_fails_mid_cascade_is_rolled_back_not_half_deleted(self):
