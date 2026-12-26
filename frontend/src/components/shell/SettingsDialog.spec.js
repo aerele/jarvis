@@ -172,11 +172,12 @@ describe("SettingsDialog rail", () => {
 describe("SettingsDialog Administration group", () => {
 	const railLabels = (w) => w.findAll("button").map((b) => b.text());
 
-	it("has no Macros item: every user's macros is a tab of the Macros page now", async () => {
+	it("has no Macros or standalone User usage items (folded into Macros page and Usage pane)", async () => {
 		const w = await mountDialog({ isAdmin: true });
 		const labels = railLabels(w);
-		expect(labels).toContain("User usage");
+		expect(labels).not.toContain("User usage");
 		expect(labels).not.toContain("Macros");
+		expect(labels).toContain("Shared chats");
 	});
 
 	it("opens General for the old macroadmin key, even for a Jarvis Admin", async () => {
@@ -214,13 +215,13 @@ describe("SettingsDialog User activity entry", () => {
 		const w = await mountDialog({ isAdmin: true });
 		const entry = w.findAll("button").find((b) => b.text() === "User activity");
 		const icons = entry.findAllComponents({ name: "FeatherIcon" }).map((c) => c.props("name"));
-		// not the Workspace "Activity" pane's icon, and not the User usage entry's
+		// not the Workspace "Activity" pane's icon, and not the Shared chats entry's
 		expect(icons[0]).not.toBe("activity");
-		expect(icons[0]).not.toBe("users");
+		expect(icons[0]).not.toBe("share-2");
 		expect(icons).toContain("arrow-up-right");
 		expect(entry.attributes("aria-label")).toBe("User activity (opens a page)");
 		// a pane entry has no arrow and keeps its own name
-		const pane = w.findAll("button").find((b) => b.text() === "User usage");
+		const pane = w.findAll("button").find((b) => b.text() === "Shared chats");
 		expect(
 			pane.findAllComponents({ name: "FeatherIcon" }).map((c) => c.props("name"))
 		).not.toContain("arrow-up-right");
@@ -254,9 +255,11 @@ describe("SettingsDialog User activity entry", () => {
 });
 
 describe("SettingsDialog legacy section keys", () => {
-	it("aliases the legacy 'billing' section key to the Usage pane", async () => {
+	it("aliases legacy 'billing' and 'usageadmin' section keys to the Usage pane", async () => {
 		const w = await mountDialog({ isSM: true, section: "billing" });
 		expect(w.find(".pane-marker").text()).toBe("UsagePane");
+		const wAdmin = await mountDialog({ isAdmin: true, section: "usageadmin" });
+		expect(wAdmin.find(".pane-marker").text()).toBe("UsagePane");
 	});
 
 	it("still opens PlanBillingPane for the unchanged 'plan' key", async () => {

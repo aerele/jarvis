@@ -7,7 +7,13 @@ import * as api from "@/api";
 
 export const myUsage = ref(null);
 
-const FIELDS = ["monthly_token_limit", "limit_period", "period_tokens", "total_tokens"];
+const FIELDS = [
+	"monthly_token_limit",
+	"limit_period",
+	"period_tokens",
+	"total_tokens",
+	"total_tokens_at_reset",
+];
 
 export async function loadMyUsage() {
 	try {
