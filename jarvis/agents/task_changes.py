@@ -162,27 +162,44 @@ def _why(args: dict | None) -> str:
 
 
 def _shown(row, args: dict | None) -> tuple[dict, bool, dict]:
-	card = frappe.parse_json(row.card) if isinstance(row.card, str) else (row.card or {})
-	title = (card.get("title") if isinstance(card, dict) else "") or row.summary or row.tool
+	"""``(what the card shows, partial, where)``. The headline is the site's own (never a value of the
+	call); secrets are hidden at any depth; what the call's own card warned about stays on it."""
+	card = frappe.parse_json(row.card) if isinstance(row.card, str) else row.card
+	card = card if isinstance(card, dict) else {}
+	title = card.get("title") or row.summary or row.tool
 	if args is None:
 		return {"change": title}, True, {}
+	values, where = {k: v for k, v in args.items() if k != "why"}, {}
 	if row.tool == "call_connector":
 		inner = args.get("args") if isinstance(args.get("args"), dict) else {}
-		values, partial = _masked(inner)
-		where = {"app": card.get("connector_label") or args.get("connector") or ""}
+		app = card.get("connector_label") or args.get("connector") or ""
+		where = {"app": app}
 		if inner.get("owner") and inner.get("repo"):
 			where["target"] = f"{inner['owner']}/{inner['repo']}"
-		return {"change": title, **values}, partial, where
-	if row.tool in ("create_doc", "update_doc") and not _is_bulk(args):
-		values = args.get("values") if row.tool == "create_doc" else args.get("changes")
-		if isinstance(values, dict):
+		values = {_("App action"): f"{args.get('connector')}: {args.get('action')}", **inner}
+	elif row.tool in ("create_doc", "update_doc") and not _is_bulk(args):
+		inner = args.get("values") if row.tool == "create_doc" else args.get("changes")
+		if isinstance(inner, dict):
 			what = _("Create {0}") if row.tool == "create_doc" else _("Change {0} {1}")
-			return (
-				{"change": what.format(args.get("doctype"), args.get("name")), **values},
-				False,
-				{"app": "ERPNext", "target": args.get("doctype") or ""},
-			)
-	return {"change": title, **args}, False, {}
+			title = what.format(args.get("doctype"), args.get("name"))
+			values, where = inner, {"app": "ERPNext", "target": args.get("doctype") or ""}
+	shown, hidden = _masked(values, args.get("doctype"))
+	warnings, plain = _warnings(card)
+	out = {"change": title}
+	if warnings:
+		out[_("Warning")] = " ".join(warnings)
+	for key, value in shown.items():
+		# A field may be called like one of the card's own lines: it never replaces that line.
+		out[key if key not in out else _("Field {0}").format(key)] = value
+	return out, hidden or not plain or not _telegram_kind(row.tool, args), where
+
+
+def _telegram_kind(tool: str, args: dict) -> bool:
+	"""The kinds of change a person may approve on Telegram: the ones a chat there may park, and an app
+	action. One record or one call each; everything else is approved in Jarvis."""
+	from jarvis.agents import telegram_cards
+
+	return (tool in telegram_cards.CARD_TOOLS or tool == "call_connector") and not _is_bulk(args)
 
 
 def _is_bulk(args: dict) -> bool:
@@ -191,11 +208,54 @@ def _is_bulk(args: dict) -> bool:
 	return api._is_bulk_call(args)
 
 
-def _masked(values: dict) -> tuple[dict, bool]:
-	from jarvis.connectors import broker
+def _warnings(card: dict) -> tuple[list[str], bool]:
+	"""``(the plain lines of the card's own warnings, True when nothing keeps it off Telegram)``. A risk
+	mark or a warning this code has no words for keeps the approval in Jarvis."""
+	found = card.get("warning") if isinstance(card.get("warning"), dict) else {}
+	lines, plain = [], not card.get("risk") and not card.get("structural")
+	if not plain:
+		lines.append(card.get("risk_line") or _("This changes sensitive settings."))
+	for key, value in found.items():
+		if not value:
+			continue
+		if key in ("money_cap", "app_taint") and isinstance(value, str):
+			lines.append(value)
+		elif key == "jobs":
+			lines.append(_("This will also start {0} background job(s).").format(value))
+		elif key == "rolled_back":
+			lines.append(
+				_("During the check, the record's own code stopped part-way, so the result may differ.")
+			)
+		else:
+			plain = False
+			lines.append(_("Part of the original list was left out. Open the agent's chat to see it."))
+	return lines, plain
 
-	out = {k: (MASKED if broker.is_secret_key(k) else v) for k, v in values.items()}
-	return out, any(broker.is_secret_key(k) for k in values)
+
+def _masked(values: dict, doctype: str | None) -> tuple[dict, bool]:
+	"""``values`` with every secret hidden, at any depth, and whether one was."""
+	from jarvis.connectors import secret_scrub
+
+	secret = _password_fields(doctype)
+
+	def walk(node):
+		if isinstance(node, dict):
+			return {
+				k: MASKED if v and (k in secret or secret_scrub.is_secret_key(k)) else walk(v)
+				for k, v in node.items()
+			}
+		return [walk(v) for v in node] if isinstance(node, list | tuple) else node
+
+	hidden, count = secret_scrub.scrub_counted(walk(values))
+	return hidden, bool(count) or MASKED in frappe.as_json(hidden)
+
+
+def _password_fields(doctype: str | None) -> set[str]:
+	if not doctype or not frappe.db.exists("DocType", doctype):
+		return set()
+	meta = frappe.get_meta(doctype)
+	metas = [meta, *(frappe.get_meta(f.options) for f in meta.get_table_fields())]
+	return {f.fieldname for m in metas for f in m.fields if f.fieldtype == "Password"}
 
 
 # --- the answer --------------------------------------------------------------------------------

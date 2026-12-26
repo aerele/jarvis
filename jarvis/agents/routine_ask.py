@@ -177,6 +177,11 @@ def _telegram_card(run: str, row, snap: dict, routine) -> None:
 	runner._commit()
 
 
+def _whole_on_telegram(run: str) -> bool:
+	row, snap, routine = _waiting(run)
+	return True if not row else card_text(routine.title, snap)[1]
+
+
 def telegram_place(agent: str, user: str) -> dict:
 	"""What Telegram can do for ``user``'s routines on ``agent`` now: ``state`` is ``ready``, ``not_linked``
 	(the bot is there, this person did not link it), ``changes_off`` (the agent may not ask there),
@@ -349,6 +354,10 @@ def decide_telegram(card, user: str, approve: bool) -> dict:
 	if _too_old(card.routine_run):
 		expire(card.routine_run)
 		return {"ok": True, "action": "edit", "text": _(EXPIRED).format(expire_hours())}
+	if approve and not _whole_on_telegram(card.routine_run):
+		# The button is only sent with a card that shows everything; checked again at the press.
+		frappe.db.set_value(CARD, card.name, "status", "Pending")
+		return {"ok": False, "action": "reply", "text": CANNOT_NOW}
 	# ``decide`` checks everything before its first write, so a refusal leaves nothing to undo.
 	from jarvis.chat import user_agents
 

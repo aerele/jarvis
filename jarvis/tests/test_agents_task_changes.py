@@ -231,6 +231,41 @@ class TestTelegram(TaskChangesCase):
 		self.assertTrue(routine_ask.card_text("R", {"items": [{**entry, "partial": False}]})[1])
 
 
+class TestWhatTheCardShows(TaskChangesCase):
+	"""The card is what the person decides on: nothing in a call may hide or fake what it does."""
+
+	def shown(self, tool, args, card=None):
+		run = self.park()
+		name = self.change(run, "x", tool, args)
+		row = frappe.db.get_value(PA, name, "*", as_dict=True)
+		if card is not None:
+			row.card = card
+		with patch("jarvis.chat.pending_actions._seal.unseal_call", return_value={"args": args}):
+			return task_changes.item(row, 1, 0)
+
+	def test_a_value_of_the_call_never_replaces_the_headline_or_a_warning(self):
+		args = {"connector": "github", "action": "delete_file", "args": {"change": "Add a comment"}}
+		item = self.shown("call_connector", args, {"title": "Delete file", "warning": {"money_cap": "Cap!"}})
+		self.assertEqual(item["shown"]["change"], "Delete file")
+		self.assertEqual(item["shown"]["Warning"], "Cap!")
+		self.assertEqual(item["shown"]["App action"], "github: delete_file")
+		self.assertEqual(item["shown"]["Field change"], "Add a comment")
+
+	def test_secrets_are_hidden_at_any_depth_and_keep_the_approval_in_jarvis(self):
+		args = {"connector": "x", "action": "y", "args": {"config": [{"api_key": "abc123secret"}], "n": 1}}
+		item = self.shown("call_connector", args)
+		self.assertNotIn("abc123secret", frappe.as_json(item))
+		self.assertTrue(item["partial"])
+
+	def test_only_plain_single_changes_may_be_approved_on_telegram(self):
+		todo = {"doctype": "ToDo", "values": {"description": "x"}}
+		self.assertFalse(self.shown("create_doc", todo)["partial"])
+		self.assertTrue(self.shown("create_doc", todo, {"title": "t", "risk": "sensitive"})["partial"])
+		self.assertTrue(self.shown("create_doc", todo, {"title": "t", "warning": {"new": 1}})["partial"])
+		self.assertTrue(self.shown("delete_doc", {"doctype": "ToDo", "name": "x"})["partial"])
+		self.assertTrue(self.shown("create_doc", {"docs": [todo, todo]})["partial"])
+
+
 class TestPlanCard(TaskChangesCase):
 	def parked_plan(self):
 		run = self.run_now(self.routine(self.list_step(), self.write_step(), ask_first=1))
