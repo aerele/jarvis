@@ -749,7 +749,13 @@ class TestAskWait(TeamCase):
 			frappe.connect()
 			try:
 				frappe.get_doc(
-					{"doctype": MSG, "conversation": conversation, "seq": 1, "role": "assistant", "content": text}
+					{
+						"doctype": MSG,
+						"conversation": conversation,
+						"seq": 1,
+						"role": "assistant",
+						"content": text,
+					}
 				).insert(ignore_permissions=True)
 				frappe.db.commit()
 				teamwork.settled(conversation, False, None)
@@ -851,7 +857,9 @@ class TestAskWait(TeamCase):
 				self.timer.join()
 				self.assertEqual(self.errors, [])
 				frappe.db.commit()  # a new snapshot: the other connection wrote after ours began
-				ask = frappe.get_all(ASK, filters={"asked_agent": self.mate.name}, order_by="creation desc", pluck="name")[0]
+				ask = frappe.get_all(
+					ASK, filters={"asked_agent": self.mate.name}, order_by="creation desc", pluck="name"
+				)[0]
 				self.assertEqual(frappe.db.get_value(ASK, ask, "status"), "Answered")
 				self.assertEqual(self.answer_lines(ask), [f"Manufacturing answered: {text}"])
 				notes = frappe.db.get_value(CONV, self.asking_chat, "pending_agent_notes") or ""
