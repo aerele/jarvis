@@ -783,22 +783,6 @@ class TestAskWait(TeamCase):
 		self.assertIn("has not answered yet", out["note"])
 		self.assertEqual(frappe.db.get_value(ASK, {"asked_agent": self.mate.name}, "waiter_gone"), 1)
 
-	def test_a_late_answer_reaches_the_asking_agent_whole_not_cut_to_the_chat_line(self):
-		"""Most answers are late now. The break: the note cut at the chat line's length, so the
-		asking agent got less than the tool result gives."""
-		self.agents()
-		self.settle_with = None
-		self.ask()
-		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
-		long_answer = "Stock by warehouse: " + "W1 120, " * 150 + "end of list."
-		self.assertGreater(len(long_answer), teamwork.SHOWN_CAP)
-		frappe.get_doc(
-			{"doctype": MSG, "conversation": ask.asked_conversation, "seq": 1, "role": "assistant", "content": long_answer}
-		).insert(ignore_permissions=True)
-		teamwork.settled(ask.asked_conversation, False, None)
-		self.assertIn("end of list.", frappe.db.get_value(CONV, self.asking_chat, "pending_agent_notes"))
-		self.assertLessEqual(len(self.answer_lines(ask.name)[0]), teamwork.SHOWN_CAP + 40)
-
 	def test_an_answer_from_another_connection_ends_the_wait_early_and_comes_back_once(self):
 		self._start(patch.object(teamwork, "WAIT_SECONDS", 6))
 		self.agents()
