@@ -225,3 +225,56 @@ class TestToolActivity(FrappeTestCase):
 		frappe.set_user(TEST_USER)
 		self._turn(["get_list"])
 		self.assertEqual(get_usage(theirs)["chat_tool_calls"], 0)
+
+	# ---- the token estimate ------------------------------------------------
+
+	@staticmethod
+	def _tokens(*texts):
+		"""The estimate's rule, spelled out: ~4 characters a token, rounded up per field."""
+		return sum((len(text or "") + 3) // 4 for text in texts)
+
+	def test_token_estimate_counts_characters_per_field(self):
+		# Lengths around the rounding edge, an empty and a missing field, and text
+		# whose byte length is not its character length.
+		rows = [
+			("a", None, None),
+			("abcd", None, None),
+			("abcde", None, None),
+			("", None, None),
+			(None, None, None),
+			("வணக்கம் 😀 ₹500", None, None),
+			("done", '{"doctype": "Sales Invoice"}', '{"name": "SINV-1"}'),
+		]
+		expected = 0
+		for content, args, result in rows:
+			name = self._row("assistant", content="x")
+			frappe.db.set_value(MSG, name, {"content": content, "tool_args": args, "tool_result": result})
+			expected += self._tokens(content, args, result)
+		out = get_usage(self.conversation)
+		self.assertEqual(out["chat_tokens"], expected)
+		self.assertEqual(out["month_tokens"], expected)
+		self.assertEqual(out["total_tokens"], expected)
+		for key in ("chat_tokens", "month_tokens", "total_tokens"):
+			self.assertIs(type(out[key]), int)  # not a Decimal: the client formats it
+
+	def test_token_estimate_splits_chat_month_and_all_time(self):
+		self._row("user", content="a" * 40)
+		old = self._row("user", content="b" * 80)
+		frappe.db.set_value(MSG, old, "creation", "2020-01-01 00:00:00", update_modified=False)
+		other_chat = frappe.get_doc({"doctype": CONV, "title": "second chat"})
+		other_chat.insert(ignore_permissions=True)
+		self._row("user", conversation=other_chat.name, content="c" * 120)
+		out = get_usage(self.conversation)
+		self.assertEqual(out["chat_tokens"], 30)
+		self.assertEqual(out["month_tokens"], 40)
+		self.assertEqual(out["total_tokens"], 60)
+		self.assertEqual(get_usage()["chat_tokens"], 0)
+
+	def test_token_estimate_leaves_out_other_peoples_chats(self):
+		self._row("user", content="a" * 40)
+		frappe.set_user(OTHER_USER)
+		theirs = create_conversation()
+		self._row("user", conversation=theirs, content="b" * 400)
+		frappe.set_user(TEST_USER)
+		out = get_usage(theirs)
+		self.assertEqual((out["total_tokens"], out["chat_tokens"]), (10, 0))
