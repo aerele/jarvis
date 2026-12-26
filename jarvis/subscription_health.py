@@ -701,13 +701,6 @@ def _with_fallbacks(entries: list[dict], rows: list[_PoolRow]) -> list[dict]:
 	]
 
 
-def ui_entries() -> list[dict]:
-	"""``expired_entries()`` with the ``fallback`` label the SPA shows and whether the entry was
-	``skipped`` (its row is after the answering one), oldest first. Nothing expired reads no row."""
-	entries = expired_entries()
-	return _with_fallbacks(entries, _enabled_rows()) if entries else []
-
-
 def _member_entry(entry: dict) -> dict:
 	return {"upstream": entry["upstream"], "label": entry["label"], "models": entry["models"]}
 

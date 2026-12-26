@@ -78,8 +78,6 @@ CLASSIFICATION = {
 	"jarvis.account.get_billing_profile": ("SKIPPED", "read"),
 	"jarvis.account.get_invoices": ("SKIPPED", "read"),
 	"jarvis.account.get_llm_apply_operation": ("SKIPPED", "poll"),
-	"jarvis.account.get_llm_connection_health": ("SKIPPED", "read"),
-	"jarvis.account.get_llm_connection_status": ("SKIPPED", "read"),
 	"jarvis.account.get_llm_usage": ("SKIPPED", "read"),
 	"jarvis.account.get_subscription_status": ("SKIPPED", "read"),
 	"jarvis.account.is_onboarded": ("SKIPPED", "read"),

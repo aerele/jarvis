@@ -866,6 +866,11 @@ class TestFallbackModel(unittest.TestCase):
 		self.assertEqual(out[0]["fallback_model"], "claude-sonnet-4-5")
 
 
+def _entries_with_fallbacks():
+	"""The expired entries as get_subscription_notice builds them."""
+	return sh._with_fallbacks(sh.expired_entries(), sh._enabled_rows())
+
+
 class TestSkippedEntries(_Base):
 	"""``skipped``: the entry's own row is AFTER the answering row, so Auto never used it."""
 
@@ -878,7 +883,7 @@ class TestSkippedEntries(_Base):
 	def _skipped(self, rows, *expired):
 		self.seed({ref: _entry(ref, accounts=self.ACCOUNTS) for ref in expired})
 		with patch.object(sh, "_settings", return_value=frappe._dict(models=list(rows))):
-			return {e["account_ref"]: (e["skipped"], e["fallback"]) for e in sh.ui_entries()}
+			return {e["account_ref"]: (e["skipped"], e["fallback"]) for e in _entries_with_fallbacks()}
 
 	def _owner_pool(self):
 		return (
@@ -913,7 +918,7 @@ class TestSkippedEntries(_Base):
 		after.subscription_accounts = json.dumps([{"account_ref": sh.DIRECT_REF, "upstream": "openai"}])
 		rows = [_row("deepseek-flash", sub=False, order=1), after]
 		with patch.object(sh, "_settings", return_value=frappe._dict(models=rows)):
-			entry = sh.ui_entries()[0]
+			entry = _entries_with_fallbacks()[0]
 		self.assertEqual(entry["fallback"], "deepseek-flash")
 		self.assertFalse(entry["skipped"])
 
@@ -925,10 +930,10 @@ class TestSkippedEntries(_Base):
 
 
 class TestAttentionAndNotice(_Base):
-	def test_ui_entries_carry_the_fallback(self):
+	def test_expired_entries_carry_the_fallback(self):
 		self.seed({"ACC_OA1": _entry("ACC_OA1", since=100)})
 		with patch.object(sh, "fallback_label", return_value="Anthropic") as fb:
-			entries = sh.ui_entries()
+			entries = _entries_with_fallbacks()
 		self.assertEqual(fb.call_count, 1)
 		self.assertEqual(fb.call_args.args[0], {"ACC_OA1"})
 		self.assertEqual(entries[0]["fallback"], "Anthropic")
@@ -937,18 +942,18 @@ class TestAttentionAndNotice(_Base):
 	def test_same_upstream_fallback_reads_another_account(self):
 		self.seed({"ACC_OA1": _entry("ACC_OA1", since=100)})
 		with patch.object(sh, "fallback_label", return_value="OpenAI"):
-			entries = sh.ui_entries()
+			entries = _entries_with_fallbacks()
 		self.assertEqual(entries[0]["fallback"], "Another OpenAI account")
 
 	def test_other_upstream_fallback_is_untouched(self):
 		self.seed({"ACC_OA1": _entry("ACC_OA1", since=100), "ACC_CL1": _entry("ACC_CL1", since=200)})
 		with patch.object(sh, "fallback_label", return_value="Anthropic"):
-			by_ref = {e["account_ref"]: e["fallback"] for e in sh.ui_entries()}
+			by_ref = {e["account_ref"]: e["fallback"] for e in _entries_with_fallbacks()}
 		self.assertEqual(by_ref["ACC_OA1"], "Anthropic")
 		self.assertEqual(by_ref["ACC_CL1"], "Another Anthropic account")
 
-	def test_ui_entries_empty_when_nothing_expired(self):
-		self.assertEqual(sh.ui_entries(), [])
+	def test_expired_entries_empty_when_nothing_expired(self):
+		self.assertEqual(_entries_with_fallbacks(), [])
 
 	def _notice(self, admin):
 		frappe.set_user("Administrator")
@@ -1105,96 +1110,6 @@ class TestAttentionAndNotice(_Base):
 		self.assertEqual(out["upstreams"], None)
 
 
-class TestLlmHealthPrecedence(unittest.TestCase):
-	def _health(self, **settings):
-		from jarvis import account
-
-		base = {"last_sync_status": "ok (restart via admin)", "last_subscription_status": ""}
-		with (
-			patch.object(account, "_llm_apply_confirmed", return_value=True),
-			patch.object(account, "_last_turn_errored", return_value=settings.pop("turn_error", False)),
-			patch.object(account, "_last_turn_succeeded", return_value=False),
-		):
-			return account._llm_health(frappe._dict({**base, **settings}), True)
-
-	def _expired(self, value=True):
-		return patch.object(sh, "expired_entries", return_value=[{"account_ref": "A"}] if value else [])
-
-	def test_expired_outranks_turn_error_and_subscription_unverified(self):
-		with self._expired():
-			self.assertEqual(
-				self._health(turn_error=True, last_subscription_status="unverified"),
-				("attention", "subscription_expired"),
-			)
-
-	def test_sync_failed_and_applying_still_win(self):
-		with self._expired():
-			self.assertEqual(self._health(last_sync_status="failed: boom"), ("attention", "sync_failed"))
-			self.assertEqual(self._health(last_sync_status="pending: applying"), ("applying", ""))
-
-	def test_without_an_expired_entry_the_old_causes_are_unchanged(self):
-		with self._expired(False):
-			self.assertEqual(self._health(turn_error=True), ("attention", "turn_error"))
-			self.assertEqual(
-				self._health(last_subscription_status="unverified"), ("attention", "subscription_unverified")
-			)
-			self.assertEqual(self._health(), ("ok", ""))
-
-	def test_a_member_gets_the_same_payload_as_for_every_other_cause(self):
-		from jarvis import account
-
-		frappe.set_user("Administrator")
-		with (
-			patch.object(account, "_has_llm_config", return_value=True),
-			patch.object(account, "compute_pool_mode", return_value=True),
-			patch.object(account, "_llm_health", return_value=("attention", "subscription_expired")),
-		):
-			self.assertEqual(account.get_llm_connection_health(), {"state": "attention"})
-
-	def test_connection_status_carries_detail_and_the_entries(self):
-		from jarvis import account, admin_client
-
-		entry = {
-			"account_ref": "ACC_OA1",
-			"upstream": "openai",
-			"label": "OpenAI",
-			"email": "a@x.com",
-			"state": "expired",
-			"source": "poll",
-			"since": 123,
-			"fallback": "Anthropic",
-		}
-		frappe.set_user("Administrator")
-		with (
-			patch.object(account, "_has_llm_config", return_value=True),
-			patch.object(account, "compute_pool_mode", return_value=True),
-			patch.object(account, "_llm_health", return_value=("attention", "subscription_expired")),
-			patch.object(sh, "ui_entries", return_value=[entry]),
-			patch.object(admin_client, "post_llm_auth_status", return_value={"data": {}}),
-		):
-			out = account.get_llm_connection_status()
-		self.assertEqual(out["attention_reason"], "subscription_expired")
-		self.assertEqual(
-			out["attention_detail"],
-			{"upstream": "openai", "label": "OpenAI", "since": 123, "account_ref": "ACC_OA1"},
-		)
-		self.assertEqual(out["subscription_health"], [entry])
-
-	def test_other_causes_have_an_empty_detail(self):
-		from jarvis import account, admin_client
-
-		frappe.set_user("Administrator")
-		with (
-			patch.object(account, "_has_llm_config", return_value=True),
-			patch.object(account, "compute_pool_mode", return_value=True),
-			patch.object(account, "_llm_health", return_value=("attention", "turn_error")),
-			patch.object(sh, "ui_entries", return_value=[]),
-			patch.object(admin_client, "post_llm_auth_status", return_value={"data": {}}),
-		):
-			out = account.get_llm_connection_status()
-		self.assertEqual((out["attention_detail"], out["subscription_health"]), ({}, []))
-
-
 class TestNoteRecordedTurn(_Base):
 	"""Carried from S3 review: the legacy relay:final hook acts only on a recorded / valid-zero outcome."""
 
@@ -1244,38 +1159,18 @@ class TestUnmigratedSite(unittest.TestCase):
 		getter.assert_not_called()
 		self.assertEqual(sh.current_health(), {})
 
-	def test_status_health_and_notice_return_the_no_health_shape(self):
-		from jarvis import account, admin_client
-
-		# An in-memory copy (never saved) with the two stored statuses blanked: whatever an earlier test
-		# or the site left in last_sync_status / last_subscription_status would otherwise turn the
-		# health to "attention" for reasons this test is not about (CI's shared DB did exactly that).
-		settings = frappe.get_single("Jarvis Settings")
-		settings.last_sync_status = ""
-		settings.last_subscription_status = ""
+	def test_notice_returns_the_no_health_shape(self):
 		with (
-			patch("frappe.get_single", return_value=settings),
-			patch.object(account, "_has_llm_config", return_value=True),
-			patch.object(account, "compute_pool_mode", return_value=True),
-			patch.object(account, "_llm_apply_confirmed", return_value=True),
-			patch.object(account, "_last_turn_errored", return_value=False),
-			patch.object(account, "_last_turn_succeeded", return_value=False),
-			patch.object(admin_client, "post_llm_auth_status", return_value={"data": {}}),
 			patch.object(sh, "_live_accounts", return_value={}),
 			patch("jarvis.permissions.require_jarvis_access"),
 			patch("jarvis.permissions.has_jarvis_admin_access", return_value=True),
 		):
-			status = account.get_llm_connection_status()
-			health = account.get_llm_connection_health()
 			admin_notice = sh.get_subscription_notice()
 		with (
 			patch("jarvis.permissions.require_jarvis_access"),
 			patch("jarvis.permissions.has_jarvis_admin_access", return_value=False),
 		):
 			notice = sh.get_subscription_notice()
-		self.assertNotEqual(status["attention_reason"], "subscription_expired")
-		self.assertEqual((status["attention_detail"], status["subscription_health"]), ({}, []))
-		self.assertEqual(health, {"state": "ok"})
 		self.assertEqual(admin_notice, {"expired": [], "upstreams": [], "limited": {}})
 		self.assertEqual(notice, {"expired": [], "expired_models": [], "upstreams": None})
 

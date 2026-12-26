@@ -3276,8 +3276,8 @@ const applyStatus = computed(() => {
 	// the outcome durable: it is still true after the toast expires, after a
 	// reload, and in a tab that was not the one that pressed the button.
 	//
-	// Amber, not red, and for the same reason the Connection badge is: nothing is
-	// broken, the customer asked for this, and the sentence says how to undo it.
+	// Amber, not red: nothing is broken, the customer asked for this, and the
+	// sentence says how to undo it.
 	if (st.kind === "disconnected") {
 		return {
 			kind: "warn",
