@@ -3903,6 +3903,31 @@ def get_usage_dashboard(period: str = "30d", scope: str = "me") -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
+def get_subscription_usage() -> dict:
+	"""Plan limits (5-hour, weekly, and supported extended windows) of the
+	workspace's Claude / ChatGPT subscriptions, from the cache. ``refreshing`` is true
+	while a job reads newer ones: ask again shortly. ``{"providers": []}`` whenever they
+	cannot be read. Every Jarvis user may see them: the limits are shared, so they tell a
+	member why replies are slowing or stopping."""
+	require_jarvis_access()
+	from jarvis.chat.subscription_usage import read_plan_usage
+
+	return read_plan_usage()
+
+
+@frappe.whitelist(methods=["POST"])
+def get_provider_balances() -> dict:
+	"""Authorized live API credit balances and key spending limits for supported
+	providers configured in Jarvis Settings. Ordinary members receive an empty
+	list with ``authorized: False``; never exposes raw credentials or platform
+	keys."""
+	require_jarvis_access()
+	from jarvis.chat.provider_balances import get_provider_balances as _get_balances
+
+	return _get_balances(user=frappe.session.user)
+
+
+@frappe.whitelist(methods=["POST"])
 def get_conversation_context(conversation: str) -> dict:
 	"""Context-window meter for one conversation (owner only). Bench snapshot
 	only; never calls the runtime."""

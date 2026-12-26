@@ -170,6 +170,8 @@ CLASSIFICATION = {
 	"jarvis.chat.api.get_conversation_context": ("SKIPPED", "read"),
 	"jarvis.chat.api.get_doctype_fields": ("SKIPPED", "read"),
 	"jarvis.chat.api.get_model_catalog_ui": ("SKIPPED", "read"),
+	"jarvis.chat.api.get_provider_balances": ("SKIPPED", "read"),
+	"jarvis.chat.api.get_subscription_usage": ("SKIPPED", "read"),
 	"jarvis.chat.api.get_tool_activity": ("SKIPPED", "read"),
 	"jarvis.chat.api.get_tool_detail": ("SKIPPED", "read"),
 	"jarvis.chat.api.get_usage": ("SKIPPED", "read"),
