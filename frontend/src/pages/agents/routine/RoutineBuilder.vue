@@ -162,11 +162,7 @@
 								Ask me before it changes anything
 							</div>
 							<div class="mt-1 text-p-sm text-ink-gray-6">
-								{{
-									locked
-										? "Always on. Emails and changes in an app ask first."
-										: "You see every change and approve it."
-								}}
+								{{ locked ? lockedLine : "You see every change and approve it." }}
 							</div>
 						</div>
 						<Switch
@@ -177,9 +173,13 @@
 						/>
 					</div>
 					<p v-if="!asking" class="text-p-sm text-ink-gray-6" data-ask-off>
-						It makes its changes without asking.
+						{{
+							works
+								? "Its own steps make changes without asking. Changes an agent makes still ask you."
+								: "It makes its changes without asking."
+						}}
 					</p>
-					<template v-else>
+					<template v-if="asking || works">
 						<div class="flex flex-col gap-2" data-places>
 							<h3 class="text-sm text-ink-gray-7">Where to ask me</h3>
 							<p
@@ -336,6 +336,7 @@ import RoutineRunDrawer from "@/pages/agents/components/RoutineRunDrawer.vue";
 import RoutineStartDialog from "@/pages/agents/components/RoutineStartDialog.vue";
 import { errHtml, errMessage } from "@/lib/errors";
 import {
+	agentWorks,
 	alwaysAsks,
 	fromServer,
 	giveAnswer,
@@ -413,6 +414,12 @@ const proposed = computed(() => !!data.value && !data.value.routine.name);
 const busy = computed(() => !!data.value?.busy);
 const known = computed(() => (lists.value?.steps || []).map((s) => s.step));
 const locked = computed(() => alwaysAsks(steps.value));
+const works = computed(() => agentWorks(steps.value));
+const lockedLine = computed(() =>
+	steps.value.some(isChange)
+		? "Always on. Emails and changes in an app ask first."
+		: "Always on. Every change the agent makes asks first."
+);
 const asking = computed(() => askFirst.value || locked.value);
 const place = computed(() => data.value?.routine.telegram_place || { state: "off", bot: "" });
 const telegramLine = computed(

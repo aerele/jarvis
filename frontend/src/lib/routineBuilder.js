@@ -70,7 +70,18 @@ export const isChange = (step) => typeOf(step).group === "change";
 const isTell = (step) => step.step === "notify.owner";
 // Emails and app changes ask first whatever the switch says.
 export const alwaysAsks = (steps) =>
-	steps.some((s) => s.step === "erp.send_email" || s.step === "app.act");
+	steps.some((s) => s.step === "erp.send_email" || s.step === "app.act") ||
+	(agentWorks(steps) && !steps.some(isChange));
+// An agent that works on its own in a step: each change it wants to make asks first, always.
+export const agentWorks = (steps) => steps.some((s) => s.step === "agent.task");
+// The place of the "Asks you first" block: before the first change, or right after the first agent
+// that works on its own, whichever comes first. -1: the routine changes nothing.
+export function askPlace(steps) {
+	const change = steps.findIndex(isChange);
+	const agent = steps.findIndex((s) => s.step === "agent.task");
+	const places = [change, agent < 0 ? -1 : agent + 1].filter((i) => i >= 0);
+	return places.length ? Math.min(...places) : -1;
+}
 
 // ── the steps ───────────────────────────────────────────────────────────────────────────
 

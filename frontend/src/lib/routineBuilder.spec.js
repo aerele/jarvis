@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	alwaysAsks,
 	answersOf,
+	askPlace,
 	dayOf,
 	dayValue,
 	filterLine,
@@ -302,5 +304,28 @@ describe("a report step", () => {
 		expect(orderChoices(["party"], columns, "due desc").map((o) => o.label)).toContain(
 			"Due, largest first"
 		);
+	});
+});
+
+// Break: a routine whose agent makes the changes shows no "Asks you first" block, so the person never
+// finds where it asks; or the page says "Always on" while its own steps write without asking.
+describe("where the routine asks", () => {
+	const at = (...names) => askPlace(names.map((step) => ({ step })));
+	const always = (...names) => alwaysAsks(names.map((step) => ({ step })));
+
+	it("sits before the first change or right after the agent that works", () => {
+		expect(at("erp.list", "notify.owner")).toBe(-1);
+		expect(at("agent.ask", "notify.owner")).toBe(-1);
+		expect(at("erp.list", "erp.update")).toBe(1);
+		expect(at("agent.task", "notify.owner")).toBe(1);
+		expect(at("agent.task")).toBe(1);
+		expect(at("agent.task", "think.json", "erp.update")).toBe(1);
+		expect(at("erp.update", "agent.task")).toBe(0);
+	});
+
+	it("is locked on only when nothing in the routine can write without asking", () => {
+		expect(always("agent.task", "notify.owner")).toBe(true);
+		expect(always("agent.task", "erp.update")).toBe(false);
+		expect(always("app.act")).toBe(true);
 	});
 });

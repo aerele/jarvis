@@ -104,11 +104,12 @@ def _is_fixed(df) -> bool:
 
 
 def _agents(agent: str, user: str) -> list[dict]:
-	"""The person's other agents. ``ask`` and ``task`` hold the plain reason one cannot be used in
-	that step, else None, so the form can show it switched off instead of leaving it out."""
+	"""The person's agents, this one too: a routine may give its own agent a task. ``ask`` and
+	``task`` hold the plain reason one cannot be used in that step, else None, so the form can show it
+	switched off instead of leaving it out."""
 	rows = frappe.get_list(
 		"Jarvis User Agent",
-		filters={"owner": user, "name": ["!=", agent]},
+		filters={"owner": user},
 		fields=["name", "agent_name"],
 		order_by="agent_name asc",
 		limit=100,
@@ -117,7 +118,9 @@ def _agents(agent: str, user: str) -> list[dict]:
 		{
 			"name": r.name,
 			"label": r.agent_name,
-			"ask": agent_ask.refusal({"agent": r.name}, user, asker=agent),
+			"ask": _("An agent cannot ask itself. Give it a task instead.")
+			if r.name == agent
+			else agent_ask.refusal({"agent": r.name}, user, asker=agent),
 			"task": agent_task.refusal({"agent": r.name}, user, asker=agent),
 		}
 		for r in rows

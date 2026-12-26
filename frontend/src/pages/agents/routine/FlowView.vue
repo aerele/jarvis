@@ -41,12 +41,14 @@
 					v-if="item.kind === 'ask'"
 					data-ask
 					icon="shield"
-					:title="asks ? 'Asks you first' : 'Runs by itself'"
+					:title="asks || works ? 'Asks you first' : 'Runs by itself'"
 					:line="
 						asks
 							? telegramToo
 								? 'On Jarvis and Telegram'
 								: 'Only on Jarvis'
+							: works
+							? 'Only for changes an agent makes'
 							: 'It makes its changes without asking'
 					"
 					:active="selected === 'ask'"
@@ -85,10 +87,11 @@ import { Button, FeatherIcon } from "frappe-ui";
 import FlowBlock from "./FlowBlock.vue";
 import { conditionFields, ROUTINE_FORM } from "./useRoutineForm";
 import {
+	agentWorks,
 	alwaysAsks,
+	askPlace,
 	blockLine,
 	filterLine,
-	isChange,
 	startType,
 	stepName,
 	sourceKey,
@@ -135,10 +138,12 @@ const STAGES = {
 const stageOf = (s) => (s.step.startsWith("agent.") ? "Asks an agent" : STAGES[typeOf(s).group]);
 const startLook = computed(() => startType(props.start.kind));
 const asks = computed(() => props.askFirst || alwaysAsks(props.steps));
+const works = computed(() => agentWorks(props.steps));
 const items = computed(() => {
 	const out = [];
+	const place = askPlace(props.steps);
 	props.steps.forEach((step, index) => {
-		const first = isChange(step) && !props.steps.slice(0, index).some(isChange);
+		const first = index === place;
 		if (first) out.push({ key: "ask", kind: "ask", stage: "Asks", at: index });
 		out.push({
 			key: step.key,
@@ -151,8 +156,10 @@ const items = computed(() => {
 			at: first ? null : index,
 		});
 	});
+	const last = place === props.steps.length && place > 0;
+	if (last) out.push({ key: "ask", kind: "ask", stage: "Asks", at: place });
 	if (props.steps.length)
-		out.push({ key: "end", kind: "end", stage: "", at: props.steps.length });
+		out.push({ key: "end", kind: "end", stage: "", at: last ? null : props.steps.length });
 	return out;
 });
 </script>

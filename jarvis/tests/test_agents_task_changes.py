@@ -282,6 +282,43 @@ class TestTelegram(TaskChangesCase):
 					self.assertIn(f"{self.marker} one", sent.call_args.args[2])
 					self.assertTrue(sent.call_args.kwargs["approve"])
 
+	def pressed(self, *texts, sensitive=False):
+		"""A run that asked on Telegram, and the live card a press there answers."""
+		run = self.park()
+		for text in texts:
+			name = self.change(run, text)
+			if sensitive:
+				frappe.db.set_value(PA, name, "card", json.dumps({"title": "t", "risk": "sensitive"}))
+		self.end_turn(run)
+		for patcher in self.ready(run):
+			self._start(patcher)
+		runner.execute(run)
+		return run, frappe.db.get_value("Jarvis Channel Card", {"routine_run": run}, "*", as_dict=True)
+
+	def test_approve_there_makes_the_changes_as_the_owner(self):
+		run, card = self.pressed("one", "two")
+		out = routine_ask.decide_telegram(card, OWNER, True)
+		self.assertEqual(out["text"], routine_ask.APPROVED_TG)
+		self.finish(run)
+		self.assertEqual([self.made("one"), self.made("two")], [1, 1])
+		self.assertEqual(
+			frappe.db.get_value("ToDo", {"description": ["like", f"%{self.marker} one%"]}, "owner"), OWNER
+		)
+
+	def test_a_press_on_a_card_that_does_not_show_everything_is_refused(self):
+		run, card = self.pressed("one", sensitive=True)
+		out = routine_ask.decide_telegram(card, OWNER, True)
+		self.assertEqual((out["ok"], out["text"]), (False, routine_ask.CANNOT_NOW))
+		self.assertEqual((self.run_row(run).status, self.made("one")), ("waiting_approval", 0))
+
+	def test_the_reminder_goes_out_once_for_the_changes_of_an_agent_step(self):
+		run, _card = self.pressed("one")
+		with patch("jarvis.agents.runner._notify") as told:
+			routine_ask.remind(run)
+			routine_ask.remind(run)
+		self.assertEqual(told.call_count, 1)
+		self.assertEqual(self.run_row(run).status, "waiting_approval")
+
 	def test_a_change_not_shown_word_for_word_has_no_approve_there(self):
 		entry = {"shown": {"change": "Send", "token": task_changes.MASKED}, "partial": True}
 		self.assertFalse(routine_ask.card_text("R", {"items": [entry]})[1])
