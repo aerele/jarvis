@@ -3896,6 +3896,9 @@ def _resume_after_recovery(ctx: PumpContext, r: dict) -> None:
 # its session idle. After QUIET_EMPTY_ERROR_RECHECKS idle checks with nothing in its window
 # the run is proven to have ended with no output and it errors honestly.
 QUIET_RECHECK_S = 60
+# While the session still looks active the look is repeated this often: it only reads the
+# newest snapshot, which may be older than the run's end.
+QUIET_LOOK_S = 5
 QUIET_EMPTY_ERROR_RECHECKS = 2
 
 
@@ -3931,10 +3934,13 @@ def _recheck_quiet(ctx: PumpContext) -> None:
 		session_key = _load_dispatch(_read_dispatch_row(run_id) or {}).get("session_key")
 		keys = ctx.active_session_keys
 		if not session_key or keys is None or session_key in keys:
-			ctx.quiet_waits[run_id] = (now + QUIET_RECHECK_S, rechecks)
+			ctx.quiet_waits[run_id] = (now + QUIET_LOOK_S, rechecks)
 			continue
 		ctx.quiet_waits.pop(run_id, None)
 		_issue_recovery_tail(ctx, row, session_key, rechecks=rechecks)
+		if run_id not in ctx.pending_recoveries:
+			# The read could not start (no lease time, socket down): keep it on the list.
+			ctx.quiet_waits[run_id] = (now + QUIET_LOOK_S, rechecks)
 
 
 def _poll_recoveries(ctx: PumpContext) -> None:
