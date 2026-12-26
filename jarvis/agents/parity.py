@@ -185,6 +185,7 @@ SETTINGS = {
 	"enabled": "share_delete",
 	"telegram_enabled": "telegram_bot",
 	"telegram_bot_token": "telegram_bot",
+	"telegram_changes": "telegram_bot",
 	"skills": "skills_tests",
 	"tests": "skills_tests",
 	"tools": "app_actions",

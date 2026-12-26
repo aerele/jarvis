@@ -66,6 +66,7 @@ from jarvis.agents import (
 	routine_store,
 	run_reply,
 	step_registry,
+	task_changes,
 )
 from jarvis.agents import steps as S
 from jarvis.agents.steps import (
@@ -508,6 +509,9 @@ def resume(run: str, decided_by: str | None = None) -> None:
 	if _paused(run):
 		return
 	no = cint(row.current_step)
+	if gate := task_changes.gate_of(state, row.approval_request):
+		_resume_task(run, state, gate, approver, token)
+		return
 	frappe.db.set_value(RUN_STEP, {"run": run, "step_no": no, "status": "waiting"}, "status", "ok")
 	state[S.APPROVER_KEY] = approver
 	with impersonate(approver):
@@ -521,6 +525,28 @@ def resume(run: str, decided_by: str | None = None) -> None:
 		run,
 		{"state_json": S.dumps(state), "exceptions_json": S.dumps(exceptions) if exceptions else None},
 	)
+	_commit()
+	_drive(run, token)
+
+
+def _resume_task(run: str, state: dict, gate: dict, approver: str, token: str) -> None:
+	"""The owner answered the changes of an agent step: make the ticked ones, then go on at that same
+	step, which finds the agent's answer. The step's waiting row is replaced there."""
+	if routine_ask.changed_since(gate):
+		_finish(run, "failed", _(plan.CHANGED))
+		return
+	_commit()  # the claim is on record before the first change runs
+	said = task_changes.apply(run, gate, approver)
+	# A stop that landed between two changes ended the run: keep its end, write no state over it.
+	if frappe.db.get_value(RUN, run, "job_token", for_update=True) != token or (
+		frappe.db.get_value(RUN, run, "status") != "running"
+	):
+		routine_ask.record_task(gate)
+		_commit()
+		return
+	plan.note(state, said)
+	frappe.db.set_value(RUN, run, {"state_json": S.dumps(state), "heartbeat_at": now_datetime()})
+	routine_ask.record_task(gate)
 	_commit()
 	_drive(run, token)
 
@@ -743,6 +769,11 @@ def _mail_lines(entries: list[dict]) -> list[str]:
 	return [_(MAIL_ASKS)]
 
 
+def mail_blocked(entries: list[dict]) -> bool:
+	"""These changes send email and no outgoing account can send for the session user."""
+	return _(NO_MAIL_ACCOUNT) in _mail_lines(entries)
+
+
 def _nothing(set_aside: int) -> str:
 	if not set_aside:
 		return _(NOTHING)
@@ -915,13 +946,15 @@ def _next_step_no(state: dict, step_no: int) -> int:
 # The gate
 
 
-def decide_gate(request, decision: str, approve: bool) -> dict:
+def decide_gate(request, decision: str, approve: bool, leave_out: list | None = None) -> dict:
 	"""The Routine branch of ``approvals_api.decide`` (the approvals page and the run view):
 	one answer for the whole run (``routine_ask.decide``), only from the routine owner."""
 	run = frappe.db.get_value(RUN, {"approval_request": request.name}, "name")
 	if not run or request.get("routine_run") != run:
 		frappe.throw(_("This approval does not belong to a routine run."))
-	out = routine_ask.decide(run, frappe.session.user, approve, decision=decision, via="web")
+	out = routine_ask.decide(
+		run, frappe.session.user, approve, decision=decision, via="web", leave_out=leave_out
+	)
 	request.reload()
 	request.run_method("on_update")
 	return out
@@ -1066,6 +1099,7 @@ def stop(run: str, by: str, *, commit: bool = True) -> None:
 	# SE9: an Approved run that was stopped half way says how many changes landed (a Pending one
 	# was dismissed above, which ``record_apply`` leaves alone).
 	routine_ask.record_apply(run, "stopped", _(STOPPED))
+	task_changes.close_run(run)
 	run_reply.mark_stopped(run, row.approval_request)
 	if commit:
 		_commit()
@@ -1083,6 +1117,7 @@ def _finish(
 	frappe.db.set_value(RUN, run, values)
 	if status in ("completed", "failed", "stopped"):
 		routine_ask.record_apply(run, status, error, ctx.state if ctx is not None else None)
+		task_changes.close_run(run)
 	count = True
 	if frappe.db.get_value(RUN, run, "trigger") == DRY_RUN:
 		# A test run neither counts to the switch-off nor resets it, and sends no notice: the

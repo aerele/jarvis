@@ -34,6 +34,9 @@ TELEGRAM_KEY = "__telegram__"
 # The run's write plan, at the step_no of its first write step (``steps.plan``). The key name
 # is kept from the retired approval gate so stored runs and the run view read the same.
 GATE_KEY = "__gate__"
+# The question about the changes an agent step's agent left open, by step number
+# (``agents.task_changes``). Never kept by a retry.
+TASK_GATE_KEY = "__task_gates__"
 # Plain lines for the run result: changes refused or skipped (``steps.plan.note``).
 NOTES_KEY = "__notes__"
 # A finished test run's own closing line ("Nothing to change."), kept for its note
@@ -72,6 +75,7 @@ META_KEYS = (
 	ORIGIN_KEY,
 	LIMITS_KEY,
 	GATE_KEY,
+	TASK_GATE_KEY,
 	SOURCES_KEY,
 	READ_KEY,
 	CUT_KEY,

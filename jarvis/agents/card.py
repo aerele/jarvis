@@ -217,6 +217,9 @@ def _build(row, user: str, extras: dict) -> dict:
 				# The bot's display name as Telegram shows it (set to the agent's name by the site).
 				"bot_name": row.get("telegram_bot_name") or "",
 				"linked": row.agent_id in extras["linked"],
+				# The owner approves changes there too, and whether the site offers that.
+				"changes": bool(cint(row.get("telegram_changes"))),
+				"changes_offered": _changes_offered(),
 				# Only whether the owner saved a bot token, never the token (owner only).
 				"token_set": is_owner and row.name in extras["tokens"],
 				# Amendments 29: the group switch, whether the site offers groups, and the
@@ -548,6 +551,12 @@ def _tokens_set(names: list[str]) -> set[str]:
 		.run(as_dict=True)
 	)
 	return {r["name"] for r in rows}
+
+
+def _changes_offered() -> bool:
+	from jarvis.agents import telegram_cards
+
+	return telegram_cards.site_on()
 
 
 def _linked(agent_ids: list[str], user: str) -> set[str]:

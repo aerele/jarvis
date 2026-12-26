@@ -192,6 +192,7 @@ ROUTINE_RULES = (
 	# handled: never in a template, off on every routine made from one (the controller and
 	# ``routine_store`` also refuse them from any values dict).
 	Rule(("apps_by_itself", "outside_seen_json"), STRIP),
+	Rule(("ask_on_telegram",), STRIP),  # each owner's own choice
 	Rule(("deliver_to_group",), STRIP, "{title}: sending to a Telegram group is left out."),
 	Rule(("needs_fix", "failed_runs", "version", "next_run_at", "trigger_state"), STRIP),
 	Rule(("trigger_type",), KEEP),  # manual, schedule, document_event; other kinds become manual

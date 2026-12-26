@@ -344,7 +344,7 @@ class TestDeterministicRoutines(_Base):
 		# the bell links to the card, and ONE Telegram card with Approve went to the owner
 		self.assertEqual(
 			frappe.db.get_value(
-				NOTE, {"for_user": OWNER, "subject": ["like", "%is waiting for you%"]}, "link"
+				NOTE, {"for_user": OWNER, "subject": ["like", "%need% your approval%"]}, "link"
 			),
 			f"/jarvis/approvals/{row.approval_request}",
 		)

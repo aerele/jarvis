@@ -1217,6 +1217,33 @@ def snapshot(state: dict) -> tuple[int | None, dict | None]:
 	return (no, snap) if isinstance(snap, dict) else (None, None)
 
 
+def parents(state: dict, entries: list[dict]) -> list[list[int]]:
+	"""For each change, the indexes of the changes it is built on: the earlier write of the same item
+	whose record it names (``from_write``, ``name_from``). A change left out takes these with it."""
+	rows = {int(r.get("step_no") or 0): r for r in state.get(STEPS_KEY) or []}
+	made_by = {(r.get("out") or "").strip(): no for no, r in rows.items() if (r.get("out") or "").strip()}
+	at = {(e.get("step"), e.get("i")): k for k, e in enumerate(entries)}
+	out = []
+	for entry in entries:
+		params = _params(rows.get(entry.get("step")) or {})
+		refs = list((params.get("from_write") or {}).values())
+		if isinstance(params.get("name_from"), str) and isinstance(entry.get("target"), dict):
+			refs.append(params["name_from"])
+		steps = {made_by.get(str(ref).partition(".")[0]) for ref in refs}
+		found = {at.get((no, entry.get("i"))) for no in steps if no}
+		out.append(sorted(k for k in found if k is not None))
+	return out
+
+
+def with_dependents(state: dict, entries: list[dict], left: set[int]) -> set[int]:
+	"""``left`` plus every change that is built on one of them (entries are in step order)."""
+	left = set(left)
+	for k, needs in enumerate(parents(state, entries)):
+		if left.intersection(needs):
+			left.add(k)
+	return left
+
+
 def planned(ctx: StepContext, step: str) -> list[dict]:
 	"""The changes this write step makes: its entries of the plan, minus the ones the recheck
 	skipped. With "Ask me first" only after the request is Approved by the approver and the

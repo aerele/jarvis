@@ -23,12 +23,14 @@ from jarvis.agents import (
 	agent_wait,
 	draft_submit,
 	outcome_table,
+	routine_ask,
 	routine_store,
 	runner,
 	schedule_text,
 	start_controls,
 	step_registry,
 	step_words,
+	task_changes,
 )
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
@@ -73,6 +75,7 @@ _ROUTINE_FIELDS = (
 	"max_model_calls",
 	"next_run_at",
 	"ask_first",
+	"ask_on_telegram",
 	"apps_by_itself",
 	"needs_fix",
 )
@@ -95,6 +98,7 @@ _COPY_FIELDS = (
 	"max_model_calls",
 	# A copy keeps "Ask me first": a copy never asks less than its template.
 	"ask_first",
+	"ask_on_telegram",
 )
 _RUN_FIELDS = (
 	"name",
@@ -317,6 +321,18 @@ def get_try_detail(name: str, run: str) -> dict:
 	from jarvis.agents.creation import practice
 
 	return {"ok": True, "data": practice.try_detail(name, run)}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_approval_card(request: str | None = None, conversation: str | None = None) -> dict:
+	"""``data``: the approval card of the caller's own routine run (``routine_card``), by its request or
+	by the chat its agent worked in; None when there is none."""
+	from jarvis.agents import routine_card
+
+	if request:
+		return {"ok": True, "data": routine_card.of_request(request)}
+	return {"ok": True, "data": routine_card.of_chat(conversation) if conversation else None}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -979,6 +995,9 @@ def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 		"is_template": not is_owner,
 		# M-104: "Run by itself" (0) or "Ask me first" (1) for ERP changes.
 		"ask_first": cint(row.get("ask_first")),
+		# Where a question goes besides Jarvis: the owner's choice, and what Telegram can do now.
+		"ask_on_telegram": cint(row.get("ask_on_telegram")) if is_owner else 0,
+		"telegram_place": routine_ask.telegram_place(row.agent, user) if is_owner else None,
 		# 1 when the owner let changes that follow text from outside (a web call, an app message)
 		# run with no question (MT6); only the owner sees it, a template shows 0.
 		"apps_by_itself": cint(row.get("apps_by_itself")) if is_owner else 0,
@@ -1261,7 +1280,7 @@ def _gates(rows: list) -> dict:
 			"since": g.creation,
 			# The table of the plan (SLC-RC2): only for a plan that belongs to this request.
 			"outcome": outcome_table.build(_loads(g.state_json), _loads(g.exceptions_json) or [])
-			if snapshot
+			if snapshot and snapshot.get("kind") != "task"
 			else None,
 		}
 	return out
@@ -1271,7 +1290,10 @@ def _snapshot(state_json, request: str) -> dict:
 	"""The run's plan when it belongs to ``request``, else empty."""
 	from jarvis.agents.steps import plan
 
-	_no, snapshot = plan.snapshot(_loads(state_json) or {})
+	state = _loads(state_json) or {}
+	if gate := task_changes.gate_of(state, request):
+		return gate
+	_no, snapshot = plan.snapshot(state)
 	return snapshot if snapshot and snapshot.get("request") == request else {}
 
 

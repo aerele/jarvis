@@ -1005,12 +1005,14 @@ def owner_run_identity(conversation: str, *, log: bool = True) -> tuple[bool, st
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def decide(name: str, decision: str, approve: int = 1) -> dict:
+def decide(name: str, decision: str, approve: int = 1, leave_out: str | list | None = None) -> dict:
 	"""Record the decision and resume the linked conversation.
 
 	``decision`` is the human's answer (an option or free text). The
 	resume message is a plain user message through send_message, so the
 	agent sees it exactly like any chat turn - same session, same context.
+	``leave_out`` (a routine run's card only): the numbers of the changes, from 0, that
+	an approval leaves out.
 	"""
 	refuse_in_tool_dispatch()
 	# Frappe does not type-check this module (see ``from __future__``), and an Intake
@@ -1026,7 +1028,7 @@ def decide(name: str, decision: str, approve: int = 1) -> dict:
 		# owner decides it, and an approval queues the run's resume.
 		from jarvis.agents import runner
 
-		return runner.decide_gate(doc, decision, bool(int(approve)))
+		return runner.decide_gate(doc, decision, bool(int(approve)), frappe.parse_json(leave_out))
 	if _is_intake(doc):
 		# Before every chat path: an Intake request has no conversation to resume.
 		from jarvis.intake import review
@@ -1899,6 +1901,7 @@ def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
 			pending_action.name,
 			pending_action.kind,
 			pending_action.status,
+			pending_action.tool,
 			pending_action.owner_user,
 			pending_action.conversation,
 			pending_action.creation,
@@ -1914,7 +1917,9 @@ def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
 		query = query.where(pending_action.creation <= before)
 	if after is not None:
 		query = query.where(pending_action.creation > after)
-	rows = query.run(as_dict=True)
+	from jarvis.agents import task_changes
+
+	rows = task_changes.without_grouped(query.run(as_dict=True))
 	return [row for row in rows if _chat_card_safe(row, lock=False, expected_fences=expected_fences)]
 
 
@@ -1986,7 +1991,16 @@ def list_pending_actions_lane() -> dict:
 		return {"rows": [], "total": 0}
 	me = frappe.session.user
 	sm = int("System Manager" in frappe.get_roles())
-	params = {"sm": sm, "me": me, "lim": _HELD_LANE_LIMIT}
+	from jarvis.agents import task_changes
+
+	# A change of a routine run that is under way is answered on the run's card, never as its own row.
+	params = {
+		"sm": sm,
+		"me": me,
+		"lim": _HELD_LANE_LIMIT,
+		"own": task_changes.OWN_CARD,
+		"under_way": task_changes.UNDER_WAY,
+	}
 	rows = []
 	# A chat card is only a navigation row when its current close-fence map says
 	# it may still be confirmed. Older schemas omit the field; that deliberately
@@ -2004,6 +2018,10 @@ def list_pending_actions_lane() -> dict:
 			FROM `tabJarvis Pending Action` pa
 			LEFT JOIN `tabJarvis Conversation` c ON c.name = pa.conversation
 			WHERE pa.status IN ('Pending', 'Executing') AND pa.kind = %(kind)s
+			AND NOT EXISTS (SELECT 1 FROM `tabJarvis Routine Agent Task` t
+			 JOIN `tabJarvis Routine Run` r ON r.name = t.run
+			 WHERE t.conversation = pa.conversation AND t.kind = 'task'
+			 AND pa.tool NOT IN %(own)s AND r.status IN %(under_way)s)
 			AND (%(any_owner)s OR pa.owner_user = %(me)s)
 			ORDER BY pa.creation ASC, pa.name ASC
 			LIMIT %(lim)s""",

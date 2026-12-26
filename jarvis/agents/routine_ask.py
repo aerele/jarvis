@@ -34,6 +34,7 @@ from frappe import _
 from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from jarvis.agents import steps as S
+from jarvis.agents import task_changes
 from jarvis.agents.steps import plan
 
 ROUTINE = "Jarvis Routine"
@@ -56,6 +57,10 @@ SUPERSEDED = "A newer run of this routine replaced this one, so nothing was writ
 APPROVED_TG = "Approved. Writing the changes now."
 ANSWERED_WEB = "Answered in Jarvis: {0}"
 CANNOT_NOW = "This agent cannot make this change now. Nothing was changed."
+BAD_PICK = "That list of changes does not match this card. Reload the page and try again."
+PICK_ONE = "Tick at least one change, or reject them all."
+NO_MAIL = "Email is not set up on this site, so these emails cannot go out. Ask your admin to set it up."
+APPROVED_PART = "Approved {0} of {1}"
 TOO_MANY = "{0} wants to make {1} changes. They do not fit here. Open Jarvis to see them all."
 
 
@@ -110,6 +115,12 @@ def announce(run: str) -> None:
 		frappe.log_error(title="Routine ask card failed")
 
 
+def _ask_words(count: int) -> str:
+	return (
+		_("1 change needs your approval") if count == 1 else _("{0} changes need your approval").format(count)
+	)
+
+
 def _bell(user: str, title: str, count: int, request: str) -> None:
 	from jarvis.agents import runner
 
@@ -118,8 +129,10 @@ def _bell(user: str, title: str, count: int, request: str) -> None:
 		{
 			"for_user": user,
 			"type": "Alert",
-			"subject": frappe.utils.escape_html(_("Routine {0} is waiting for you").format(title)[:140]),
-			"email_content": frappe.utils.escape_html(_("{0} change(s) to approve or reject.").format(count)),
+			"subject": frappe.utils.escape_html(_ask_words(count)[:140]),
+			"email_content": frappe.utils.escape_html(
+				_("Routine {0} waits for your answer. Nothing is changed yet.").format(title)
+			),
 			"link": f"/jarvis/approvals/{request}",
 		}
 	)
@@ -132,7 +145,7 @@ def _telegram_card(run: str, row, snap: dict, routine) -> None:
 	agent's bot and Telegram changes are on. Its id is single use; its life is the run's."""
 	from jarvis.agents import runner, telegram_cards, telegram_out
 
-	if not telegram_cards.may_card(routine.agent, "save_routine"):
+	if not routine.ask_on_telegram or not telegram_cards.may_card(routine.agent, "save_routine"):
 		return
 	place = telegram_out.chat_of(routine.agent, row.run_user)
 	if not place:
@@ -164,6 +177,28 @@ def _telegram_card(run: str, row, snap: dict, routine) -> None:
 	runner._commit()
 
 
+def telegram_place(agent: str, user: str) -> dict:
+	"""What Telegram can do for ``user``'s routines on ``agent`` now: ``state`` is ``ready``, ``not_linked``
+	(the bot is there, this person did not link it), ``changes_off`` (the agent may not ask there),
+	``no_bot``, or ``off`` (the site does not offer it); ``bot`` is the bot's name."""
+	from jarvis.agents import telegram_cards, telegram_out
+
+	if not telegram_cards.site_on():
+		return {"state": "off", "bot": ""}
+	row = frappe.db.get_value(
+		"Jarvis User Agent",
+		agent,
+		["telegram_enabled", "telegram_bot_username", "telegram_changes"],
+		as_dict=True,
+	)
+	bot = (row and row.telegram_bot_username) or ""
+	if not row or not row.telegram_enabled or not bot:
+		return {"state": "no_bot", "bot": ""}
+	if not cint(row.telegram_changes):
+		return {"state": "changes_off", "bot": bot}
+	return {"state": "ready" if telegram_out.chat_of(agent, user) else "not_linked", "bot": bot}
+
+
 def card_text(title: str, snap: dict) -> tuple[str, bool]:
 	"""The Telegram text of the card and whether it shows every change in full (only then has it
 	Approve). Built from the stored plan, every piece escaped."""
@@ -179,7 +214,7 @@ def card_text(title: str, snap: dict) -> tuple[str, bool]:
 		for key, value in shown.items():
 			lines.append(f"{html.escape(str(labels.get(key) or key))}: {html.escape(_plain(value))}")
 	text = "\n".join(lines)
-	if len(text) <= MAX_TEXT:
+	if len(text) <= MAX_TEXT and not any(e.get("partial") for e in entries):
 		return text, True
 	return html.escape(_(TOO_MANY).format(title, len(entries))), False
 
@@ -198,10 +233,20 @@ def _expires_at(request: str):
 # --- answering ---------------------------------------------------------------------------------
 
 
-def decide(run: str, user: str, approve: bool, *, decision: str = "", via: str = "web") -> dict:
+def decide(
+	run: str,
+	user: str,
+	approve: bool,
+	*,
+	decision: str = "",
+	via: str = "web",
+	leave_out: list | None = None,
+) -> dict:
 	"""One answer from any place. Only the routine's owner (who is the run person), only while
 	the run waits and its request is pending. Approve queues the run's resume; Reject ends it
-	with nothing written. The other place's card is closed too. Commits nothing itself."""
+	with nothing written. The other place's card is closed too. Commits nothing itself.
+	``leave_out``: the changes (index in the card's list) an approval does not make; what is built on
+	one of them stays out too. The stored plan never changes, so its digest still covers the card."""
 	from jarvis.agents import runner
 
 	if approve:
@@ -210,7 +255,9 @@ def decide(run: str, user: str, approve: bool, *, decision: str = "", via: str =
 		from jarvis.chat import user_agents
 
 		user_agents.require_not_paused()
-	row = frappe.db.get_value(RUN, run, ["name", "run_user", "routine", "approval_request"], as_dict=True)
+	row = frappe.db.get_value(
+		RUN, run, ["name", "run_user", "routine", "approval_request", "state_json"], as_dict=True
+	)
 	if not row or not row.approval_request:
 		frappe.throw(_(NOT_WAITING))
 	owner = frappe.db.get_value(ROUTINE, row.routine, "routine_owner")
@@ -222,6 +269,8 @@ def decide(run: str, user: str, approve: bool, *, decision: str = "", via: str =
 		frappe.throw(_(NOT_WAITING))
 	status = "Approved" if approve else "Rejected"
 	words = decision or ("Approve" if approve else "Reject")
+	if approve and (part := _pick(row, user, leave_out)):
+		words = part
 	frappe.db.set_value(
 		APPROVAL,
 		row.approval_request,
@@ -237,6 +286,56 @@ def decide(run: str, user: str, approve: bool, *, decision: str = "", via: str =
 	if via != "telegram":
 		close_card(run, status, _(ANSWERED_WEB).format(_("approved") if approve else _("rejected")))
 	return {"ok": True, "status": status, "resumed": False, "queued": bool(approve)}
+
+
+def _pick(row, user: str, leave_out: list | None) -> str:
+	"""Check and store what an approval leaves out; the words for the answer ("" = all changes).
+	Refuses an approval whose emails cannot go out. Under the run's row lock."""
+	from jarvis._session import impersonate
+	from jarvis.agents import runner
+
+	state = runner._state(row)
+	gate = _gate(state, row.approval_request)
+	if not gate:
+		if leave_out:
+			frappe.throw(_(BAD_PICK))
+		return ""
+	items = gate.get("items") or []
+	if leave_out is not None and not isinstance(leave_out, list):
+		frappe.throw(_(BAD_PICK))
+	left = set()
+	for k in leave_out or []:
+		if type(k) is not int or not 0 <= k < len(items):
+			frappe.throw(_(BAD_PICK))
+		left.add(k)
+	if gate.get("kind") != "task":
+		left = plan.with_dependents(state, items, left)
+	kept = [e for k, e in enumerate(items) if k not in left]
+	if items and not kept:
+		frappe.throw(_(PICK_ONE))
+	with impersonate(user):
+		if runner.mail_blocked(kept):
+			frappe.throw(_(NO_MAIL))
+	if not left:
+		return ""
+	gate["left_out"] = sorted(left)
+	gate["skipped"] = sorted(set(gate.get("skipped") or []) | left)
+	frappe.db.set_value(RUN, row.name, "state_json", S.dumps(state))
+	return _(APPROVED_PART).format(len(kept), len(items))
+
+
+def _gate(state: dict, request: str | None) -> dict | None:
+	"""The question ``request`` asked: an agent step's changes, or the run's plan. Part of ``state``."""
+	if gate := task_changes.gate_of(state, request):
+		return gate
+	_no, snap = plan.snapshot(state)
+	return snap if snap and snap.get("request") == request else None
+
+
+def changed_since(gate: dict) -> bool:
+	"""The stored changes are not the ones the card showed (its text and digest)."""
+	card = frappe.db.get_value(APPROVAL, gate.get("request"), "context_md") or ""
+	return plan.digest(gate["request"], gate["run"], gate.get("items") or [], card) != gate.get("digest")
 
 
 def decide_telegram(card, user: str, approve: bool) -> dict:
@@ -286,7 +385,17 @@ def record_apply(run: str, status: str, error: str | None, state: dict | None = 
 	stopped, "2 of 5 changes were written." then its plain error. A run that was approved but whose
 	records changed since the card (``plan.recheck`` skips them) completes with fewer items, so it
 	reads as partly or not applied instead of ``Applied``."""
+	from jarvis.agents import runner
+
+	if state is None:
+		state = runner._loads(frappe.db.get_value(RUN, run, "state_json")) or {}
+	for gate in (state.get(S.TASK_GATE_KEY) or {}).values():
+		record_task(gate)
 	request = frappe.db.get_value(RUN, run, "approval_request")
+	if not request or task_changes.gate_of(state, request):
+		# The last question was an agent step's. An earlier one of the run's own plan still counts.
+		_no, snap = plan.snapshot(state)
+		request = (snap or {}).get("request")
 	if not request:
 		return
 	done, planned = _landed(run, state)
@@ -300,15 +409,32 @@ def record_apply(run: str, status: str, error: str | None, state: dict | None = 
 	)
 
 
-def _landed(run: str, state: dict | None) -> tuple[int, int]:
-	"""``(items written, items planned)`` of the run's plan: each planned change counts once, by the
-	same key the write steps keep (``<step>:<item>``, ``S.COMMITTED_KEY``)."""
-	from jarvis.agents import runner
+def record_task(gate: dict) -> None:
+	"""How the approved changes of an agent step went, on their own request (as ``record_apply``)."""
+	if not gate.get("request"):
+		return
+	done, planned = task_changes.landed(gate)
+	whole = planned > 0 and done == planned
+	# system context: the request of this run, server-written like the rest of its row
+	frappe.db.set_value(
+		APPROVAL,
+		{"name": gate["request"], "status": "Approved"},
+		{
+			"apply_status": "Applied" if whole else "Failed",
+			"apply_reason": None if whole else _apply_reason("completed", None, done, planned),
+		},
+	)
 
-	if state is None:
-		state = runner._loads(frappe.db.get_value(RUN, run, "state_json")) or {}
+
+def _landed(run: str, state: dict) -> tuple[int, int]:
+	"""``(items written, items approved)`` of the run's plan: each planned change counts once, by the
+	same key the write steps keep (``<step>:<item>``, ``S.COMMITTED_KEY``). One the owner left out
+	counts in neither."""
 	_no, snap = plan.snapshot(state)
-	items = [e for e in (snap or {}).get("items") or [] if isinstance(e, dict)]
+	left = set((snap or {}).get("left_out") or [])
+	items = [
+		e for k, e in enumerate((snap or {}).get("items") or []) if isinstance(e, dict) and k not in left
+	]
 	committed = set(state.get(S.COMMITTED_KEY) or [])
 	done = sum(1 for e in items if f"{e.get('step')}:{e.get('i')}" in committed)
 	return done, len(items)
@@ -376,6 +502,7 @@ def supersede(run: str) -> None:
 		RUN, run, {"status": "stopped", "finished_at": now_datetime(), "error": _(SUPERSEDED)}
 	)
 	close_card(run, "Expired", _(SUPERSEDED))
+	task_changes.close_run(run)
 
 
 HELD_NOTICE = (
@@ -435,9 +562,8 @@ def remind(run: str) -> None:
 	row, snap, routine = _waiting(run)
 	if not row or snap.get("reminded"):
 		return
-	snap["reminded"] = 1
 	state = runner._state(row)
-	state[S.GATE_KEY][str(_plan_no(state))] = snap
+	_gate(state, row.approval_request)["reminded"] = 1
 	# ``update_modified=False``: a reminder never moves the run's age.
 	frappe.db.set_value(RUN, run, "state_json", S.dumps(state), update_modified=False)
 	runner._commit()
@@ -482,11 +608,6 @@ def _too_old(run: str) -> bool:
 	return bool(created) and get_datetime(created) <= now_datetime() - timedelta(hours=expire_hours())
 
 
-def _plan_no(state: dict) -> int:
-	no, _snap = plan.snapshot(state)
-	return cint(no)
-
-
 def _waiting(run: str):
 	"""``(run row, plan snapshot, routine)`` of a run that waits for its answer, else Nones."""
 	from jarvis.agents import runner
@@ -496,8 +617,8 @@ def _waiting(run: str):
 	)
 	if not row or row.status != "waiting_approval" or not row.approval_request:
 		return None, None, None
-	_no, snap = plan.snapshot(runner._state(row))
-	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent"], as_dict=True)
-	if not snap or snap.get("request") != row.approval_request or not routine:
+	snap = _gate(runner._state(row), row.approval_request)
+	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent", "ask_on_telegram"], as_dict=True)
+	if not snap or not routine:
 		return None, None, None
 	return row, snap, routine

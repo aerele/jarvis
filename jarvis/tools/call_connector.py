@@ -71,7 +71,7 @@ _NOT_READY_ERROR = {
 }
 
 
-def call_connector(connector: str, action: str, args: dict | None = None) -> dict:
+def call_connector(connector: str, action: str, args: dict | None = None, why: str | None = None) -> dict:
 	"""Call ``action`` on the connector named ``connector`` (its key, e.g.
 	``"github"``) with keyword ``args``.
 
@@ -81,7 +81,8 @@ def call_connector(connector: str, action: str, args: dict | None = None) -> dic
 	the user has explicitly enabled runs directly with no card (the bench decides
 	this per call from the connector's allowed-actions configuration; unknown or
 	not-yet-enabled actions confirm too). ``preview`` is not supported - there is
-	nothing to dry-run against a live third-party API.
+	nothing to dry-run against a live third-party API. ``why`` is the agent's one-line reason, shown
+	on the approval card only: it is never sent to the app.
 
 	Returns the broker's structured result, with credential-shaped values in it
 	masked (``secret_scrub``): ``{"ok": True, "result":

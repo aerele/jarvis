@@ -2909,6 +2909,11 @@ def on_chat_settled(conversation: str | None, items: list[dict]) -> None:
 
 	names = [i["name"] for i in items]
 	decided = [i for i in items if i["status"] in (EXECUTED, FAILED)]
+	from jarvis.agents import task_changes
+
+	if task_changes.silent(conversation, names):
+		claim_settled(names)  # answered on a routine run's card: no follow-up turn
+		return
 	if conversation and _is_final_draft(conversation, items):
 		# A saved final draft costs no turn: the receipt chip is already written
 		# (``_settle._deliver``), and the agent hears of it on its next turn.

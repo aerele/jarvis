@@ -113,7 +113,7 @@ def check_open(proposal: str) -> None:
 # --------------------------------------------------------------------------- #
 # Save
 # --------------------------------------------------------------------------- #
-def save(proposal: str, title, steps, ask_first) -> dict:
+def save(proposal: str, title, steps, ask_first, ask_on_telegram=None) -> dict:
 	"""Make the routine of ``proposal`` from the page's title, steps and ``ask_first``, switched
 	off, and mark the proposal used, in one transaction. ``{saved: 0, problems}`` when the engine
 	refuses a step (nothing written, the proposal stays open); a used proposal answers with the
@@ -128,6 +128,8 @@ def save(proposal: str, title, steps, ask_first) -> dict:
 		"steps": api_routine_editor._rows(steps),
 		"ask_first": int(api_routines._truthy(ask_first)),
 	}
+	if ask_on_telegram is not None:
+		values["ask_on_telegram"] = int(api_routines._truthy(ask_on_telegram))
 	row = _mine(proposal, user)  # owner first, with no lock
 	# The lock order of every card: its conversation, then the row.
 	with txn.current_reads():
@@ -290,6 +292,7 @@ def _stand_in(call: dict, user: str) -> tuple[frappe._dict, list[dict]]:
 		enabled=0,
 		version=0,
 		ask_first=cint(call.get("ask_first")),
+		ask_on_telegram=1,
 		apps_by_itself=0,
 		needs_fix="",
 		next_run_at=None,

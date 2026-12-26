@@ -13,6 +13,7 @@
   "enabled",
   "deliver_to_group",
   "ask_first",
+  "ask_on_telegram",
   "apps_by_itself",
   "needs_fix",
   "failed_runs",
@@ -88,6 +89,13 @@
    "fieldtype": "Check",
    "label": "Ask me before changes",
    "description": "Off: the routine makes its ERP changes by itself, exactly as its saved steps say. On: each run prepares its changes and asks you once (Jarvis and Telegram) before it writes anything."
+  },
+  {
+   "default": "1",
+   "fieldname": "ask_on_telegram",
+   "fieldtype": "Check",
+   "label": "Ask me on Telegram too",
+   "description": "On: a question of this routine also goes to your own chat with the agent's bot, when it is linked and the agent may ask there. The Approval Board and the agent's chat always get it."
   },
   {
    "default": "0",

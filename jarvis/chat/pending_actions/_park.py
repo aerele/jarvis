@@ -85,6 +85,10 @@ def snapshot_targets(tool: str, args: dict) -> list[list]:
 def _check_single_flight(conversation: str, owner_user: str, legacy_pending) -> list[str]:
 	"""Refuse a second live chat card here; returns the names the supersede hook
 	retired (settled after the commit)."""
+	from jarvis.agents import task_changes
+
+	if task_changes.room(conversation) == "open":
+		return []  # an agent step of a routine: its changes are answered together (``task_changes``)
 	superseded = []
 	live = frappe.db.sql(
 		"SELECT * FROM `tabJarvis Pending Action` WHERE conversation=%(c)s AND kind='chat'"

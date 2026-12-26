@@ -23,8 +23,9 @@ computer is allowed, what the run waits for, the deadline and the answer.
   plain words, the waiting card is cancelled (a late Pay clicks nothing) and the box is closed.
 * What the agent turn may do. It is a chat turn like any other: every change it makes goes to a card
   for the owner (no auto mode, no armed macro, no skill run), unless the agent's own rules say it may.
-  Nothing here approves, applies or confirms a change. A change card that is still open when the
-  turn ends stays in the chat for the owner, and the run says so.
+  Nothing here approves, applies or confirms a change. The changes that are still open when the turn
+  ends become one question of the run (``task_changes``); a card that is answered on its own page (a
+  new routine) stays in the chat, and the run says so.
 * ``kind="ask"`` (``agent.ask``): the turn is a teamwork ask (``teamwork.open_ask``): a ``Jarvis Agent
   Ask`` row (asker: this run) and a one-turn answering chat, read only by the chat's marker, so every
   rule of an agent asking an agent holds (one hop, read tools, closed and dropped once answered). The
@@ -315,6 +316,10 @@ def _again(ctx, found, agent) -> dict:
 	if found.status == "answered":
 		# the "waiting" row of the run view is replaced by this step's own result row
 		frappe.db.delete(RUN_STEP, {"run": ctx.run, "step_no": ctx.step_no, "status": "waiting"})
+		if found.kind == "task":
+			from jarvis.agents import task_changes
+
+			task_changes.ask_open(ctx, found, name)  # the changes still open: one question, then on
 		return json.loads(found.result_json or "{}")
 	if found.status == "started" and found.conversation:
 		# a retry of a run that stopped waiting: wait for the SAME turn, never start another
@@ -434,12 +439,21 @@ def _schema_of(row) -> dict | None:
 
 
 def _open_changes(conversation: str, person: str | None) -> int:
-	"""How many change cards of the owner still wait in the task's chat."""
+	"""How many cards that are answered on their own (not with the run) still wait in the task's chat."""
+	from jarvis.agents import task_changes
+
 	if not person:
 		return 0
 	return cint(
 		frappe.db.count(
-			PENDING, {"kind": "chat", "status": "Pending", "conversation": conversation, "owner_user": person}
+			PENDING,
+			{
+				"kind": "chat",
+				"status": "Pending",
+				"conversation": conversation,
+				"owner_user": person,
+				"tool": ["in", task_changes.OWN_CARD],
+			},
 		)
 	)
 

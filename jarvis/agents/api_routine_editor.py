@@ -65,6 +65,7 @@ def save_routine_steps(
 	title: str,
 	steps: list | str,
 	ask_first: int | str | bool = 0,
+	ask_on_telegram: int | str | bool | None = None,
 ) -> dict:
 	"""Save the name, the steps and "Ask me first" together. ``data``: EditorDTO plus ``saved`` and
 	``problems``. Steps the engine refuses are an answer, not an error: ``saved`` is 0, nothing is
@@ -83,6 +84,9 @@ def save_routine_steps(
 		"steps": _rows(steps),
 		"ask_first": int(api_routines._truthy(ask_first)),
 	}
+	if ask_on_telegram is not None:
+		# Only where it asks: it never changes what the routine does, so it does not switch it off.
+		values["ask_on_telegram"] = int(api_routines._truthy(ask_on_telegram))
 	from jarvis.chat import txn
 
 	# The lock order of ``set_routine_start``: the routine row first, then its runs.
@@ -179,6 +183,7 @@ def save_routine_proposal(
 	title: str,
 	steps: list | str,
 	ask_first: int | str | bool = 0,
+	ask_on_telegram: int | str | bool | None = None,
 ) -> dict:
 	"""Make the proposed routine, switched off, with the page's name, steps and "Ask me first",
 	and mark the proposal used, in one transaction. ``data``: as ``save_routine_steps`` (refused
@@ -187,7 +192,7 @@ def save_routine_proposal(
 	from jarvis.agents import routine_proposal
 
 	refuse_in_tool_dispatch()
-	return {"ok": True, "data": routine_proposal.save(proposal, title, steps, ask_first)}
+	return {"ok": True, "data": routine_proposal.save(proposal, title, steps, ask_first, ask_on_telegram)}
 
 
 def problems_of(rows: list[dict], agent: str, owner: str) -> list[dict]:

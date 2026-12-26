@@ -74,6 +74,10 @@ def discard(
 		allowed, _adopt = authorize(row, approver, kind, conversation)
 	if not allowed:
 		return _refusal("not_found", "This confirmation is no longer valid.")
+	from jarvis.agents import task_changes
+
+	if grouped := task_changes.refusal(row):
+		return _refusal("run_card", grouped)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- fresh snapshot before locking
 	if lock_authorizer:
 		lock_authorizer()

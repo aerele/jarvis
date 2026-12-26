@@ -5503,6 +5503,13 @@ def _stamp_file_box_draft(conv: str, data) -> bool:
 	return True
 
 
+def _task_noted(conversation: str | None, tool: str, out: dict) -> dict:
+	"""A change kept in a routine's task chat tells the agent to go on (``task_changes``)."""
+	from jarvis.agents import task_changes
+
+	return out if tool in task_changes.OWN_CARD else task_changes.noted(conversation, out)
+
+
 def _single_flight_error(conversation: str | None = None, owner_user: str | None = None) -> dict:
 	"""F16: a card already waits in this conversation. Cards never expire, so the
 	model must stop until the user answers it. The waiting card is named when it can
@@ -6208,7 +6215,16 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				"call once; if it still fails, tell the user and stop - do not loop.",
 			)
 		if conversation_pending:
-			return _single_flight_error(conv, owner_user)
+			# An agent step of a routine keeps its changes side by side: one card for all at the end.
+			from jarvis.agents import task_changes
+
+			room = task_changes.room(conv, tool)
+			if room == "full":
+				return _error(
+					"ConfirmationPendingError", frappe._(task_changes.FULL).format(task_changes.MAX_CHANGES)
+				)
+			if not room:
+				return _single_flight_error(conv, owner_user)
 		# send_email(recipients_from=...): the bench runs the query and writes one message
 		# per row NOW, so the card shows the real recipients and Confirm sends exactly
 		# them (send_email re-runs the query and refuses a changed list). The model never
@@ -6609,13 +6625,13 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		)
 		if draft_for_model is not None:
 			# A parked draft: the person reads the card, the model gets a short result.
-			return draft_card.short_result(tool, draft_for_model, preview)
+			return _task_noted(conv, tool, draft_card.short_result(tool, draft_for_model, preview))
 		parked = {"status": "pending_confirmation", "preview": model_preview, "tool": tool}
 		if _proposal:
 			from jarvis.agents import routine_proposal
 
 			parked["note"] = routine_proposal.MODEL_NOTE
-		return {"ok": True, "data": parked}
+		return _task_noted(conv, tool, {"ok": True, "data": parked})
 
 	# Read-path telemetry; fast no-op for untracked tools, never raises.
 	t0 = time.perf_counter()

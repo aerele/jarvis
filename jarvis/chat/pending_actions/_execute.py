@@ -132,6 +132,10 @@ def _preflight(row, approver: str, arm: ArmHook | None) -> dict | None:
 	"""Refusals under the row lock; the row stays Pending."""
 	if row.conversation and frappe.db.get_value(CONV, row.conversation, "skip_confirmation"):
 		return _refusal(*_ARMED)
+	from jarvis.agents import task_changes
+
+	if grouped := task_changes.refusal(row):
+		return _refusal("run_card", grouped)
 	if arm:
 		refused = arm.refuse(row)
 		if refused:

@@ -171,7 +171,7 @@ def prompt_of(ctx: StepContext, params: dict, task: str, allow_computer: bool) -
 		parts.append(_("Do not use the computer for this task."))
 	parts.append(
 		_(
-			"Any change you make waits for the owner's approval in this chat. Work on this one task, then answer in one reply."
+			"Make each change this task needs with its tool. Every change is kept, not made: the owner answers all of them on one card after your reply. Do not wait for an answer. Work on this one task, then answer in one reply."
 		)
 	)
 	prompt = "\n\n".join(parts)
