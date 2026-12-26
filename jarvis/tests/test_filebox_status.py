@@ -241,6 +241,7 @@ class TestStatusLadder(_Base):
 		self.assertEqual(row["status"], "draft_created")
 		self.assertEqual(row["result"], "Draft Purchase Invoice PI-1 created")
 		self.assertEqual(row["result_link"], "/app/purchase-invoice/PI-1")
+		self.assertEqual(row["run_failed"], 0)
 
 	def test_draft_created_outranks_a_later_error_and_counts_the_rest(self):
 		conv = self._conv(
@@ -253,6 +254,8 @@ class TestStatusLadder(_Base):
 		self.assertEqual(
 			row["result"], "Draft Purchase Invoice PI-1 created and 2 more · ended with an error"
 		)
+		# #2788: the page needs the flag to stop showing this row as a clean green draft.
+		self.assertEqual(row["run_failed"], 1)
 
 	def test_failed_on_a_reply_error(self):
 		conv = self._conv()

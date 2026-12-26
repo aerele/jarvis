@@ -110,6 +110,17 @@ describe("fileboxStatus", () => {
 		);
 	});
 
+	it("never shows green for a drafted run that failed (#2788)", () => {
+		expect(statusBadge({ status: "draft_created", run_failed: 1 })).toEqual({
+			label: "Drafted, run failed",
+			theme: "orange",
+		});
+		// the flag reads only on a drafted row, and a moved-on draft keeps its own badge
+		expect(statusBadge({ status: "failed", run_failed: 1 }).label).toBe("Failed");
+		const submitted = { status: "draft_created", run_failed: 1, result_state: "submitted" };
+		expect(statusBadge(submitted).label).toBe("Submitted");
+	});
+
 	it("offers Re-run only for failed / no_draft / duplicate (AC8)", () => {
 		expect(canRerun({ status: "failed", is_owner: true })).toBe(true);
 		expect(canRerun({ status: "no_draft", is_owner: true })).toBe(true);

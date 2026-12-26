@@ -55,6 +55,10 @@ export function statusBadge(row) {
 	if (status === "draft_created" && DRAFT_STATE_BADGE[row.result_state]) {
 		return DRAFT_STATE_BADGE[row.result_state];
 	}
+	// A draft exists but the run did not finish (server `run_failed`, #2788): never green.
+	if (status === "draft_created" && row.run_failed) {
+		return { label: "Drafted, run failed", theme: "orange" };
+	}
 	return STATUS_BADGE[status] || { label: status, theme: "gray" };
 }
 
