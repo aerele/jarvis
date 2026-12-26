@@ -1717,6 +1717,7 @@ def post_subscription_connect(
 	model: str,
 	base_url: str,
 	installed_apps: list[str] | None = None,
+	idempotency_key: str | None = None,
 ) -> dict:
 	"""POST one combined subscription-connect to admin's
 	``api.tenant.subscription_connect``.
@@ -1747,6 +1748,13 @@ def post_subscription_connect(
 	kwarg Frappe's whitelist handler does not declare is silently dropped, so
 	sending them would be dead weight, not a hidden bug.
 
+	``idempotency_key``: opaque, one per Apply attempt (the same key is reused
+	only when that attempt is retried after a lost response). Admin resolves a
+	repeat of the same key to the operation it already created instead of
+	connecting the subscription and restarting the container a second time.
+	Omitted when None or empty, exactly as before; an older admin ignores the
+	extra field.
+
 	Timeout is 240s - strictly above the admin->fleet leg's own 210s budget
 	(same each-layer-exceeds-the-one-below rule as PR#826): this outer
 	bench->admin leg must never hang up on an apply admin is still driving.
@@ -1766,18 +1774,17 @@ def post_subscription_connect(
 		gap between the jarvis and admin legs) checks ``is_method_not_found``
 		on a caught ``AdminValidationError``.
 	"""
-	return _post(
-		path=_m("api.tenant.subscription_connect"),
-		body={
-			"provider": provider,
-			"blob": blob,
-			"llm_provider": llm_provider,
-			"model": model,
-			"base_url": base_url,
-			"installed_apps": installed_apps if installed_apps is not None else frappe.get_installed_apps(),
-		},
-		timeout_s=240,
-	)
+	body = {
+		"provider": provider,
+		"blob": blob,
+		"llm_provider": llm_provider,
+		"model": model,
+		"base_url": base_url,
+		"installed_apps": installed_apps if installed_apps is not None else frappe.get_installed_apps(),
+	}
+	if idempotency_key:
+		body["idempotency_key"] = idempotency_key
+	return _post(path=_m("api.tenant.subscription_connect"), body=body, timeout_s=240)
 
 
 def post_subscription_handover(

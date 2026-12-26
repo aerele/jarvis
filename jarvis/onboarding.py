@@ -151,6 +151,8 @@ def write_connection(data: dict) -> str | None:
 	from jarvis.chat import runtime_profile
 
 	# Serialize authority receipt, connection, and profile as one DB transaction.
+	# The db_set calls below stay plain on purpose: this lock is already held, and they
+	# must land or fail together, so _write_settings_fields' skip/replay does not fit.
 	frappe.db.get_singles_dict("Jarvis Settings", for_update=True)
 	s = frappe.get_single("Jarvis Settings")
 	profile = getattr(data, "runtime_profile", None)
@@ -1274,6 +1276,8 @@ def apply_local_disconnect(settings) -> None:
 	same values.
 	"""
 	_clear_llm_secrets(settings)
+	# Plain db_set, not _write_settings_fields: a replay would roll back the secret
+	# deletions above and leave a row that looks disconnected while __Auth keeps the keys.
 	for field, value in _DISCONNECTED_LLM_FIELDS.items():
 		settings.db_set(field, value, update_modified=False)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before cache bust
@@ -2070,6 +2074,8 @@ def _land_reconnect(data: dict) -> dict:
 	# (review plan 04 P0-5).
 	from jarvis import tenant_authority
 
+	# Plain db_set inside clear() on purpose: a silently lost clear would strand the
+	# reconnect as "older", so a write race must fail the request, not be skipped.
 	tenant_authority.clear(frappe.get_single("Jarvis Settings"))
 	write_connection(
 		{
@@ -2589,6 +2595,8 @@ def _disconnect_agent_transport(settings, reconnect_llm: bool = False) -> None:
 	from jarvis.account import _bust_chat_gate
 	from jarvis.chat.device import clear_credentials
 
+	# A multi-step teardown that must land or fail as one, so these writes stay plain
+	# db_set rather than _write_settings_fields (which may skip or replay one write).
 	settings.db_set("agent_url", "")
 	clear_settings_password(settings, "agent_token")
 	# The rebuilt container is a new authority generation; forget the accepted

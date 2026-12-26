@@ -183,6 +183,60 @@ class TestSaveLlmPool(_RT3SettingsTestCase):
 		s = frappe.get_single("Jarvis Settings")
 		self.assertEqual(int(s.proxy_active or 0), 0)
 
+	def test_direct_subscription_connect_carries_the_apply_attempts_key(self):
+		"""A retried Apply must resolve to the operation admin already made, so the
+		key the SPA sent has to reach subscription_connect - it used to stop at
+		the save, the same gap the api-key leg had."""
+		with patch(
+			"jarvis.admin_client.post_subscription_connect",
+			return_value={"action": "restart", "status": "applied"},
+		) as connect:
+			out = onboarding.save_llm_pool(
+				frappe.as_json(self._lone_subscription_models()),
+				preset=None,
+				routing_mode="failover",
+				idempotency_key="apply-attempt-sub-1",
+			)
+		connect.assert_called_once()
+		self.assertEqual(connect.call_args.kwargs.get("idempotency_key"), "apply-attempt-sub-1")
+		self.assertEqual(out["idempotency_key"], "apply-attempt-sub-1")
+
+	def test_direct_subscription_connect_gets_the_key_the_save_minted(self):
+		with patch(
+			"jarvis.admin_client.post_subscription_connect",
+			return_value={"action": "restart", "status": "applied"},
+		) as connect:
+			out = onboarding.save_llm_pool(
+				frappe.as_json(self._lone_subscription_models()), preset=None, routing_mode="failover"
+			)
+		minted = out["idempotency_key"]
+		self.assertTrue(minted)
+		self.assertEqual(connect.call_args.kwargs.get("idempotency_key"), minted)
+
+	def test_deploy_window_fallback_keeps_the_key_on_the_creds_call(self):
+		"""An admin without subscription_connect yet gets the old two-call sequence;
+		the render call is the one that restarts the container, so it keeps the key."""
+		from jarvis import admin_client
+
+		missing = admin_client.AdminValidationError("no such whitelisted method")
+		with (
+			patch("jarvis.admin_client.post_subscription_connect", side_effect=missing),
+			patch("jarvis.admin_client.is_method_not_found", return_value=True),
+			patch("jarvis.admin_client.post_push_oauth_blob"),
+			patch(
+				"jarvis.admin_client.post_update_llm_creds",
+				return_value={"action": "restart", "status": "applied"},
+			) as creds,
+		):
+			onboarding.save_llm_pool(
+				frappe.as_json(self._lone_subscription_models()),
+				preset=None,
+				routing_mode="failover",
+				idempotency_key="apply-attempt-sub-2",
+			)
+		creds.assert_called_once()
+		self.assertEqual(creds.call_args.kwargs.get("idempotency_key"), "apply-attempt-sub-2")
+
 	def test_lone_direct_subscription_resolves_its_own_agent_provider(self):
 		"""jarvis#755 critical fix: turn_handler's provider resolution used to
 		gate on ``llm_auth_mode == "oauth"`` only, so every message from a
@@ -751,6 +805,25 @@ class TestPostUpdateLlmCredsIdempotencyKey(_RT3SettingsTestCase):
 	def _body(self, **kw):
 		with patch("jarvis.admin_client._post", return_value={}) as post:
 			admin_client.post_update_llm_creds(provider="openai", model="m", base_url="", api_key="sk", **kw)
+		return post.call_args.kwargs["body"]
+
+	def test_the_key_is_sent_when_given(self):
+		self.assertEqual(self._body(idempotency_key="apply-1")["idempotency_key"], "apply-1")
+
+	def test_no_key_key_when_absent_or_empty(self):
+		self.assertNotIn("idempotency_key", self._body())
+		self.assertNotIn("idempotency_key", self._body(idempotency_key=""))
+
+
+class TestPostSubscriptionConnectIdempotencyKey(_RT3SettingsTestCase):
+	"""The wire body: the key rides only when there is one, so every caller that
+	has none sends exactly what it always did."""
+
+	def _body(self, **kw):
+		with patch("jarvis.admin_client._post", return_value={}) as post:
+			admin_client.post_subscription_connect(
+				"openai", {"type": "oauth"}, "OpenAI", model="gpt-5.5", base_url="", **kw
+			)
 		return post.call_args.kwargs["body"]
 
 	def test_the_key_is_sent_when_given(self):

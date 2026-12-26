@@ -1155,8 +1155,12 @@ class JarvisSettings(Document):
 		provider, direct_blob = _direct_subscription_blob(self)
 		admin_client.post_push_oauth_blob(provider, direct_blob)
 
-	def _sync_subscription_connect_restart(self) -> dict:
+	def _sync_subscription_connect_restart(self, idempotency_key: str | None = None) -> dict:
 		"""The subscription leg of the "restart" action's admin call.
+
+		``idempotency_key`` is the Apply attempt's key (see ``save_llm_pool``): it
+		rides on whichever admin call this makes, so a retried Apply resolves to the
+		operation admin already made instead of connecting the subscription twice.
 
 		Single call (``admin_client.post_subscription_connect``) to admin's
 		``api.tenant.subscription_connect``, which folds together what used to
@@ -1213,6 +1217,7 @@ class JarvisSettings(Document):
 					llm_provider,
 					model=self.llm_model or "",
 					base_url=self.llm_base_url or "",
+					**_idempotency_kwarg(idempotency_key),
 				)
 				or {}
 			)
@@ -1227,6 +1232,7 @@ class JarvisSettings(Document):
 					base_url=self.llm_base_url or "",
 					api_key=self._resolve_llm_secret_for_push(),
 					auth_mode=creds_wire_auth_mode(self.llm_auth_mode),
+					**_idempotency_kwarg(idempotency_key),
 				)
 				or {}
 			)
@@ -1940,7 +1946,9 @@ class JarvisSettings(Document):
 					# complete_paste_signin BEFORE this job ever runs), the unified
 					# table's oauth_blob just sits in subscription_accounts until
 					# something pushes it. See _sync_subscription_connect_restart.
-					result = self._sync_subscription_connect_restart() or {}
+					result = (
+						self._sync_subscription_connect_restart(**_idempotency_kwarg(idempotency_key)) or {}
+					)
 				else:
 					# In api_key mode the container reads the credential from this
 					# very push.
