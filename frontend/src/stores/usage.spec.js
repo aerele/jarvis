@@ -10,6 +10,7 @@ const reading = () => ({
 	limit_period: "Weekly",
 	period_tokens: 400000,
 	total_tokens: 4200000,
+	total_tokens_at_reset: 0,
 });
 
 beforeEach(() => {

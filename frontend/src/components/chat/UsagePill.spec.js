@@ -55,6 +55,15 @@ describe("UsagePill", () => {
 		expect(pill.classes()).toContain("jv-usage-full");
 	});
 
+	it("an all-time cap that was reset shows both the new count and the total", () => {
+		const w = mount(UsagePill, {
+			props: { usage: weekly({ limit_period: "All time", total_tokens_at_reset: 4000000 }) },
+		});
+		expect(w.text()).toContain("Since last reset");
+		expect(w.text()).toContain("200k of 1M");
+		expect(w.text()).toContain("4.2M");
+	});
+
 	it("popover shows the window, the reset and the all-time total", () => {
 		const w = mount(UsagePill, { props: { usage: weekly({ period_tokens: 820000 }) } });
 		const text = w.text();

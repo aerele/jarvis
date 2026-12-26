@@ -35,12 +35,22 @@ export const LIMIT_PERIOD_OPTIONS = [
 const WINDOW_LABEL = { Daily: "today", Weekly: "this week", Monthly: "this month" };
 
 /** What a token cap is measured against, from a measured-usage / admin row:
- * the cumulative total for an all-time cap, else the current window's
- * `period_tokens` (already 0 server-side when the window has rolled). */
+ * the total since the last admin reset for an all-time cap, else the current
+ * window's `period_tokens` (already 0 server-side when the window has rolled). */
 export function limitWindow(row) {
 	const label = WINDOW_LABEL[row && row.limit_period];
-	if (!label) return { used: Number((row && row.total_tokens) || 0), label: "all time" };
-	return { used: Number(row.period_tokens || 0), label };
+	if (label) return { used: Number(row.period_tokens || 0), label };
+	const total = Number((row && row.total_tokens) || 0);
+	const atReset = Number((row && row.total_tokens_at_reset) || 0);
+	if (!atReset) return { used: total, label: "all time" };
+	return { used: Math.max(0, total - atReset), label: "since last reset" };
+}
+
+/** The lifetime total, for beside a cap that no longer counts all of it; "" when it does. */
+export function allTimeText(row) {
+	return limitWindow(row).label === "since last reset"
+		? `${fmtTokens(row.total_tokens)} all time`
+		: "";
 }
 
 const WINDOW_RESET = { Daily: "midnight", Weekly: "Sunday", Monthly: "the 1st" };

@@ -178,9 +178,6 @@ const PlanBillingPane = defineAsyncComponent(() =>
 	import("@/components/settings/PlanBillingPane.vue")
 );
 const AiModelsPane = defineAsyncComponent(() => import("@/components/settings/AiModelsPane.vue"));
-const UsageAdminPane = defineAsyncComponent(() =>
-	import("@/components/settings/UsageAdminPane.vue")
-);
 const BrandingPane = defineAsyncComponent(() => import("@/components/settings/BrandingPane.vue"));
 const PdfTemplatesPane = defineAsyncComponent(() =>
 	import("@/components/settings/PdfTemplatesPane.vue")
@@ -225,7 +222,6 @@ const PANES = {
 	aimodels: AiModelsPane,
 	branding: BrandingPane,
 	pdftemplates: PdfTemplatesPane,
-	usageadmin: UsageAdminPane,
 };
 
 // Rail labels live here; the header title and description each pane shows are
@@ -257,7 +253,6 @@ const NAV = [
 		name: "Administration",
 		gate: () => isAdmin,
 		items: [
-			{ key: "usageadmin", label: __("User usage"), icon: "users" },
 			{ key: "sharedchats", label: __("Shared chats"), icon: "share-2" },
 			// A page, not a pane: it needs the width of the whole window, so the entry closes
 			// this dialog and navigates (see go()).
@@ -291,7 +286,7 @@ const confirmOpen = computed(() => confirmState.value !== null);
 // SETTINGS_DEEP_LINK_KEYS, which must keep "billing" for the ?settings=
 // deep link to reach this alias at all: remove an entry here or there only
 // together.
-const LEGACY_SECTION_ALIASES = { billing: "usage" };
+const LEGACY_SECTION_ALIASES = { billing: "usage", usageadmin: "usage" };
 
 // A section requested by a user without the role for its group (group gate)
 // falls back to General.
