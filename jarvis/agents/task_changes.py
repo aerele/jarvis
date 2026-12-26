@@ -166,32 +166,44 @@ def _shown(row, args: dict | None) -> tuple[dict, bool, dict]:
 	call); secrets are hidden at any depth; what the call's own card warned about stays on it."""
 	card = frappe.parse_json(row.card) if isinstance(row.card, str) else row.card
 	card = card if isinstance(card, dict) else {}
-	title = card.get("title") or row.summary or row.tool
+	title, hidden_more = card.get("title") or row.summary or row.tool, False
 	if args is None:
 		return {"change": title}, True, {}
-	values, where = {k: v for k, v in args.items() if k != "why"}, {}
+	values, where, own = {k: v for k, v in args.items() if k != "why"}, {}, {}
 	if row.tool == "call_connector":
 		inner = args.get("args") if isinstance(args.get("args"), dict) else {}
 		app = card.get("connector_label") or args.get("connector") or ""
 		where = {"app": app}
 		if inner.get("owner") and inner.get("repo"):
 			where["target"] = f"{inner['owner']}/{inner['repo']}"
-		values = {_("App action"): f"{args.get('connector')}: {args.get('action')}", **inner}
+		own = {_("App action"): f"{args.get('connector')}: {args.get('action')}"}
+		values = inner
 	elif row.tool in ("create_doc", "update_doc") and not _is_bulk(args):
 		inner = args.get("values") if row.tool == "create_doc" else args.get("changes")
 		if isinstance(inner, dict):
 			what = _("Create {0}") if row.tool == "create_doc" else _("Change {0} {1}")
 			title = what.format(args.get("doctype"), args.get("name"))
-			values, where = inner, {"app": "ERPNext", "target": args.get("doctype") or ""}
+			where = {"app": "ERPNext", "target": args.get("doctype") or ""}
+			# What the call says besides the record's own values (``mapped_from`` ...) is shown too.
+			skip = ("doctype", "name", "values" if row.tool == "create_doc" else "changes", "why")
+			more = {k: v for k, v in args.items() if k not in skip and v not in (None, "", [], {})}
+			own, hidden_more = _masked(more, args.get("doctype"))
+			values = inner
 	shown, hidden = _masked(values, args.get("doctype"))
 	warnings, plain = _warnings(card)
 	out = {"change": title}
 	if warnings:
 		out[_("Warning")] = " ".join(warnings)
+	out.update({k: v for k, v in own.items() if k not in out})
+	clash = any(k in out for k in shown)
 	for key, value in shown.items():
-		# A field may be called like one of the card's own lines: it never replaces that line.
-		out[key if key not in out else _("Field {0}").format(key)] = value
-	return out, hidden or not plain or not _telegram_kind(row.tool, args), where
+		# A value may be called like one of the card's own lines: it never replaces that line, and such
+		# a call is only approved in Jarvis.
+		while key in out:
+			key = _("Field {0}").format(key)
+		out[key] = value
+	partial = hidden or hidden_more or clash or not plain or not _telegram_kind(row.tool, args)
+	return out, partial, where
 
 
 def _telegram_kind(tool: str, args: dict) -> bool:
@@ -236,17 +248,17 @@ def _masked(values: dict, doctype: str | None) -> tuple[dict, bool]:
 	"""``values`` with every secret hidden, at any depth, and whether one was."""
 	from jarvis.connectors import secret_scrub
 
-	secret = _password_fields(doctype)
-
-	def walk(node):
+	def walk(node, secret):
 		if isinstance(node, dict):
+			if isinstance(node.get("doctype"), str):  # one record of a list names its own type
+				secret = secret | _password_fields(node["doctype"])
 			return {
-				k: MASKED if v and (k in secret or secret_scrub.is_secret_key(k)) else walk(v)
+				k: MASKED if v and (k in secret or secret_scrub.is_secret_key(k)) else walk(v, secret)
 				for k, v in node.items()
 			}
-		return [walk(v) for v in node] if isinstance(node, list | tuple) else node
+		return [walk(v, secret) for v in node] if isinstance(node, list | tuple) else node
 
-	hidden, count = secret_scrub.scrub_counted(walk(values))
+	hidden, count = secret_scrub.scrub_counted(walk(values, _password_fields(doctype)))
 	return hidden, bool(count) or MASKED in frappe.as_json(hidden)
 
 
@@ -401,17 +413,38 @@ def _gates(run: str) -> list[dict]:
 
 
 def close_run(run: str) -> None:
-	"""The run ended: every change of its questions that is still open is cancelled. Inside the caller's
-	transaction."""
-	close_open(_gates(run))
+	"""The run ended: every change of it that is still open is cancelled, also one the agent asked for
+	before the run came back with the question. Inside the caller's transaction."""
+	names = {e.get("card") for gate in _gates(run) for e in gate.get("items") or []}
+	chats = frappe.get_all(  # system context: the task chats of this run
+		TASK, filters={"run": run, "kind": "task", "conversation": ["is", "set"]}, pluck="conversation"
+	)
+	if chats:
+		names |= set(
+			frappe.get_all(  # system context: the cards of those chats
+				PENDING,
+				filters={
+					"conversation": ["in", chats],
+					"kind": "chat",
+					"status": "Pending",
+					"tool": ["not in", OWN_CARD],
+				},
+				pluck="name",
+			)
+		)
+	_close(names)
 
 
 def close_open(gates: list[dict], *, discarded: bool = False) -> None:
+	_close({e.get("card") for gate in gates for e in gate.get("items") or []}, discarded=discarded)
+
+
+def _close(names: set, *, discarded: bool = False) -> None:
 	from jarvis.chat.pending_actions import _transition
 	from jarvis.chat.pending_actions._store import CANCELLED, DISCARDED
 	from jarvis.chat.pending_actions._store import PENDING as WAITS
 
-	names = [e["card"] for gate in gates for e in gate.get("items") or [] if e.get("card")]
+	names = [n for n in names if n]
 	if not names:
 		return
 	still = frappe.get_all(  # system context: the cards of this run

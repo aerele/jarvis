@@ -14,6 +14,7 @@ from jarvis.agents import steps as S
 from jarvis.chat import approvals_api, pending_actions
 from jarvis.chat.pending_actions import ConfirmationPendingError
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
+from jarvis.tests.test_agents_abilities import CHANGE, AbilityCase
 from jarvis.tests.test_agents_agent_task import AgentTaskCase
 
 PA = "Jarvis Pending Action"
@@ -83,7 +84,11 @@ class TestOneCard(TaskChangesCase):
 	def test_approve_makes_every_change_and_the_run_goes_on_without_a_new_turn(self):
 		run, request, cards = self.asked("one", "two")
 		self.answer(request)
-		row = self.finish(run)
+		with patch("jarvis.chat.actions_api.enqueue_continuation") as follow_up:
+			row = self.finish(run)
+			for card in cards:
+				pending_actions.settle(card)
+		follow_up.assert_not_called()
 		self.assertEqual(row.status, "completed")
 		self.assertEqual((self.made("one"), self.made("two")), (1, 1))
 		self.assertEqual({self.status(c) for c in cards}, {"Executed"})
@@ -126,6 +131,38 @@ class TestOneCard(TaskChangesCase):
 		self.assertEqual(frappe.db.get_value(APPROVAL, request, "apply_status"), "Failed")
 
 
+class TestAppChange(TaskChangesCase):
+	def setUp(self):
+		super().setUp()
+		AbilityCase.connector_with_flags(self, "afapps")
+		self.worker = self.make_agent(
+			agent_name="App worker",
+			tools_json="[]",
+			ability_level=CHANGE,
+			enabled=1,
+			apps=[{"app_key": "afapps"}],
+		)
+		self.forget_budget(self.worker.name)
+
+	def test_an_app_change_runs_once_with_the_sealed_call_and_shows_its_why(self):
+		run = self.park()
+		inner = {"owner": "aerele", "repo": "jarvis", "body": "Copy of #12"}
+		args = {"connector": "afapps", "action": "create_issue", "args": inner, "why": "It is a copy of #12."}
+		card = self.change(run, "Create issue", "call_connector", args)
+		self.end_turn(run)
+		runner.execute(run)
+		request = self.run_row(run).approval_request
+		with _as(OWNER):
+			shown = routine_card.of_request(request)
+		self.assertEqual((shown["target"], shown["changes"][0]["why"]), ("aerele/jarvis", args["why"]))
+		self.answer(request)
+		with patch("jarvis.connectors.broker._execute", return_value={"content": []}) as sent:
+			self.finish(run)
+		self.assertEqual(self.status(card), "Executed", frappe.db.get_value(PA, card, "reason"))
+		sent.assert_called_once()
+		self.assertEqual(sent.call_args.args[1:3], ("create_issue", inner), "the why never leaves the site")
+
+
 class TestClosed(TaskChangesCase):
 	def test_every_other_end_of_the_run_cancels_the_changes(self):
 		# the break: an old change that can still be confirmed after its run ended
@@ -149,6 +186,15 @@ class TestClosed(TaskChangesCase):
 				self.assertEqual({self.status(c) for c in cards}, {"Cancelled"})
 				self.assertEqual(self.made("one"), 0)
 
+	def test_an_early_failure_of_the_run_cancels_the_changes_nobody_was_asked_about(self):
+		run = self.park()
+		card = self.change(run, "one")
+		self.end_turn(run)
+		with patch("jarvis.agents.task_changes.ask_open", side_effect=RuntimeError("boom")):
+			runner.execute(run)
+		self.assertEqual(self.run_row(run).status, "failed")
+		self.assertEqual(self.status(card), "Cancelled")
+
 	def test_a_change_of_the_card_cannot_be_answered_alone(self):
 		run, request, cards = self.asked("one", "two")
 		with _as(OWNER):
@@ -160,8 +206,12 @@ class TestClosed(TaskChangesCase):
 
 	def test_only_the_owner_reads_and_answers_the_card(self):
 		run, request, cards = self.asked("one")
+		chat = self.task_row(run).conversation
+		with _as(OWNER):
+			self.assertEqual(routine_card.of_chat(chat)["request"], request)
 		with _as(OTHER):
 			self.assertIsNone(routine_card.of_request(request))
+			self.assertIsNone(routine_card.of_chat(chat))
 			with self.assertRaises(frappe.PermissionError):
 				approvals_api.decide(request, "Approve", 1)
 		self.assertEqual(self.made("one"), 0)
@@ -256,6 +306,26 @@ class TestWhatTheCardShows(TaskChangesCase):
 		item = self.shown("call_connector", args)
 		self.assertNotIn("abc123secret", frappe.as_json(item))
 		self.assertTrue(item["partial"])
+
+	def test_no_name_in_the_call_can_push_out_a_line_of_the_card(self):
+		inner = {"App action": "x: read", "change": "a", "Field change": "b", "Field App action": "c"}
+		item = self.shown("call_connector", {"connector": "github", "action": "drop", "args": inner})
+		self.assertEqual(item["shown"]["App action"], "github: drop")
+		self.assertEqual(len(item["shown"]), 6, "every value is still shown")
+		self.assertTrue(item["partial"])
+
+	def test_what_the_call_says_besides_the_values_is_shown(self):
+		args = {"doctype": "ToDo", "values": {"description": "x"}, "mapped_from": {"name": "SO-1"}}
+		self.assertEqual(self.shown("create_doc", args)["shown"]["mapped_from"], {"name": "SO-1"})
+
+	def test_a_password_field_in_a_list_of_records_is_hidden(self):
+		docs = [{"doctype": "Email Account", "values": {"password": "hunter-two-x"}}]
+		with patch.object(
+			task_changes, "_password_fields", side_effect=lambda d: {"pin"} if d == "T" else set()
+		):
+			item = self.shown("create_doc", {"docs": [*docs, {"doctype": "T", "values": {"pin": "4711-zz"}}]})
+		self.assertNotIn("hunter-two-x", frappe.as_json(item))
+		self.assertNotIn("4711-zz", frappe.as_json(item))
 
 	def test_only_plain_single_changes_may_be_approved_on_telegram(self):
 		todo = {"doctype": "ToDo", "values": {"description": "x"}}

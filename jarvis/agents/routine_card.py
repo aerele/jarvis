@@ -16,7 +16,17 @@ from jarvis.agents import steps as S
 from jarvis.agents.steps import plan
 
 RUN = "Jarvis Routine Run"
-RUN_FIELDS = ["name", "routine", "run_user", "status", "state_json", "exceptions_json", "started_at", "error"]
+RUN_FIELDS = [
+	"name",
+	"routine",
+	"run_user",
+	"status",
+	"state_json",
+	"exceptions_json",
+	"started_at",
+	"error",
+	"trigger",
+]
 MAX_SHOWN = 100
 LIVE = ("queued", "running", "waiting_agent", "waiting_approval")
 
@@ -84,6 +94,8 @@ def _card(row, run, state: dict, gate: dict) -> dict:
 		"agent_name": frappe.db.get_value("Jarvis User Agent", agent, "agent_name") or "",
 		"chat": _chat_of(run.name) if task else "",
 		"started_at": str(run.started_at or ""),
+		"scheduled": int(run.trigger == "schedule"),
+		"noun": "email" if items and all(e.get("tool") == "send_email" for e in items) else "change",
 		"status": row.status,
 		# Pending and the run waits: the one state in which it can be answered.
 		"open": int(row.status == "Pending" and run.status == "waiting_approval"),

@@ -1038,7 +1038,7 @@ def _last_runs(names: list, user: str) -> dict:
 	# system context: the caller's own runs only (run_user = session user)
 	rows = (
 		frappe.qb.from_(run)
-		.select(run.name, run.routine, run.status, run.finished_at, run.trigger)
+		.select(run.name, run.routine, run.status, run.finished_at, run.trigger, run.approval_request)
 		.where(run.routine.isin(names) & (run.run_user == user))
 		.orderby(run.creation, order=frappe.qb.desc)
 		.run(as_dict=True)
@@ -1048,7 +1048,13 @@ def _last_runs(names: list, user: str) -> dict:
 		# ``trigger`` tells a test run ("dry_run") from a real one.
 		last.setdefault(
 			r.routine,
-			{"name": r.name, "status": r.status, "finished_at": r.finished_at, "trigger": r.trigger},
+			{
+				"name": r.name,
+				"status": r.status,
+				"finished_at": r.finished_at,
+				"trigger": r.trigger,
+				"approval_request": r.approval_request or "",
+			},
 		)
 	return last
 

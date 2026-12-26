@@ -958,6 +958,8 @@ def _conversation_history(doc, limit=0, before=0, refresh=None, after=0):
 			"auto_mode": frappe.utils.cint(doc.get("auto_mode")),
 			# A File Box file's chat: the SPA shows what it waits on (filebox.open_waits).
 			"file_box": frappe.utils.cint(doc.get("file_box")),
+			# The chat of an agent step of a routine: its changes are answered on the run's one card.
+			"routine_task": int(bool(doc.get("routine_task"))),
 			"last_active_at": doc.last_active_at,
 		},
 		**page,
