@@ -1197,12 +1197,18 @@ def _extract_page_updates(note, entities, suggested, existing) -> list | None:
 		# is written in English (translating the source) or in the source's
 		# own language, per Jarvis Settings.
 		system = _INGEST_SYSTEM + "\n\n" + knowledge_language.language_directive()
+		note_owner = (getattr(note, "owner", "") or "").strip()
+		eff_user = note_owner if (note_owner and note_owner not in ("Administrator", "Guest")) else ""
 		raw = voice.openrouter_complete(
 			[
 				{"role": "system", "content": system},
 				{"role": "user", "content": user_prompt},
 			],
 			max_tokens=4000,
+			usage_feature="wiki_ingest",
+			usage_user=eff_user,
+			usage_scope="user" if eff_user else "workspace",
+			conversation=(getattr(note, "conversation", "") or "").strip(),
 		)
 	except Exception:
 		frappe.log_error(title="wiki: ingest extraction failed", message=frappe.get_traceback())
