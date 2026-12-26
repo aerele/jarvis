@@ -289,5 +289,11 @@ class TestContextCarriesUsage(_UsageTestBase):
 		out = get_conversation_context(conv)
 		self.assertEqual(
 			out["usage"],
-			{"monthly_token_limit": 100, "limit_period": "Daily", "period_tokens": 40, "total_tokens": 900},
+			{
+				"monthly_token_limit": 100,
+				"limit_period": "Daily",
+				"period_tokens": 40,
+				"total_tokens": 900,
+				"total_tokens_at_reset": 0,
+			},
 		)
