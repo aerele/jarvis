@@ -1501,3 +1501,33 @@ describe("AgentSettingsDialog teammates", () => {
 		expect(w.find("[data-teammate]").exists()).toBe(false);
 	});
 });
+
+describe("AgentSettingsDialog Telegram changes", () => {
+	const withChanges = (telegram = {}) =>
+		agent({
+			telegram: {
+				enabled: true,
+				bot_username: "f0_bot",
+				linked: true,
+				token_set: true,
+				changes: false,
+				changes_offered: true,
+				...telegram,
+			},
+		});
+	const row = (w) => w.find("[data-section='telegram'] [data-changes-switch] .toggle");
+
+	it("is shown only while the site offers it, and saves telegram_changes", async () => {
+		const hidden = await mountAt("telegram", {
+			agent: withChanges({ changes_offered: false }),
+		});
+		expect(hidden.find("[data-changes-row]").exists()).toBe(false);
+		api.updateAgent.mockResolvedValue(withChanges({ changes: true }));
+		const w = await mountAt("telegram", { agent: withChanges() });
+		expect(w.find("[data-changes-row]").text()).toContain("Approve changes on Telegram");
+		await row(w).setValue(true);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { telegram_changes: 1 });
+	});
+});

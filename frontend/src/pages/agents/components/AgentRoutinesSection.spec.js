@@ -801,3 +801,23 @@ describe("Go live reads the routines again", () => {
 		expect(w.text()).not.toContain("Try it before it runs");
 	});
 });
+
+describe("AgentRoutinesSection: a run that waits for an answer", () => {
+	it("Review takes the place of the run button and opens the request", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("r1", {
+				enabled: true,
+				last_run: { name: "run1", status: "waiting_approval", approval_request: "AP-9" },
+			}),
+		]);
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", is_owner: true, draft: false } },
+		});
+		await flushPromises();
+		expect(w.find("[data-waiting]").text()).toBe("Waiting for you");
+		expect(w.find("[data-run-now]").exists()).toBe(false);
+		expect(w.find("[data-try-it]").exists()).toBe(false);
+		await w.find("[data-review]").trigger("click");
+		expect(push).toHaveBeenCalledWith({ name: "ApprovalDetail", params: { id: "AP-9" } });
+	});
+});

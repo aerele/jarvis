@@ -99,13 +99,21 @@
 				<div class="min-w-0 flex-1">
 					<div class="truncate text-base text-ink-gray-9">{{ r.title }}</div>
 					<div
+						v-if="waiting(r)"
+						data-waiting
+						class="truncate text-p-sm text-ink-amber-3"
+					>
+						Waiting for you
+					</div>
+					<div
+						v-else
 						class="truncate text-p-sm"
 						:class="failed(r) ? 'text-ink-red-4' : 'text-ink-gray-7'"
 					>
 						{{ failed(r) ? failedLine(r) : statusLine(r) }}
 					</div>
 					<div
-						v-if="mustTry(r)"
+						v-if="mustTry(r) && !waiting(r)"
 						data-try-hint
 						class="truncate text-p-sm text-ink-gray-5"
 					>
@@ -119,7 +127,13 @@
 					@click="copy(r)"
 				/>
 				<Button
-					v-if="r.is_owner"
+					v-if="r.is_owner && waiting(r)"
+					data-review
+					label="Review"
+					@click="review(r)"
+				/>
+				<Button
+					v-else-if="r.is_owner"
 					:data-try-it="tries(r) ? '' : null"
 					:data-run-now="tries(r) ? null : ''"
 					:label="tries(r) ? 'Try it' : 'Run now'"
@@ -428,6 +442,11 @@ function statusLine(r) {
 	// The owner allowed changes that follow outside text to run with no question: say so.
 	return r.apps_by_itself ? `${line}. Acts on its own` : line;
 }
+
+// A routine whose last run waits for an answer: its row says so and Review opens the request.
+const waiting = (r) => r.last_run?.status === "waiting_approval" && !!r.last_run.approval_request;
+const review = (r) =>
+	router.push({ name: "ApprovalDetail", params: { id: r.last_run.approval_request } });
 
 // A routine whose last run failed says so on its row, in red (RunDTO status "failed").
 const failed = (r) => !!r.last_run && r.last_run.status === "failed";

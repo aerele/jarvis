@@ -63,6 +63,7 @@ function harness(initial = "A") {
 		nextTick,
 		clearAgentThread,
 		syncAgentThread,
+		routineChat: { setTask: noop, refresh: noop },
 		conversationLoadFailure,
 		heldNewestSeq,
 		mergeNewestPage,

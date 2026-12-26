@@ -74,6 +74,7 @@ function harness(rows) {
 		streamingRowIsLive,
 		clearAgentThread,
 		syncAgentThread,
+		routineChat: { setTask: noop, refresh: noop },
 		conversationLoadFailure,
 		heldNewestSeq,
 		mergeNewestPage,

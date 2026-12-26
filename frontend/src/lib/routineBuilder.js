@@ -87,10 +87,11 @@ export function fromServer(steps) {
 export const toServer = (steps) =>
 	prepare(steps).map(({ step, label, out, params }) => ({ step, label, out, params }));
 
-export const snapshot = (steps, title, askFirst) =>
+export const snapshot = (steps, title, askFirst, askOnTelegram = false) =>
 	JSON.stringify([
 		title,
 		askFirst ? 1 : 0,
+		askOnTelegram ? 1 : 0,
 		steps.map(({ step, label, out, params }) => [step, label, out, params]),
 	]);
 

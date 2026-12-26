@@ -44,7 +44,9 @@
 					:title="asks ? 'Asks you first' : 'Runs by itself'"
 					:line="
 						asks
-							? 'Nothing changes until you approve'
+							? telegramToo
+								? 'On Jarvis and Telegram'
+								: 'Only on Jarvis'
 							: 'It makes its changes without asking'
 					"
 					:active="selected === 'ask'"
@@ -100,6 +102,8 @@ const props = defineProps({
 	start: { type: Object, required: true },
 	lists: { type: Object, default: null },
 	askFirst: { type: Boolean, default: false },
+	// it asks on Telegram too: the switch is on and the agent's bot can ask there
+	telegramToo: { type: Boolean, default: false },
 	selected: { type: String, default: "" },
 	picking: { type: Number, default: -1 },
 	problems: { type: Object, default: () => ({}) },

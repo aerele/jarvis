@@ -731,6 +731,32 @@
 										{{ botNameLine }}
 									</p>
 								</div>
+								<div
+									v-if="changesOffered"
+									class="flex items-center gap-3 px-4 py-3"
+									data-changes-row
+								>
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-gray-9">
+											Approve changes on Telegram
+										</div>
+										<div class="text-p-sm text-ink-gray-7">
+											You can approve or reject there. A change that is too
+											long for a message opens in Jarvis.
+										</div>
+									</div>
+									<Switch
+										:label="'Approve changes on Telegram'"
+										labelClasses="sr-only"
+										class="!py-0"
+										:modelValue="!!draft.telegram_changes"
+										:disabled="!editable"
+										data-changes-switch
+										@update:modelValue="
+											(v) => (draft.telegram_changes = v ? 1 : 0)
+										"
+									/>
+								</div>
 							</template>
 						</div>
 						<p v-if="draft.telegram_enabled" class="px-1 text-p-sm text-ink-gray-7">
@@ -917,6 +943,7 @@ const FIELDS = [
 	"telegram_enabled",
 	"telegram_bot_token",
 	"telegram_groups",
+	"telegram_changes",
 	"apps",
 	"money_cap",
 	"teammates_mode",
@@ -950,6 +977,7 @@ const TAB_OF = {
 	telegram_enabled: "telegram",
 	telegram_bot_token: "telegram",
 	telegram_groups: "telegram",
+	telegram_changes: "telegram",
 	apps: "abilities",
 	money_cap: "abilities",
 	teammates_mode: "abilities",
@@ -985,6 +1013,7 @@ function fromAgent(a) {
 		// typed by the owner and sent once; the saved token is never read back
 		telegram_bot_token: "",
 		telegram_groups: a.telegram && a.telegram.groups_enabled ? 1 : 0,
+		telegram_changes: a.telegram && a.telegram.changes ? 1 : 0,
 		// the keys of the apps on the agent's list, in its order
 		apps: (a.apps || []).map((x) => x.key),
 		money_cap: Number(a.money_cap) || 0,
@@ -1021,7 +1050,7 @@ function openFresh() {
 	loadModels();
 	loadMyApps();
 	activeKey.value =
-		["computer", "abilities"].includes(props.section) &&
+		["computer", "abilities", "telegram"].includes(props.section) &&
 		tabs.value.some((t) => t.key === props.section)
 			? props.section
 			: "about";
@@ -1132,6 +1161,9 @@ const botNameLine = computed(() => {
 // registered groups by title and can remove one at once (as /group off there).
 const groupsOffered = computed(
 	() => !!(props.agent.telegram && props.agent.telegram.groups_offered)
+);
+const changesOffered = computed(
+	() => !!(props.agent.telegram && props.agent.telegram.changes_offered)
 );
 const removed = ref([]);
 const groupRows = computed(() =>

@@ -1812,6 +1812,13 @@
 						:key="'board-' + rec.token"
 						v-bind="boardAnsweredProps(rec)"
 					/>
+					<!-- The routine run's own card in its task chat: one card for all its changes. -->
+					<RoutineApprovalCard
+						v-if="routineCardShown"
+						:key="'routine-' + routineCard.request"
+						:card="routineCard"
+						@decided="routineChat.refresh()"
+					/>
 					<template v-for="(pa, pi) in visiblePendingActions" :key="pa.token">
 						<!-- A server draft card (a card with a draft and no risk) is the shared
 					     DraftCard; every other pending item keeps the card below. Create is
@@ -3942,6 +3949,8 @@ import DraftPreview from "@/components/doc/DraftPreview.vue";
 import SafetyConfirm from "@/components/chat/SafetyConfirm.vue";
 import ApprovalCard from "@/components/chat/ApprovalCard.vue";
 import ApprovalDone from "@/components/chat/ApprovalDone.vue";
+import RoutineApprovalCard from "@/components/approvals/RoutineApprovalCard.vue";
+import { useRoutineChatCard } from "@/composables/useRoutineChatCard";
 import RecordsCard from "@/components/chat/RecordsCard.vue";
 import { isRecordsCard } from "@/lib/recordsCardView";
 import {
@@ -6766,6 +6775,10 @@ const canSteer = computed(
 // the whole run (unlike `waiting`, which clears at the first streamed token);
 // the button re-enables the instant the parent turn ends. #223 review.
 const convStreaming = computed(() => store.streamingConvId === currentId.value);
+// The routine run's approval card in the agent's task chat (routine_task chats only).
+const routineChat = useRoutineChatCard(currentId, convStreaming);
+const routineCard = routineChat.card;
+const routineCardShown = routineChat.shown;
 
 // Inline action blocks the agent emits: a rich ```jarvis-action JSON card (a doc
 // create/update confirm, or an email draft), or a simple ```confirm label as a
@@ -7515,7 +7528,7 @@ const shownPendingActions = computed(() =>
 const setupHandoffCards = computed(() => setupHandoffs(messages.value));
 const newAgentCards = computed(() => shownPendingActions.value.filter(isNewAgentCard));
 const visiblePendingActions = computed(() =>
-	shownPendingActions.value.filter((pa) => !isNewAgentCard(pa))
+	shownPendingActions.value.filter((pa) => !isNewAgentCard(pa) && !routineChat.hides(pa))
 );
 // A new routine's proposal card waits in this chat: the agents frame holds its repeat offer back.
 const routineProposalWaits = computed(() =>
@@ -11303,6 +11316,7 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		histDraft.value = "";
 		loadedConvTitle.value = "";
 		loadedUserAgentName.value = "";
+		routineChat.setTask("", false);
 		clearAgentThread(); // leaving any agent thread
 		contextInfo.value = null;
 		return;
@@ -11423,6 +11437,7 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 	// recent list omits) is recognised as existing, not rendered as a new chat.
 	loadedConvTitle.value = d?.conversation?.title || "";
 	loadedUserAgentName.value = d?.conversation?.user_agent_name || "";
+	routineChat.setTask(id, !!d?.conversation?.routine_task);
 	// Agent thread flag + agent row for the Agents frame (also forgets it as the root "last chat").
 	syncAgentThread(id, d?.conversation);
 	// A fresh agent thread: the server started warming its session when the thread was
@@ -11983,6 +11998,7 @@ async function newChat() {
 	// suppresses the welcome screen on the fresh chat.
 	loadedConvTitle.value = "";
 	loadedUserAgentName.value = "";
+	routineChat.setTask("", false);
 	clearAgentThread(); // a new chat is never an agent thread
 	// loadConversation is the only other writer and the route watcher no-ops here
 	// (currentId already equals this id), so without this the previous chat's
@@ -13142,6 +13158,7 @@ function onEvent(p) {
 	// #186). Keyed by `conversation` (like macro events), so handle it before the
 	// conversation_id guard. Only surface it in the conversation on screen; an
 	// off-conversation pending write is ignored here (the card is realtime-only).
+	if (p.kind === "action:settled") routineChat.refresh();
 	if (p.kind === "action:pending") {
 		// #10: a write parked by a run the user already Stopped gets no card. This
 		// branch returns above the shared stoppedRunId guard below, so it must make
@@ -13502,6 +13519,7 @@ function onEvent(p) {
 			break;
 		}
 		case "run:end": {
+			routineChat.refresh();
 			// CDX-3/CDX-12: fence a stale terminal (a superseded writer's late run:end) —
 			// it must not clear a fresher run's spinner — AND dedupe a repeat equal-epoch
 			// terminal (the finalize backstop re-publish) one-shot so the announcement +

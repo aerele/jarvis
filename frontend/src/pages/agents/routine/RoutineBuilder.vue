@@ -89,6 +89,7 @@
 					:start="start"
 					:lists="lists"
 					:askFirst="askFirst"
+					:telegramToo="askOnTelegram && place.state === 'ready'"
 					:selected="selected"
 					:picking="picking"
 					:problems="problems"
@@ -175,10 +176,99 @@
 							@update:modelValue="(v) => (askFirst = v)"
 						/>
 					</div>
-					<p class="text-p-sm text-ink-gray-6">
-						It asks on the Approval Board, and on Telegram when it is connected to this
-						agent. No answer in 24 hours ends the run.
+					<p v-if="!asking" class="text-p-sm text-ink-gray-6" data-ask-off>
+						It makes its changes without asking.
 					</p>
+					<template v-else>
+						<div class="flex flex-col gap-2" data-places>
+							<h3 class="text-sm text-ink-gray-7">Where to ask me</h3>
+							<p
+								v-if="place.state === 'not_linked'"
+								class="text-p-sm text-ink-gray-7"
+								data-link-hint
+							>
+								You see the question only when you open Jarvis. Link one more app
+								to answer from your phone.
+							</p>
+							<div
+								class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1"
+							>
+								<div class="flex items-center gap-3 px-4 py-3" data-place="jarvis">
+									<FeatherIcon
+										name="bell"
+										class="size-4 shrink-0 text-ink-gray-7"
+									/>
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-gray-9">Jarvis</div>
+										<div class="text-p-sm text-ink-gray-7">
+											The Approval Board and this agent's chat
+										</div>
+									</div>
+									<Badge variant="subtle" theme="gray" label="Always on" />
+								</div>
+								<AgentTelegramSection
+									v-if="place.state === 'not_linked' && agentRow"
+									plain
+									:agent="agentRow"
+									data-place="telegram"
+									@updated="linked"
+								/>
+								<div
+									v-else-if="place.state !== 'off'"
+									class="flex items-center gap-3 px-4 py-3"
+									data-place="telegram"
+								>
+									<FeatherIcon
+										name="send"
+										class="size-4 shrink-0 text-ink-gray-7"
+									/>
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-gray-9">Telegram</div>
+										<div class="truncate text-p-sm text-ink-gray-7">
+											{{ telegramLine }}
+										</div>
+									</div>
+									<Switch
+										v-if="place.state === 'ready'"
+										data-ask-telegram
+										aria-label="Ask on Telegram"
+										:modelValue="askOnTelegram"
+										:disabled="busy"
+										@update:modelValue="(v) => (askOnTelegram = v)"
+									/>
+									<Button
+										v-else-if="agentRow?.is_owner"
+										:data-telegram-fix="place.state"
+										:label="place.state === 'no_bot' ? 'Set up' : 'Turn on'"
+										@click="settingsOpen = true"
+									/>
+								</div>
+								<div
+									v-for="p in LATER"
+									:key="p.name"
+									class="flex items-center gap-3 px-4 py-3"
+									:data-place="p.name.toLowerCase()"
+								>
+									<FeatherIcon
+										:name="p.icon"
+										class="size-4 shrink-0 text-ink-gray-7"
+									/>
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-gray-9">{{ p.name }}</div>
+										<div class="text-p-sm text-ink-gray-7">Not ready yet</div>
+									</div>
+									<Badge variant="subtle" theme="gray" label="Later" />
+								</div>
+							</div>
+						</div>
+						<div class="flex flex-col gap-1">
+							<h3 class="text-sm text-ink-gray-7">If you do not answer</h3>
+							<p class="text-p-sm text-ink-gray-8">
+								We remind you after 4 hours. The run ends after 24 hours, or when
+								the next run starts. Then nothing changes.
+							</p>
+						</div>
+					</template>
 				</div>
 				<StepPanel
 					v-else-if="current"
@@ -202,6 +292,14 @@
 			:routine="data.routine"
 			:wanted="wanted"
 			@saved="startSaved"
+		/>
+		<AgentSettingsDialog
+			v-if="agentRow"
+			v-model="settingsOpen"
+			section="telegram"
+			:agent="agentRow"
+			:thread="false"
+			@updated="linked"
 		/>
 		<RoutineRunDrawer
 			v-model="runOpen"
@@ -232,6 +330,8 @@ import {
 import * as api from "@/api/agentsFramework";
 import JvSpinner from "@/components/JvSpinner.vue";
 import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
+import AgentSettingsDialog from "@/pages/agents/components/AgentSettingsDialog.vue";
+import AgentTelegramSection from "@/pages/agents/components/AgentTelegramSection.vue";
 import RoutineRunDrawer from "@/pages/agents/components/RoutineRunDrawer.vue";
 import RoutineStartDialog from "@/pages/agents/components/RoutineStartDialog.vue";
 import { errHtml, errMessage } from "@/lib/errors";
@@ -265,6 +365,11 @@ const TABS = [
 	{ label: "Steps", value: "steps" },
 	{ label: "Runs", value: "runs" },
 ];
+// Places that cannot ask yet, shown so the person sees what is coming.
+const LATER = [
+	{ name: "Slack", icon: "hash" },
+	{ name: "WhatsApp", icon: "message-circle" },
+];
 const STARTS = [
 	{ kind: "schedule", example: "Every weekday at 9:00 AM" },
 	{ kind: "document_event", example: "A Payment Entry is submitted" },
@@ -284,6 +389,8 @@ const startData = ref(null); // StartDTO
 const steps = ref([]);
 const title = ref("New routine");
 const askFirst = ref(false);
+const askOnTelegram = ref(false);
+const settingsOpen = ref(false);
 const baseline = ref("");
 // A proposal's snapshot as it opened: leaving asks only when the person changed it.
 const opened = ref("");
@@ -306,6 +413,16 @@ const proposed = computed(() => !!data.value && !data.value.routine.name);
 const busy = computed(() => !!data.value?.busy);
 const known = computed(() => (lists.value?.steps || []).map((s) => s.step));
 const locked = computed(() => alwaysAsks(steps.value));
+const asking = computed(() => askFirst.value || locked.value);
+const place = computed(() => data.value?.routine.telegram_place || { state: "off", bot: "" });
+const telegramLine = computed(
+	() =>
+		({
+			ready: `Your chat with @${place.value.bot}`,
+			no_bot: "This agent has no bot yet",
+			changes_off: "This agent cannot ask there yet",
+		}[place.value.state] || "")
+);
 const current = computed(() => steps.value.find((s) => s.key === selected.value));
 const tries = computed(() => !!agentRow.value?.draft || needsTry(data.value.routine));
 const showPanel = computed(() => !data.value || picking.value >= 0 || !!selected.value);
@@ -313,14 +430,16 @@ const dirty = computed(
 	() =>
 		!!data.value &&
 		(!ready.value ||
-			snapshot(steps.value, title.value.trim(), askFirst.value) !== baseline.value)
+			snapshot(steps.value, title.value.trim(), askFirst.value, askOnTelegram.value) !==
+				baseline.value)
 );
 // Leaving loses something: a change on a saved routine, or a change made to a proposal (an
 // untouched proposal still waits in the chat).
 const losesWork = computed(() =>
 	proposed.value
 		? !ready.value ||
-		  snapshot(steps.value, title.value.trim(), askFirst.value) !== opened.value
+		  snapshot(steps.value, title.value.trim(), askFirst.value, askOnTelegram.value) !==
+				opened.value
 		: dirty.value
 );
 const start = computed(() => {
@@ -358,7 +477,8 @@ function show(answer) {
 	steps.value = fromServer(answer.routine.steps);
 	title.value = answer.routine.title;
 	askFirst.value = !!answer.routine.ask_first;
-	baseline.value = snapshot(steps.value, title.value, askFirst.value);
+	askOnTelegram.value = !!answer.routine.ask_on_telegram;
+	baseline.value = snapshot(steps.value, title.value, askFirst.value, askOnTelegram.value);
 	problems.value = {};
 	ready.value = true;
 	if (selected.value !== "ask") selected.value = steps.value[keep]?.key || "";
@@ -509,6 +629,7 @@ async function save() {
 		title: title.value.trim(),
 		steps: toServer(steps.value),
 		ask_first: askFirst.value,
+		ask_on_telegram: askOnTelegram.value,
 	};
 	try {
 		const answer = made
@@ -549,11 +670,29 @@ async function refresh() {
 	if (!data.value || proposed.value) return;
 	try {
 		const answer = await api.getRoutineEditor(data.value.routine.name);
-		if (dirty.value) data.value = { ...data.value, busy: answer.busy };
-		else show(answer);
+		if (dirty.value) {
+			const routine = {
+				...data.value.routine,
+				telegram_place: answer.routine.telegram_place,
+			};
+			data.value = { ...data.value, routine, busy: answer.busy };
+		} else show(answer);
 		runsTick.value += 1;
 	} catch {
 		// a missed read changes nothing on the page
+	}
+}
+// The agent's Telegram changed (linked here, or set up in its settings): read where it can ask again.
+async function linked(fresh) {
+	if (fresh) agentRow.value = { ...agentRow.value, ...fresh };
+	try {
+		const answer = proposed.value
+			? (await api.getRoutineProposal(proposal.value)).editor
+			: await api.getRoutineEditor(data.value.routine.name);
+		const routine = { ...data.value.routine, telegram_place: answer.routine.telegram_place };
+		data.value = { ...data.value, routine };
+	} catch {
+		// the next read of the page shows it
 	}
 }
 async function toggle(on) {

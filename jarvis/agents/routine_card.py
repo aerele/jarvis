@@ -27,7 +27,6 @@ RUN_FIELDS = [
 	"error",
 	"trigger",
 ]
-MAX_SHOWN = 100
 LIVE = ("queued", "running", "waiting_agent", "waiting_approval")
 
 
@@ -75,14 +74,19 @@ def of_chat(conversation: str) -> dict | None:
 def _card(row, run, state: dict, gate: dict) -> dict:
 	routine = frappe.db.get_value(routine_ask.ROUTINE, run.routine, ["title", "agent"], as_dict=True) or {}
 	agent = gate.get("agent") or routine.get("agent")
+	who = (
+		frappe.db.get_value(
+			"Jarvis User Agent", agent, ["agent_name", "avatar_shape", "avatar_color"], as_dict=True
+		)
+		or {}
+	)
 	items = gate.get("items") or []
 	task = gate.get("kind") == "task"
 	states = task_changes.results(gate) if task else _plan_states(run, row, state, gate)
 	labels = plan.entry_labels(items)
 	needs = [[] for _e in items] if task else plan.parents(state, items)
-	rows = [
-		_change(k, e, labels, needs[k], states[k], _why(state, e)) for k, e in enumerate(items[:MAX_SHOWN])
-	]
+	# Every change is listed, never a first part: Approve runs all that is ticked.
+	rows = [_change(k, e, labels, needs[k], states[k], _why(state, e)) for k, e in enumerate(items)]
 	done = sum(1 for s in states if s["state"] == "made")
 	return {
 		"request": row.name,
@@ -91,7 +95,8 @@ def _card(row, run, state: dict, gate: dict) -> dict:
 		"routine": run.routine,
 		"title": routine.get("title") or "",
 		"agent": agent,
-		"agent_name": frappe.db.get_value("Jarvis User Agent", agent, "agent_name") or "",
+		"agent_name": who.get("agent_name") or "",
+		"avatar": {"shape": who.get("avatar_shape") or "circle", "color": who.get("avatar_color") or ""},
 		"chat": _chat_of(run.name) if task else "",
 		"started_at": str(run.started_at or ""),
 		"scheduled": int(run.trigger == "schedule"),

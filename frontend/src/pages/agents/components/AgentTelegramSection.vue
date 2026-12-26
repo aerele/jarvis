@@ -2,7 +2,14 @@
 	<!-- One row of the Connections card: the Telegram mark, its state, and Link or a More menu. -->
 	<div data-section="telegram" class="flex flex-col gap-1 px-4 py-3">
 		<div class="flex items-center gap-3">
+			<FeatherIcon
+				v-if="plain"
+				name="send"
+				aria-label="Telegram"
+				class="size-4 shrink-0 text-ink-gray-7"
+			/>
 			<span
+				v-else
 				data-telegram-mark
 				class="flex size-6 shrink-0 items-center justify-center rounded-full"
 				style="background: #229ed9"
@@ -12,7 +19,7 @@
 			<div class="min-w-0 flex-1">
 				<div class="truncate text-base text-ink-gray-9">Telegram</div>
 				<div class="truncate text-p-sm text-ink-gray-7">
-					{{ linked ? "Linked" : "Not linked" }}
+					{{ linked ? "Linked" : plain ? "Not linked to you yet" : "Not linked" }}
 				</div>
 			</div>
 			<Dropdown v-if="linked" placement="right" :options="menu">
@@ -25,7 +32,12 @@
 			</Dropdown>
 			<Button v-else label="Link Telegram" :loading="busy === 'link'" @click="link" />
 		</div>
-		<div v-if="linkInfo" data-link-code class="flex items-center gap-2 pl-9">
+		<div
+			v-if="linkInfo"
+			data-link-code
+			class="flex items-center gap-2"
+			:class="plain ? 'pl-7' : 'pl-9'"
+		>
 			<p class="min-w-0 flex-1 text-p-sm text-ink-gray-8">
 				Send <b>/link {{ linkInfo.code }}</b> to @{{ linkInfo.bot_username }} on Telegram.
 			</p>
@@ -43,7 +55,11 @@ import * as api from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
 import { copyToClipboard } from "@/lib/copyToClipboard";
 
-const props = defineProps({ agent: { type: Object, required: true } });
+// `plain`: a row of a list (the routine page's "Where to ask me"): a plain mark, no blue disc.
+const props = defineProps({
+	agent: { type: Object, required: true },
+	plain: { type: Boolean, default: false },
+});
 const emit = defineEmits(["updated"]);
 
 const busy = ref("");

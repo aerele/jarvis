@@ -32,7 +32,8 @@ vi.mock("@vueuse/core", async (importOriginal) => {
 	const { ref } = await import("vue");
 	return { ...actual, useStorage: (_key, initial) => ref(initial) };
 });
-vi.mock("frappe-ui", () => ({
+vi.mock("frappe-ui", async () => ({
+	dayjsLocal: (await import("dayjs")).default,
 	Autocomplete: {
 		props: ["options"],
 		template:
@@ -74,7 +75,19 @@ vi.mock("@/api", () => ({
 	getListFilterSchema: vi.fn(),
 	getListFilterCapabilities: vi.fn(),
 }));
-vi.mock("@/api/approvals", () => ({ getApproval: vi.fn(), listPendingActionsLane: vi.fn() }));
+vi.mock("@/api/approvals", () => ({
+	getApproval: vi.fn(),
+	listPendingActionsLane: vi.fn(),
+	getApprovalCard: vi.fn(async () => ({ ok: true, data: null })),
+}));
+vi.mock("@/components/approvals/RoutineApprovalCard.vue", () => ({
+	default: {
+		props: ["card"],
+		emits: ["decided"],
+		template:
+			'<div class="routine-card"><span class="who">{{ card.request }}</span><button class="routine-decide" @click="$emit(\'decided\', { approve: true })">answer</button></div>',
+	},
+}));
 const shell = vi.hoisted(() => ({ store: null, refresh: vi.fn() }));
 const refreshApprovalsCount = shell.refresh;
 vi.mock("@/stores/shell", async () => {
@@ -427,6 +440,58 @@ describe("ApprovalsBoard one inbox", () => {
 		expect(text.indexOf("Question AR-R")).toBeLessThan(text.indexOf("Questions"));
 		expect(text.indexOf("Questions")).toBeLessThan(text.indexOf("Question AR-1"));
 		expect(text).toContain("1 of 1 questions");
+	});
+
+	// Break: a routine's request opens the generic question pane, so its changes are never seen
+	// in full, or the pane jumps to another request after the answer.
+	it("a routine request shows its own card, and stays on it after the answer", async () => {
+		state.ar = [ar("AR-R", { source: "Routine" }), ar("AR-1")];
+		approvals.getApproval.mockImplementation(async (name) => ({
+			...ar(name, { source: "Routine" }),
+			can_act: 1,
+		}));
+		approvals.getApprovalCard.mockResolvedValue({
+			ok: true,
+			data: {
+				request: "AR-R",
+				title: "Morning bug check",
+				agent_name: "Jil Developer",
+				started_at: "2026-09-01 06:00:00",
+				also_on: ["Telegram"],
+				chat: "/jarvis/c/CONV-1",
+				open: 1,
+			},
+		});
+		const w = await board({}, { id: "AR-R" });
+		const p = w.find('[data-testid="routine-pane"]');
+		expect(p.text()).toContain("Morning bug check");
+		expect(p.text()).toContain("Jil Developer");
+		expect(p.text()).toContain("6:00 AM");
+		expect(p.text()).toContain("Telegram");
+		expect(p.find(".routine-card .who").text()).toBe("AR-R");
+		expect(approvals.getApprovalCard).toHaveBeenCalledWith({ request: "AR-R" });
+		await p.find('[data-testid="routine-open-chat"]').trigger("click");
+		expect(router.push).toHaveBeenCalledWith("/c/CONV-1");
+		api.listApprovalsPage.mockClear();
+		shell.refresh.mockClear();
+		await p.find(".routine-decide").trigger("click");
+		await flushPromises();
+		expect(api.listApprovalsPage).toHaveBeenCalled();
+		expect(shell.refresh).toHaveBeenCalled();
+		expect(w.find('[data-testid="routine-pane"] .who').text()).toBe("AR-R");
+	});
+
+	it("a routine request with no card for this person falls back to the generic pane", async () => {
+		state.ar = [ar("AR-R", { source: "Routine" })];
+		approvals.getApprovalCard.mockResolvedValue({ ok: true, data: null });
+		approvals.getApproval.mockImplementation(async (name) => ({
+			...ar(name, { source: "Routine" }),
+			question: "Ship it?",
+			can_act: 1,
+		}));
+		const w = await board({}, { id: "AR-R" });
+		expect(w.find('[data-testid="routine-pane"]').exists()).toBe(false);
+		expect(w.text()).toContain("Ship it?");
 	});
 
 	it("collapses the group", async () => {

@@ -136,13 +136,14 @@ export const listSteps = () => post(RT + "list_steps");
 export const createRoutine = (agent, title) => post(RE + "create_routine", { agent, title });
 export const getRoutineEditor = (name) => post(RE + "get_routine_editor", { name });
 // -> EditorDTO + {saved, problems: [{step, missing, text}]}: refused steps are an answer
-export const saveRoutineSteps = (name, { seen, title, steps, ask_first }) =>
+export const saveRoutineSteps = (name, { seen, title, steps, ask_first, ask_on_telegram }) =>
 	post(RE + "save_routine_steps", {
 		name,
 		seen,
 		title,
 		steps: JSON.stringify(steps),
 		ask_first: ask_first ? 1 : 0,
+		ask_on_telegram: ask_on_telegram ? 1 : 0,
 	});
 // -> {steps, calculations, agents, apps, max_steps}
 export const getStepLists = (name) => post(RE + "get_step_lists", { name });
@@ -171,12 +172,13 @@ export const getReportColumns = (name, report, filters) =>
 // -> {editor: EditorDTO, lists, start: StartDTO, saved_as}; saved_as names the routine once saved
 export const getRoutineProposal = (proposal) => post(RE + "get_routine_proposal", { proposal });
 // Makes it, switched off. -> as saveRoutineSteps, plus start (StartDTO)
-export const saveRoutineProposal = (proposal, { title, steps, ask_first }) =>
+export const saveRoutineProposal = (proposal, { title, steps, ask_first, ask_on_telegram }) =>
 	post(RE + "save_routine_proposal", {
 		proposal,
 		title,
 		steps: JSON.stringify(steps),
 		ask_first: ask_first ? 1 : 0,
+		ask_on_telegram: ask_on_telegram ? 1 : 0,
 	});
 
 // ── Telegram link ─────────────────────────────────────────────────────────────

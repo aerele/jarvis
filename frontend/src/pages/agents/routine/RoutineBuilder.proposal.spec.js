@@ -47,6 +47,13 @@ vi.mock("@/pages/agents/components/RoutineStartDialog.vue", () => ({
 }));
 vi.mock("@/pages/agents/components/RoutineRunDrawer.vue", () => stub("RoutineRunDrawer"));
 vi.mock("@/pages/agents/components/AgentAvatar.vue", () => stub("AgentAvatar"));
+vi.mock("@/pages/agents/components/AgentSettingsDialog.vue", () => ({
+	default: {
+		name: "AgentSettingsDialog",
+		props: ["modelValue", "section"],
+		template: `<div v-if="modelValue" data-settings :data-section="section" />`,
+	},
+}));
 
 import { __route } from "vue-router";
 import { confirmCalls } from "@/pages/agents/components/frappeUiStubs.js";
@@ -165,6 +172,7 @@ describe("the routine page with a proposal", () => {
 				},
 			],
 			ask_first: false,
+			ask_on_telegram: false,
 		});
 		expect(api.saveRoutineSteps).not.toHaveBeenCalled();
 		expect(api.createRoutine).not.toHaveBeenCalled();
@@ -210,5 +218,69 @@ describe("the routine page with a proposal", () => {
 		await flushPromises();
 		expect(router.replace).not.toHaveBeenCalled();
 		expect(w.find("[data-save]").attributes("disabled")).toBeUndefined();
+	});
+});
+
+describe("the routine page: where it asks", () => {
+	const saved = (extra = {}) => ({
+		routine: routine("R-0", {
+			ask_first: 1,
+			ask_on_telegram: 0,
+			telegram_place: { state: "ready", bot: "jil_bot" },
+			...extra,
+		}),
+		seen: "s1",
+		busy: 0,
+	});
+	async function open(extra) {
+		__route.query = {};
+		api.getAgent.mockResolvedValue({ name: "a1", agent_name: "Helper", is_owner: true });
+		api.getRoutineEditor.mockResolvedValue(saved(extra));
+		api.getStepLists.mockResolvedValue({ steps: [] });
+		api.getRoutineStart.mockResolvedValue({ ...START, name: "R-0" });
+		const w = mount(RoutineBuilder, { props: { agent: "a1", routine: "R-0" } });
+		await flushPromises();
+		w.findComponent({ name: "FlowView" }).vm.$emit("select", "ask");
+		await flushPromises();
+		return w;
+	}
+
+	it("ready: the Telegram switch is saved with the page's Save, for a saved routine", async () => {
+		api.saveRoutineSteps.mockResolvedValue({
+			...saved({ ask_on_telegram: 1 }),
+			saved: 1,
+			problems: [],
+		});
+		const w = await open();
+		expect(w.find("[data-place='telegram']").text()).toContain("Your chat with @jil_bot");
+		expect(w.find("[data-save]").attributes("disabled")).toBeDefined();
+		await w.find("[data-ask-telegram] input").setValue(true);
+		expect(w.find("[data-save]").attributes("disabled")).toBeUndefined();
+		await w.find("[data-save]").trigger("click");
+		await flushPromises();
+		expect(api.saveRoutineSteps.mock.calls[0][1]).toMatchObject({ ask_on_telegram: true });
+	});
+
+	it("asking off hides the list", async () => {
+		const w = await open({ ask_first: 0 });
+		expect(w.find("[data-places]").exists()).toBe(false);
+		expect(w.find("[data-ask-off]").text()).toBe("It makes its changes without asking.");
+	});
+
+	it("no bot and changes off send the person to the agent's Telegram settings; off shows no row", async () => {
+		let w = await open({ telegram_place: { state: "no_bot", bot: "" } });
+		expect(w.find("[data-ask-telegram]").exists()).toBe(false);
+		await w.find("[data-telegram-fix='no_bot']").trigger("click");
+		expect(w.find("[data-settings]").attributes("data-section")).toBe("telegram");
+		w = await open({ telegram_place: { state: "changes_off", bot: "jil_bot" } });
+		expect(w.find("[data-telegram-fix='changes_off']").text()).toBe("Turn on");
+		w = await open({ telegram_place: { state: "off", bot: "" } });
+		expect(w.find("[data-place='telegram']").exists()).toBe(false);
+	});
+
+	it("not linked shows the Link Telegram row", async () => {
+		const w = await open({ telegram_place: { state: "not_linked", bot: "jil_bot" } });
+		expect(w.find("[data-link-hint]").exists()).toBe(true);
+		expect(w.find("[data-section='telegram']").text()).toContain("Link Telegram");
 	});
 });

@@ -40,3 +40,15 @@ export const getSheetStatus = (name) =>
 export const applySheet = (name, decisions) =>
 	call("jarvis.chat.approvals_api.apply_sheet", { name, decisions });
 export const discardSheet = (name) => call("jarvis.chat.approvals_api.discard_sheet", { name });
+
+// A routine run's one approval card (jarvis.agents.routine_card): by its request or by the
+// chat the run's changes were made in. `{ok, data}`, data null when there is none for the caller.
+export const getApprovalCard = (arg) => call("jarvis.agents.api_routines.get_approval_card", arg);
+// Answer it. `leaveOut` = the indexes (from 0) of the changes left unticked, sent with an approval only.
+export const decideRoutineCard = (request, approve, leaveOut = []) =>
+	call("jarvis.chat.approvals_api.decide", {
+		name: request,
+		decision: approve ? "Approve" : "Reject",
+		approve: approve ? 1 : 0,
+		...(approve ? { leave_out: JSON.stringify(leaveOut) } : {}),
+	});

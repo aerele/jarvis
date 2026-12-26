@@ -539,6 +539,85 @@
 				<div v-else-if="!selected" class="flex h-full items-center justify-center">
 					<JvSpinner />
 				</div>
+				<div
+					v-else-if="selected.source === 'Routine' && routineCard === undefined"
+					class="flex h-full items-center justify-center"
+				>
+					<JvSpinner />
+				</div>
+				<!-- a routine's request: its own card (every change in full, ticks, the answer).
+				     No card for the caller (not theirs, not found) falls back to the generic pane -->
+				<div
+					v-else-if="routineCard"
+					data-testid="routine-pane"
+					class="mx-auto w-full max-w-3xl px-4 py-6 sm:px-8"
+				>
+					<div class="flex items-center gap-3">
+						<h1 class="min-w-0 flex-1 truncate text-xl font-semibold text-ink-gray-9">
+							{{ routineCard.title || selected.title || selected.name }}
+						</h1>
+						<Button
+							v-if="routineCard.chat"
+							variant="subtle"
+							label="Open chat"
+							iconLeft="message-circle"
+							data-testid="routine-open-chat"
+							@click="router.push(routerPath(routineCard.chat))"
+						/>
+					</div>
+					<p
+						v-if="routineCard.open"
+						class="mb-0 mt-3 text-base text-ink-gray-8"
+						data-testid="routine-line"
+					>
+						{{ routineCard.agent_name || "The agent" }}
+						{{
+							routineCard.noun === "email"
+								? "wants to send these emails. Nothing is sent until you approve."
+								: "wants to make these changes. Nothing changes until you approve."
+						}}
+					</p>
+					<div class="mt-4 flex flex-col gap-3">
+						<div
+							v-if="routineCard.agent_name"
+							class="flex items-center gap-2 leading-5"
+						>
+							<div class="w-[35%] min-w-20 shrink-0 text-sm text-ink-gray-7">
+								Agent
+							</div>
+							<div class="flex w-[65%] items-center gap-2 text-base text-ink-gray-8">
+								<AgentAvatar :avatar="routineCard.avatar" size="xs" />
+								<span class="truncate">{{ routineCard.agent_name }}</span>
+							</div>
+						</div>
+						<div v-if="routineStarted" class="flex items-center gap-2 leading-5">
+							<div class="w-[35%] min-w-20 shrink-0 text-sm text-ink-gray-7">
+								Started
+							</div>
+							<div class="flex w-[65%] items-center text-base text-ink-gray-8">
+								{{ routineStarted }}
+							</div>
+						</div>
+						<div
+							v-if="(routineCard.also_on || []).length"
+							class="flex items-center gap-2 leading-5"
+						>
+							<div class="w-[35%] min-w-20 shrink-0 text-sm text-ink-gray-7">
+								Also sent to
+							</div>
+							<div class="flex w-[65%] items-center text-base text-ink-gray-8">
+								Your {{ routineCard.also_on.join(", ") }}
+							</div>
+						</div>
+					</div>
+					<div class="mt-6">
+						<RoutineApprovalCard
+							:key="routineCard.request"
+							:card="routineCard"
+							@decided="onRoutineDecided"
+						/>
+					</div>
+				</div>
 				<div v-else class="mx-auto w-full max-w-3xl px-4 py-6 sm:px-8">
 					<!-- 1. title row -->
 					<div class="flex items-center gap-3">
@@ -971,6 +1050,7 @@ import PendingChatDetail from "@/pages/approvals/PendingChatDetail.vue";
 import SheetDetail from "@/pages/approvals/SheetDetail.vue";
 import WikiProposalDetail from "@/pages/approvals/WikiProposalDetail.vue";
 import IntakeReviewDetail from "@/pages/approvals/IntakeReviewDetail.vue";
+import RoutineApprovalCard from "@/components/approvals/RoutineApprovalCard.vue";
 import DocSection from "@/components/doc/DocSection.vue";
 import DocMetaPanel from "@/components/doc/DocMetaPanel.vue";
 import CommentsSection from "@/components/doc/CommentsSection.vue";
@@ -987,7 +1067,9 @@ import {
 import { useShellStore } from "@/stores/shell";
 import { session } from "@/data/session";
 import { timeAgo, exactDate } from "@/utils/datetime";
-import { getApproval } from "@/api/approvals";
+import { getApproval, getApprovalCard } from "@/api/approvals";
+import { routerPath, whenWords } from "@/lib/routineCard";
+import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
 import * as api from "@/api";
 import { renderMarkdown } from "@/markdown";
 import { brand } from "@/branding";
@@ -1303,8 +1385,32 @@ const actionLinkPending = computed(
 	() => !selectedKey.value && !!actionLink() && !actionsLoaded.value
 );
 
+// A routine's request shows its own card: undefined = not asked yet, null = none for this
+// person (the generic pane shows), else the card.
+const routineCard = ref(undefined);
+const routineStarted = computed(() => {
+	const w = whenWords(routineCard.value?.started_at);
+	const text = w ? w[0].toUpperCase() + w.slice(1) : "";
+	return text && routineCard.value?.scheduled ? text + ", on its schedule" : text;
+});
+async function loadRoutineCard(id) {
+	let card = null;
+	try {
+		card = (await getApprovalCard({ request: id }))?.data || null;
+	} catch {
+		// the generic pane still answers it
+	}
+	if (selectedId.value === id) routineCard.value = card;
+}
+// The answer went out: the list and the badge follow, the pane stays on this request.
+function onRoutineDecided() {
+	store.refreshApprovalsCount();
+	refreshKeep();
+}
+
 function select(id) {
 	if (!id || (id === selectedId.value && !paneError.value)) return;
+	routineCard.value = undefined;
 	selectedKey.value = "";
 	// the seed row only earns its place while it is the selection
 	if (seedRow.value && seedRow.value.name !== id) seedRow.value = null;
@@ -1326,6 +1432,8 @@ async function loadRecord(id, { keep = false } = {}) {
 		if (rid !== paneReq) return;
 		selected.value = rec;
 		paneError.value = "";
+		if (!rec || rec.source !== "Routine") routineCard.value = null;
+		else loadRoutineCard(rec.name);
 		// a re-read of the pinned question (after a lost race, a settle) keeps its
 		// row as true as the pane
 		if (rec && (seedWanted ? rec.name === seedTargetId : seedRow.value?.name === rec.name)) {
