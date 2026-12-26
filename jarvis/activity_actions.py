@@ -160,6 +160,7 @@ CLASSIFICATION = {
 	"jarvis.agents.api_routines.check_routine_watch": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.copy_routine": ("LOGGED", None, "action", None, 0),
 	"jarvis.agents.api_routines.delete_routine": ("LOGGED", "name", "action", "Jarvis Routine", 0),
+	"jarvis.agents.api_routines.get_approval_card": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.get_routine": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.get_routine_start": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.get_run": ("SKIPPED", "read"),

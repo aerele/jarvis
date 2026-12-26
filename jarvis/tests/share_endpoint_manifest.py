@@ -1726,3 +1726,9 @@ ENDPOINTS["jarvis.chat.draft_fills_api.get_draft_fills"] = {
 	},
 	"scope": "chat_scoped",
 }
+
+# The card of a routine run by the chat its agent worked in: only for the person the run is for.
+ENDPOINTS["jarvis.agents.api_routines.get_approval_card"] = {
+	"arguments": {"conversation": "$conversation"},
+	"scope": "chat_scoped",
+}
