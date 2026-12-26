@@ -161,8 +161,8 @@
 							<div class="text-base text-ink-gray-8">
 								Ask me before it changes anything
 							</div>
-							<div class="mt-1 text-p-sm text-ink-gray-6">
-								{{ locked ? lockedLine : "You see every change and approve it." }}
+							<div class="mt-1 text-p-sm text-ink-gray-6" data-ask-line>
+								{{ askLine }}
 							</div>
 						</div>
 						<Switch
@@ -172,13 +172,6 @@
 							@update:modelValue="(v) => (askFirst = v)"
 						/>
 					</div>
-					<p v-if="!asking" class="text-p-sm text-ink-gray-6" data-ask-off>
-						{{
-							works
-								? "Its own steps make changes without asking. Changes an agent makes still ask you."
-								: "It makes its changes without asking."
-						}}
-					</p>
 					<template v-if="asking || works">
 						<div class="flex flex-col gap-2" data-places>
 							<h3 class="text-sm text-ink-gray-7">Where to ask me</h3>
@@ -415,11 +408,16 @@ const busy = computed(() => !!data.value?.busy);
 const known = computed(() => (lists.value?.steps || []).map((s) => s.step));
 const locked = computed(() => alwaysAsks(steps.value));
 const works = computed(() => agentWorks(steps.value));
-const lockedLine = computed(() =>
-	steps.value.some(isChange)
-		? "Always on. Emails and changes in an app ask first."
-		: "Always on. Every change the agent makes asks first."
-);
+const askLine = computed(() => {
+	if (locked.value)
+		return steps.value.some(isChange)
+			? "Always on. Emails and changes in an app ask first."
+			: "Always on. Every change the agent makes asks first.";
+	if (askFirst.value) return "You see every change and approve it.";
+	return works.value
+		? "Its own steps make changes without asking. Changes an agent makes still ask you."
+		: "It makes its changes without asking.";
+});
 const asking = computed(() => askFirst.value || locked.value);
 const place = computed(() => data.value?.routine.telegram_place || { state: "off", bot: "" });
 const telegramLine = computed(

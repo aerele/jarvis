@@ -264,7 +264,8 @@ describe("the routine page: where it asks", () => {
 	it("asking off hides the list", async () => {
 		const w = await open({ ask_first: 0 });
 		expect(w.find("[data-places]").exists()).toBe(false);
-		expect(w.find("[data-ask-off]").text()).toBe("It makes its changes without asking.");
+		expect(w.find("[data-ask-line]").text()).toBe("It makes its changes without asking.");
+		expect(w.text()).not.toContain("You see every change and approve it.");
 	});
 
 	it("no bot and changes off send the person to the agent's Telegram settings; off shows no row", async () => {
