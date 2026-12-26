@@ -796,6 +796,47 @@ class TestAskWait(TeamCase):
 		self.assertEqual(self.answer_lines(ask), ["Manufacturing answered: From the worker."])
 		self.assertFalse(frappe.db.get_value(CONV, self.asking_chat, "pending_agent_notes"))
 
+	def test_an_answer_is_recorded_when_the_asker_gave_up_after_finalize_began_its_snapshot(self):
+		"""The break: the answering turn's finalize has read the ask (its snapshot is open), then the
+		asker commits ``waiter_gone``; the locking read then fails with "Record has changed since
+		last read" (1020), ``settled`` swallows it and the answer is lost until the sweep fails the
+		ask. With a short wait nearly every ask gives up before its answer, so this is the main path."""
+		from frappe.database import get_db
+
+		self.agents()
+		self.settle_with = None
+		self.ask()
+		ask = frappe.get_doc(ASK, {"asked_agent": self.mate.name})
+		frappe.db.set_value(ASK, ask.name, "waiter_gone", 0, update_modified=False)
+		frappe.get_doc(
+			{
+				"doctype": MSG,
+				"conversation": ask.asked_conversation,
+				"seq": 1,
+				"role": "assistant",
+				"content": "Here it is.",
+			}
+		).insert(ignore_permissions=True)
+		frappe.db.commit()
+		self.assertEqual(frappe.db.get_value(ASK, ask.name, "status"), "Asking")  # the snapshot opens
+		conf = frappe.conf
+		asker = get_db(
+			socket=conf.db_socket,
+			host=conf.db_host,
+			port=conf.db_port,
+			user=conf.db_user or conf.db_name,
+			password=conf.db_password,
+			cur_db_name=conf.db_name,
+		)
+		try:
+			asker.sql("update `tabJarvis Agent Ask` set waiter_gone = 1 where name = %s", ask.name)
+			asker.commit()
+		finally:
+			asker.close()
+		teamwork.settled(ask.asked_conversation, False, None)
+		self.assertEqual(frappe.db.get_value(ASK, ask.name, "status"), "Answered")
+		self.assertEqual(self.answer_lines(ask.name), ["Manufacturing answered: Here it is."])
+
 	def test_an_answer_at_the_wait_limit_is_returned_or_posted_never_both_never_lost(self):
 		"""The asker gives up and the answer lands in the same moment, on two connections: the
 		answer reaches the asking agent once (the tool result, or the note of a late answer) and the
