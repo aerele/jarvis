@@ -186,6 +186,16 @@ body {
 	z-index: 60;
 }
 
+/* Nested usage dialogs stack cleanly above SettingsDialog (60) and below PopoverContent (120) / ConfirmDialog (200). */
+.dialog-overlay[data-dialog^="Usage report ·"] {
+	z-index: 70;
+}
+
+.dialog-overlay[data-dialog^="Token limit ·"],
+.dialog-overlay[data-dialog^="Monthly limit ·"] {
+	z-index: 80;
+}
+
 /* …and the other half of that story. frappe-ui's Popover renders its content
    through reka-ui's PopoverPortal into <body> as well, but carries NO z-index at
    all (.PopoverContent is unstyled for stacking). So once the floor above lifted

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { contextReading, limitWindow, limitReading } from "./tokens.js";
+import { allTimeText, contextReading, limitWindow, limitReading } from "./tokens.js";
 
 describe("contextReading", () => {
 	it("reads the used/capacity pair when fresh", () => {
@@ -20,6 +20,14 @@ describe("limitWindow", () => {
 			limit_period: "All time",
 		});
 		expect(w).toEqual({ used: 500000, label: "all time" });
+	});
+	it("after a reset an all-time cap counts from there, and the total is still told", () => {
+		const row = { total_tokens: 550, total_tokens_at_reset: 500, limit_period: "All time" };
+		expect(limitWindow(row)).toEqual({ used: 50, label: "since last reset" });
+		expect(allTimeText(row)).toBe("550 all time");
+		expect(limitWindow({ ...row, total_tokens: 400 }).used).toBe(0);
+		expect(allTimeText({ ...row, total_tokens_at_reset: 0 })).toBe("");
+		expect(allTimeText({ ...row, limit_period: "Weekly" })).toBe("");
 	});
 	it("a missing period reads as all time", () => {
 		expect(limitWindow({ total_tokens: 7 })).toEqual({ used: 7, label: "all time" });
