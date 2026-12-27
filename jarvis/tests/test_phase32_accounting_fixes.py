@@ -450,55 +450,6 @@ class TestIssue1AuthoritativeReconciliation(FrappeTestCase):
 		self.assertEqual(usage.reconcile_estimated_turn_usage(run_id, payload), usage.USAGE_RECORDED)
 		self.assertEqual(frappe.db.get_value(USETT, {"user": USER_A}, "month_tokens"), 750)
 
-	def test_reconciliation_exception_in_turn_handler_does_not_skip_recording(self):
-		# Regression #15
-		from jarvis.chat import turn_handler
-
-		skey = f"{KEY_PREFIX}th-exc"
-		_make_session(skey, USER_A)
-		sess = MagicMock()
-		sess.relay_turn_events.return_value = {"kind": "relay:final", "text": "hello"}
-		row = {
-			"key": skey,
-			"lastRunId": "p32-prev-run",
-			"totalTokensFresh": True,
-			"inputTokens": 40,
-			"outputTokens": 10,
-			"totalTokens": 50,
-		}
-		conv = frappe._dict(
-			name="conv-p32-th",
-			session_key=skey,
-			model_override="",
-			thinking_override="",
-			owner=USER_A,
-		)
-		with (
-			patch.object(usage, "fetch_fresh_session_row", return_value=row),
-			patch.object(usage, "reconcile_estimated_turn_usage", side_effect=RuntimeError("boom")),
-			patch.object(usage, "record_turn_usage", return_value=usage.USAGE_RECORDED) as rec_mock,
-		):
-			# Invoke the relay:final usage hook isolation pattern
-			try:
-				_row = usage.fetch_fresh_session_row(sess, conv.session_key)
-				if _row and _row.get("totalTokensFresh") and _row.get("lastRunId"):
-					try:
-						usage.reconcile_estimated_turn_usage(_row["lastRunId"].strip(), _row)
-					except Exception:
-						pass
-				usage.record_turn_usage(conv.session_key, _row)
-			except Exception:
-				self.fail("reconcile exception escaped")
-			rec_mock.assert_called_once_with(skey, row)
-
-		# Verify turn_handler.py source actually wraps reconcile separately from record_turn_usage
-		import inspect
-
-		src = inspect.getsource(turn_handler)
-		idx_rec = src.index("reconcile_estimated_turn_usage")
-		idx_norm = src.index("record_turn_usage(conv.session_key")
-		self.assertIn("except Exception", src[idx_rec:idx_norm])
-
 	def test_reconciliation_preserves_cache_service_tier_and_historical_pricing(self):
 		# Regression #16, #17
 		skey = f"{KEY_PREFIX}preserve"

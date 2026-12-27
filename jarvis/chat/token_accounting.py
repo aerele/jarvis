@@ -253,7 +253,8 @@ _USD_COST_TRUSTED_PROVIDERS: frozenset[str] = frozenset({"openrouter"})
 def extract_provider_cost(usage_obj: dict | None, *, provider: str = "") -> tuple[Decimal | None, str]:
 	"""Extract provider-reported monetary cost and verify USD currency provenance.
 
-	Never treats an unverified ``cost.total`` with unknown/foreign currency as USD.
+	``cost`` is ``{"total", "currency"}``, or a plain number from OpenRouter (its credits are
+	USD). Never treats an unverified cost with unknown/foreign currency as USD.
 	"""
 	if not isinstance(usage_obj, dict):
 		return None, ""
@@ -274,6 +275,10 @@ def extract_provider_cost(usage_obj: dict | None, *, provider: str = "") -> tupl
 			d = valid_cost_usd(cost.get("total"))
 			if d is not None:
 				return d, "USD"
+	elif prov in _USD_COST_TRUSTED_PROVIDERS and explicit_cur in ("", "USD"):
+		d = valid_cost_usd(cost)
+		if d is not None:
+			return d, "USD"
 	for key in ("costUsd", "cost_usd", "totalCostUsd"):
 		if key in usage_obj:
 			if explicit_cur and explicit_cur != "USD":
