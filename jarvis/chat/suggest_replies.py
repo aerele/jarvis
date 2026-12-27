@@ -296,18 +296,17 @@ def _generate_via_gateway(gateway_url, source: str, *, model, provider) -> str:
 					elif ev.get("kind") == "lifecycle" and ev.get("phase") == "error" and ev.get("error"):
 						lifecycle_error = str(ev["error"])
 				run_ended = True
-			finally:
-				if run_ended:
-					from jarvis.chat import usage as _usage
+				from jarvis.chat import usage as _usage
 
-					_usage.record_gateway_throwaway_usage(
-						sess,
-						skey,
-						feature="suggest_replies",
-						model=model or "",
-						provider=provider or "",
-						run_id=oneshot_id,
-					)
+				_usage.record_gateway_throwaway_usage(
+					sess,
+					skey,
+					feature="suggest_replies",
+					model=model or "",
+					provider=provider or "",
+					run_id=oneshot_id,
+				)
+			finally:
 				reclaim_throwaway_session(
 					sess,
 					skey,
