@@ -655,19 +655,18 @@ def _complete(messages: list[dict], conversation: str) -> str:
 				elif ev.get("kind") == "lifecycle" and ev.get("phase") == "error" and ev.get("error"):
 					error = str(ev["error"])
 			run_ended = True
-		finally:
-			if run_ended:
-				from jarvis.chat import usage as _usage
+			from jarvis.chat import usage as _usage
 
-				_usage.record_gateway_throwaway_usage(
-					sess,
-					skey,
-					feature="chat_mining",
-					model=model or "",
-					provider=provider or "",
-					run_id=oneshot_id,
-					conversation=conversation,
-				)
+			_usage.record_gateway_throwaway_usage(
+				sess,
+				skey,
+				feature="chat_mining",
+				model=model or "",
+				provider=provider or "",
+				run_id=oneshot_id,
+				conversation=conversation,
+			)
+		finally:
 			# Same reclaim as auto-titles: wait for the run to stop, then drop the
 			# throwaway session on this connection.
 			reclaim_throwaway_session(

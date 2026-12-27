@@ -2366,32 +2366,37 @@ def handle_chat_send(payload: dict) -> None:
 								try:
 									_usage.reconcile_estimated_turn_usage(_row["lastRunId"].strip(), _row)
 								except Exception as _rec_err:
-									from jarvis.chat import txn as _txn
-
-									if _txn.is_write_conflict(_rec_err):
-										if _txn.replay_is_safe():
-											frappe.db.rollback()
-										else:
-											raise
-									frappe.logger("jarvis.usage").warning(
-										"turn_handler: estimated usage reconciliation failed",
-										exc_info=True,
-									)
-							_outcome = _usage.record_turn_usage(conv.session_key, _row)
+									if txn.is_write_conflict(_rec_err):
+										txn.report_lost_race(
+											_rec_err, title="chat: usage correction lost a write race"
+										)
+									else:
+										frappe.logger("jarvis.usage").warning(
+											"turn_handler: estimated usage reconciliation failed",
+											exc_info=True,
+										)
+							# Commits, and writes a row this user's other turns write too: start on
+							# the present, and replay a lost race rather than lose the usage.
+							_outcome = txn.replay_on_conflict(
+								lambda: _usage.record_turn_usage(conv.session_key, _row),
+								label=f"turn_handler usage {run_id}",
+								fresh=True,
+							)
 							# A completed turn proves its sign-in works, but only when its
 							# row was fresh (a retry row may name a previous turn's model).
 							# Never raises.
 							from jarvis import subscription_health as _sub_health
 
 							_sub_health.note_recorded_turn(_outcome, _row)
-					except frappe.QueryDeadlockError:
-						# A caller-owned transaction was aborted, including its earlier writes.
-						raise
-					except Exception:
-						frappe.log_error(
-							title="chat: usage record hook failed",
-							message=frappe.get_traceback(),
-						)
+					except Exception as _usage_err:
+						# The reply is finished: a write conflict must not turn it into an error.
+						if txn.is_write_conflict(_usage_err):
+							txn.report_lost_race(_usage_err, title="chat: usage record hook failed")
+						else:
+							frappe.log_error(
+								title="chat: usage record hook failed",
+								message=frappe.get_traceback(),
+							)
 		except AgentUnreachableError as e:
 			# Pre-ack only (relay_turn_events never raises): the run never
 			# started, so this is a real, retriable error. Gray zone: a
