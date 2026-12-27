@@ -148,6 +148,7 @@ import ProviderLogo from "@/components/ProviderLogo.vue";
 import UsageLimitBar from "@/components/settings/UsageLimitBar.vue";
 import { timeAgo } from "@/utils/datetime";
 import {
+	hasCreditToShow,
 	normalizeProviderKey,
 	usageCurrencyAmount,
 	usageProviderName,
@@ -158,18 +159,7 @@ const props = defineProps({
 	updatedAt: { type: String, default: null },
 });
 
-const visibleRows = computed(() =>
-	(props.providers || []).filter(
-		(r) =>
-			r &&
-			typeof r === "object" &&
-			(r.balance ||
-				(Array.isArray(r.balances) && r.balances.length > 0) ||
-				r.spendingLimit ||
-				r.status === "not_authorized" ||
-				r.status === "rate_limited")
-	)
-);
+const visibleRows = computed(() => (props.providers || []).filter(hasCreditToShow));
 
 const providerCounts = computed(() => {
 	const counts = {};
