@@ -581,6 +581,25 @@ class TestPhase31AuditFixes(FrappeTestCase):
 			Decimal("0.012"),
 		)
 
+		# OpenRouter's own answers carry the charge as a plain number, in USD credits.
+		cost = token_accounting.extract_provider_cost_usd
+		self.assertEqual(cost({"cost": 0.0123}, provider="openrouter"), Decimal("0.0123"))
+		self.assertEqual(cost({"cost": 0}, provider="openrouter"), Decimal("0"))
+		self.assertIsNone(cost({"cost": 0.0123}, provider="unknown_gateway"))
+		self.assertIsNone(cost({"cost": 0.0123, "currency": "EUR"}, provider="openrouter"))
+		for bad in (None, True, -1, "n/a", float("nan")):
+			self.assertIsNone(cost({"cost": bad}, provider="openrouter"), bad)
+		voice = {}
+		with patch.object(usage, "_insert_turn_usage_row", side_effect=voice.update):
+			usage.record_auxiliary_usage(
+				{"prompt_tokens": 900, "completion_tokens": 30, "total_tokens": 930, "cost": 0.0041},
+				feature="voice_stt",
+				model="google/gemini-flash",
+				provider="openrouter",
+				run_id="gen-voice-cost",
+			)
+		self.assertEqual((voice["provider_cost_reported"], voice["provider_cost_usd"]), (1, 0.0041))
+
 		# Auxiliary usage helper writes attributed Jarvis Turn Usage row without inflating user counters
 		inserted = {}
 		with patch.object(
