@@ -487,6 +487,20 @@ export function isValidBalancePayload(payload) {
 	);
 }
 
+// Whether an API credit row has something to show: an amount, or a reason worth reading.
+// A provider that did not answer this time has neither.
+export function hasCreditToShow(row) {
+	return Boolean(
+		row &&
+			typeof row === "object" &&
+			(row.balance ||
+				(Array.isArray(row.balances) && row.balances.length > 0) ||
+				row.spendingLimit ||
+				row.status === "not_authorized" ||
+				row.status === "rate_limited")
+	);
+}
+
 function isSameCalendarDay(a, b) {
 	return (
 		a.getFullYear() === b.getFullYear() &&

@@ -61,7 +61,7 @@
 					(activeSection === 'subscription' && (planLimits.length || planLimitsNote)) ||
 					(activeSection === 'api_key' &&
 						canSeeWorkspaceUsage &&
-						(providerBalances.length || checkingCredit))
+						(hasCredit || creditNote))
 				"
 				class="mb-6 flex flex-col gap-3 border-b border-outline-gray-1 pb-4"
 				aria-label="Current limits"
@@ -182,22 +182,18 @@
 
 				<!-- Authorized workspace API credit balances & key spending limits -->
 				<UsageProviderBalances
-					v-if="
-						activeSection === 'api_key' &&
-						canSeeWorkspaceUsage &&
-						providerBalances.length
-					"
+					v-if="activeSection === 'api_key' && canSeeWorkspaceUsage && hasCredit"
 					:providers="providerBalances"
 					:updated-at="providerBalancesUpdatedAt"
 				/>
 				<p
-					v-else-if="activeSection === 'api_key' && checkingCredit"
+					v-else-if="activeSection === 'api_key' && creditNote"
 					class="flex items-center gap-2 text-sm text-ink-gray-6"
 					role="status"
 					data-testid="api-credit-note"
 				>
-					<JvSpinner aria-hidden="true" />
-					Checking API credit…
+					<JvSpinner v-if="!providerBalancesSettled" aria-hidden="true" />
+					{{ creditNote }}
 				</p>
 			</section>
 
@@ -318,6 +314,7 @@ import { useJarvisTheme } from "@/theme";
 import { useKeptAlive } from "@/composables/useKeptAlive";
 import { useProviderRefresh } from "@/composables/useProviderRefresh";
 import {
+	hasCreditToShow,
 	USAGE_PERIODS,
 	isValidBalancePayload,
 	isValidDashboardPayload,
@@ -658,14 +655,17 @@ const planLimitsNote = computed(() => {
 		: "Checking plan limits…";
 });
 
+const hasCredit = computed(() => providerBalances.value.some(hasCreditToShow));
+
 // The history names the providers whose credit can be read before the credit itself arrives.
-const checkingCredit = computed(
-	() =>
-		canSeeWorkspaceUsage &&
-		!providerBalancesSettled.value &&
-		!providerBalances.value.length &&
-		(dashboard.value?.apiBalanceProviders || []).length > 0
-);
+const creditNote = computed(() => {
+	if (!canSeeWorkspaceUsage || hasCredit.value) return "";
+	if (providerBalancesSettled.value) {
+		// Rows without anything to show: the providers did not answer.
+		return providerBalances.value.length ? "API credit is not available right now." : "";
+	}
+	return (dashboard.value?.apiBalanceProviders || []).length ? "Checking API credit…" : "";
+});
 
 function planRowKey(p) {
 	return `${p.provider}:${p.accountId || ""}`;

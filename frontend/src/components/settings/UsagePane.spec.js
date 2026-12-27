@@ -2568,6 +2568,23 @@ describe("each part of the page says when it is still loading", () => {
 		expect(w.find('[data-testid="api-credit-row"]').exists()).toBe(hasRow);
 	});
 
+	it("API credit: a provider that does not answer leaves a message, not an empty box", async () => {
+		const silent = { ...row(), balances: undefined, status: "temporarily_unavailable" };
+		api.getUsageDashboard.mockResolvedValue(apiKeysOnly());
+		api.getSubscriptionUsage.mockResolvedValue({ providers: [], refreshing: false });
+		api.getProviderBalances.mockResolvedValue(credit([silent]));
+		const w = await mountAs({ isAdmin: true });
+		expect(note(w, "api-credit-note").text()).toBe("API credit is not available right now.");
+		expect(w.find(".jv-spin").exists()).toBe(false);
+
+		// Next to a provider that did answer there is no need for it.
+		api.getProviderBalances.mockResolvedValue(credit([silent, { ...row(), accountId: "b" }]));
+		await w.get('button[aria-label="Refresh usage"]').trigger("click");
+		await flushPromises();
+		expect(note(w, "api-credit-note").exists()).toBe(false);
+		expect(w.findAll('[data-testid="api-credit-row"]')).toHaveLength(1);
+	});
+
 	it("API credit: a member is never told it is being checked", async () => {
 		api.getUsageDashboard.mockResolvedValue({
 			...apiKeysOnly(),

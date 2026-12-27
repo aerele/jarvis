@@ -123,6 +123,7 @@ import {
 	usageSeries,
 	usageSeriesColors,
 } from "@/utils/usageAnalytics";
+import { toLocalMs } from "@/utils/datetime";
 
 const props = defineProps({
 	result: { type: Object, required: true },
@@ -239,27 +240,14 @@ const trendOption = computed(() => {
 const updatedLabel = computed(() => {
 	const raw = props.result?.updatedAt;
 	if (!raw) return "unavailable";
-	const str = String(raw);
-	const normalized = str.includes("T") ? str : str.replace(" ", "T");
-	const d = new Date(normalized);
-	if (Number.isNaN(d.getTime())) return "unavailable";
-	const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
-	const opts = {
+	// A naive datetime on the site's clock; shown on the viewer's.
+	const ms = toLocalMs(raw);
+	if (ms === null) return "unavailable";
+	return new Intl.DateTimeFormat(undefined, {
 		month: "short",
 		day: "numeric",
 		hour: "numeric",
 		minute: "2-digit",
-	};
-	if (hasOffset && props.result?.timeZone) {
-		try {
-			return new Intl.DateTimeFormat(undefined, {
-				...opts,
-				timeZone: props.result.timeZone,
-			}).format(d);
-		} catch {
-			/* fall back to browser timezone */
-		}
-	}
-	return new Intl.DateTimeFormat(undefined, opts).format(d);
+	}).format(ms);
 });
 </script>
