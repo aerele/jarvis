@@ -2007,9 +2007,14 @@ def record_auxiliary_usage(
 	suggested replies, polish, wiki lint, compaction, voice STT) without inflating
 	interactive chat message counts, accruing interactive monthly caps, or failing
 	the parent operation. Callers must supply the gateway execution ID or the provider
-	response ID so retries can be deduplicated."""
+	response ID so retries can be deduplicated.
+
+	Never raises, except for a write conflict that took the caller's own uncommitted writes
+	with it: only the caller can redo those. With nothing of the caller's at stake the row is
+	written again, and dropped with an Error Log if it loses twice."""
 	if not isinstance(usage_payload, dict) or not feature:
 		return
+	nothing_at_stake = False
 	try:
 		clean_run_id = (run_id or "").strip()
 		if not clean_run_id:
@@ -2130,10 +2135,18 @@ def record_auxiliary_usage(
 					total_input_tokens=t_in + c_read + c_write,
 				)
 			)
-		_insert_turn_usage_row(fields)
+		nothing_at_stake = txn.replay_is_safe()
+		txn.replay_on_conflict(
+			lambda: _insert_turn_usage_row(fields),
+			label=f"auxiliary usage {feature}",
+			fresh=nothing_at_stake,
+		)
 	except Exception as e:
 		if txn.is_write_conflict(e):
-			raise
+			if not nothing_at_stake:
+				raise
+			txn.report_lost_race(e, title="jarvis usage: auxiliary usage lost a write race")
+			return
 		frappe.logger("jarvis.usage").warning(
 			"auxiliary usage recording failed for %s", feature, exc_info=True
 		)
@@ -2151,7 +2164,10 @@ def record_gateway_throwaway_usage(
 	conversation: str = "",
 	attribution_scope: str = "",
 ) -> None:
-	"""Capture gateway session row usage right before a throwaway session is reclaimed."""
+	"""Capture gateway session row usage right before a throwaway session is reclaimed.
+
+	Raises only what ``record_auxiliary_usage`` raises, so call it where the session is still
+	reclaimed afterwards (inside the ``try`` whose ``finally`` reclaims it)."""
 	if not sess or not session_key:
 		return
 	try:
@@ -2176,7 +2192,9 @@ def record_gateway_throwaway_usage(
 			conversation=conversation,
 			attribution_scope=attribution_scope,
 		)
-	except Exception:
+	except Exception as e:
+		if txn.is_write_conflict(e):
+			raise
 		frappe.logger("jarvis.usage").warning("throwaway usage peek failed for %s", feature, exc_info=True)
 
 

@@ -256,18 +256,17 @@ def _generate_via_gateway(gateway_url, titles: list[str], *, model, provider) ->
 						# provider failure, and it never raises here.
 						lifecycle_error = str(ev["error"])
 				run_ended = True
-			finally:
-				if run_ended:
-					from jarvis.chat import usage as _usage
+				from jarvis.chat import usage as _usage
 
-					_usage.record_gateway_throwaway_usage(
-						sess,
-						skey,
-						feature="suggestions",
-						model=model or "",
-						provider=provider or "",
-						run_id=oneshot_id,
-					)
+				_usage.record_gateway_throwaway_usage(
+					sess,
+					skey,
+					feature="suggestions",
+					model=model or "",
+					provider=provider or "",
+					run_id=oneshot_id,
+				)
+			finally:
 				reclaim_throwaway_session(
 					sess,
 					skey,
