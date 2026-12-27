@@ -99,6 +99,65 @@ class TestHandleChatSendAcceptsPayloadDict(FrappeTestCase):
 		self.assertIn("run:start", kinds)
 		self.assertIn("run:end", kinds)
 
+	def _finish_a_turn(self, *, reconcile=None, record=None):
+		"""A turn that ends well, with the usage calls after it stubbed. Returns the events
+		the user got and the stub of ``record_turn_usage``."""
+		from jarvis.chat import usage
+
+		agent_session_pool._POOL.clear()  # or a second turn would reuse the first one's stub
+		fake_sess = MagicMock()
+		fake_sess.chat_send.side_effect = lambda sk, msg, idem, **kw: {"runId": idem, "status": "started"}
+		fake_sess.relay_turn_events.return_value = _fake_event_stream(
+			[{"kind": "assistant", "text": "ok", "delta": "ok"}, {"kind": "relay:final", "text": "ok"}]
+		)
+		row = {"totalTokensFresh": True, "lastRunId": "r-previous", "inputTokens": 40, "outputTokens": 10}
+		with (
+			patch("jarvis.chat.agent_session_pool.AgentSession.connect", return_value=fake_sess),
+			patch("jarvis.chat.worker.publish_to_user") as pub,
+			patch.object(usage, "fetch_fresh_session_row", return_value=row),
+			patch.object(usage, "reconcile_estimated_turn_usage", side_effect=reconcile) as rec,
+			patch.object(usage, "record_turn_usage", side_effect=record) as recorded,
+		):
+			turn_handler.handle_chat_send(
+				{"conversation_id": self.conv, "message_id": self.user_msg, "run_id": "r-usage"}
+			)
+		rec.assert_called_once_with("r-previous", row)
+		return [c.args[1]["kind"] for c in pub.call_args_list], recorded
+
+	def _assert_reply_finished(self, kinds):
+		reply = frappe.db.get_value(
+			MSG,
+			{"conversation": self.conv, "role": "assistant"},
+			["content", "streaming", "error"],
+			as_dict=True,
+		)
+		self.assertEqual((reply.content, reply.streaming), ("ok", 0))
+		self.assertFalse(reply.error)
+		self.assertIn("run:end", kinds)
+		self.assertNotIn("run:error", kinds)
+
+	def test_a_failed_usage_correction_does_not_skip_recording(self):
+		for error in (RuntimeError("boom"), frappe.QueryDeadlockError("lost the race")):
+			with self.subTest(error=type(error).__name__):
+				kinds, recorded = self._finish_a_turn(reconcile=error, record=["recorded"])
+				recorded.assert_called_once()
+				self._assert_reply_finished(kinds)
+				_cleanup_user_conversations()
+				self.conv, self.user_msg = _make_conversation_with_user_message("hello")
+
+	def test_a_lost_race_while_recording_usage_is_replayed(self):
+		kinds, recorded = self._finish_a_turn(record=[frappe.QueryDeadlockError("lost"), "recorded"])
+		self.assertEqual(recorded.call_count, 2)
+		self._assert_reply_finished(kinds)
+
+	def test_usage_that_cannot_be_recorded_never_fails_a_finished_reply(self):
+		for error in (RuntimeError("boom"), frappe.QueryDeadlockError("lost every time")):
+			with self.subTest(error=type(error).__name__):
+				kinds, _recorded = self._finish_a_turn(record=error)
+				self._assert_reply_finished(kinds)
+				_cleanup_user_conversations()
+				self.conv, self.user_msg = _make_conversation_with_user_message("hello")
+
 	def test_stale_device_binding_remints_the_session(self):
 		"""jarvis #712: a conversation's session_key was minted under a
 		device pairing that no longer exists (a tenant re-pair happened
