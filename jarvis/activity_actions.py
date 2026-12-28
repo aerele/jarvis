@@ -450,7 +450,7 @@ CLASSIFICATION = {
 	"jarvis.chat.triggers_api.update_trigger": ("LOGGED", "name", "action", "Jarvis Trigger", 0),
 	"jarvis.chat.user_settings_api.admin_get_user_usage_report": ("SKIPPED", "read"),
 	"jarvis.chat.user_settings_api.admin_list_user_usage": ("SKIPPED", "read"),
-	"jarvis.chat.user_settings_api.admin_reset_user_tokens": ("LOGGED", None, "action", None, 0),
+	"jarvis.chat.user_settings_api.admin_reset_user_tokens": ("LOGGED", "user", "action", "User", 0),
 	"jarvis.chat.user_settings_api.admin_set_user_limit": ("LOGGED", None, "action", None, 0),
 	"jarvis.chat.user_settings_api.admin_set_user_model_limit": ("LOGGED", None, "action", None, 0),
 	"jarvis.chat.user_settings_api.admin_sync_usage": ("LOGGED", None, "action", None, 0),
