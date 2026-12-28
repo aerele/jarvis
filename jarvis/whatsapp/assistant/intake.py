@@ -50,8 +50,13 @@ def handle_sender(number: str) -> None:
 		if ready:
 			_handle_all(number)
 	if not ready:
-		time.sleep(STEP_S)
+		time.sleep(_step_s(number) if got else STEP_S)
 		_queue(number)
+
+
+def _step_s(number: str) -> float:
+	"""Only what is left of the quiet time: the look after it is the one that handles."""
+	return min(STEP_S, max(0.2, SETTLE_S - _quiet_s(number)))
 
 
 def _queue(number: str) -> None:

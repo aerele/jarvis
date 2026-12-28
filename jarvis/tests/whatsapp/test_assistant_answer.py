@@ -9,6 +9,7 @@ from jarvis.chat.approvals_api import decide_whatsapp_draft
 from jarvis.exceptions import AdminUnreachableError, AdminValidationError
 from jarvis.tests._pending_action_helpers import OTHER, OWNER, as_user
 from jarvis.tests.whatsapp._assistant_helpers import MESSAGE_DT, NUMBER, SETTINGS_DT, AssistantCase, admin
+from jarvis.whatsapp import recheck
 from jarvis.whatsapp.assistant import answer, card, chat, privacy, turn_end
 
 
@@ -119,6 +120,26 @@ class TestAnswer(AssistantCase):
 		(text,) = self.sent_texts()
 		self.assertLessEqual(len(text), card.MAX_REPLY)
 		self.assertNotRegex(text, r"\d{6}")
+
+	def test_an_answer_whose_job_has_not_run_is_not_asked_about(self):
+		"""Asking admin closes the key there, and the answer could then never go out."""
+		self._end("269 tables.")
+		(row,) = self._rows()
+		old = frappe.utils.add_to_date(None, minutes=-5)
+		frappe.db.set_value(MESSAGE_DT, row.name, {"creation": old, "modified": old}, update_modified=False)
+		frappe.db.set_single_value(SETTINGS_DT, "connected", 1)
+		frappe.db.commit()
+		with admin() as call:
+			recheck.settle_queued()
+		self.assertEqual([c.args[0] for c in call.call_args_list], [])
+		self.assertEqual(self.sent_texts(), ["269 tables."])
+
+	def test_a_job_that_runs_after_the_row_was_closed_sends_nothing(self):
+		self._end("269 tables.")
+		(row,) = self._rows()
+		frappe.db.set_value(MESSAGE_DT, row.name, "status", "Failed")
+		frappe.db.commit()
+		self.assertEqual(self.sent_texts(), [])
 
 	def test_a_waiting_change_is_told_in_our_words(self):
 		"""The model may say that it is done."""
