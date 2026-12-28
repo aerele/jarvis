@@ -127,7 +127,13 @@ import JvSpinner from "@/components/JvSpinner.vue";
 import { decideWhatsappDraft, getPendingAction } from "@/api/approvals";
 import { errMessage, escapeHtml } from "@/lib/errors";
 import { isChatSettled } from "@/lib/chatCardActions";
-import { MAX_REPLY, refusalMessage, replyLine, statusLine } from "@/lib/whatsappDraftActions";
+import {
+	MAX_REPLY,
+	refusalMessage,
+	replyKind,
+	replyLine,
+	statusLine,
+} from "@/lib/whatsappDraftActions";
 
 const props = defineProps({
 	name: { type: String, required: true },
@@ -193,8 +199,8 @@ async function decide(action) {
 
 function report(action, res) {
 	if (action === "reject") return toast.success("Rejected. Nothing was saved or sent.");
-	const show = res.reply_status === "Failed" ? toast.error : toast.success;
-	show(replyLine(res.reply_status));
+	const kind = replyKind(res.reply_status);
+	toast[kind](replyLine(res.reply_status));
 }
 
 // The board calls this when the card leaves its rail. Never over a decision in flight or

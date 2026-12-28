@@ -52,8 +52,10 @@ def on_settled(conversation: str | None, items: list[dict]) -> None:
 			reply.deliver(message, text)
 		elif item["status"] == EXECUTED:
 			_tell(item, "The draft was saved, but its reply could not be read, so nothing was sent.")
-		elif item["status"] == FAILED and item["late"]:
+		elif item["status"] == FAILED and item["reason_code"] in ("interrupted", "partial"):
 			_tell(item, "The approval was interrupted. Check whether the draft exists. No reply was sent.")
+		elif item["status"] == FAILED and item["late"]:
+			_tell(item, "The draft was not created and no reply was sent. Open the chat to try again.")
 
 
 def _set_reply(row, text: str) -> dict | None:

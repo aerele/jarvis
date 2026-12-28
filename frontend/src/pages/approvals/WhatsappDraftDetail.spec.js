@@ -13,7 +13,7 @@ vi.mock("frappe-ui", () => ({
 		template:
 			'<label>{{ label }}<textarea :value="modelValue" :disabled="disabled" @input="$emit(\'update:modelValue\', $event.target.value)" /></label>',
 	},
-	toast: { success: vi.fn(), error: vi.fn() },
+	toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 vi.mock("@/api/approvals", () => ({ getPendingAction: vi.fn(), decideWhatsappDraft: vi.fn() }));
 const push = vi.fn();
@@ -111,6 +111,18 @@ describe("WhatsappDraftDetail", () => {
 		expect(toast.error).toHaveBeenCalledWith(
 			"Draft created, but the WhatsApp reply was not sent."
 		);
+	});
+
+	it.each([
+		["Queued", "has not confirmed the reply yet"],
+		["", "No WhatsApp reply is recorded"],
+	])("does not call reply status %o a success", async (reply_status, text) => {
+		approvals.decideWhatsappDraft.mockResolvedValue({ ok: true, reply_status });
+		const w = await mountWith(rec());
+		await button(w, APPROVE).trigger("click");
+		await flushPromises();
+		expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining(text));
+		expect(toast.success).not.toHaveBeenCalled();
 	});
 
 	it("keeps the card and the edit when the approval is refused for now", async () => {
