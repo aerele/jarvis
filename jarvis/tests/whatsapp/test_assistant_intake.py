@@ -16,13 +16,15 @@ from jarvis.tests.whatsapp._assistant_helpers import (
 	AssistantCase,
 	draft_args,
 )
-from jarvis.whatsapp import sync
+from jarvis.whatsapp import queue, sync
 from jarvis.whatsapp.assistant import chat, intake, prompt, reply
 
 
 class IntakeCase(AssistantCase):
 	def setUp(self):
 		super().setUp()
+		queue.started(intake._mark(NUMBER))
+		self.addCleanup(queue.started, intake._mark(NUMBER))
 		for target in (
 			patch.object(intake, "SETTLE_S", 0),
 			patch.object(sync, "pull", return_value=0),
@@ -78,10 +80,33 @@ class TestRequest(IntakeCase):
 
 	def test_a_held_lock_skips_the_run(self):
 		name = self.store()
-		with intake.redis_lock(f"whatsapp_assistant:{NUMBER}", timeout_s=30) as got:
+		with (
+			patch.object(intake, "LOCK_WAIT_S", 0),
+			intake.redis_lock(intake._lock_name(NUMBER), timeout_s=30) as got,
+		):
 			self.assertTrue(got)
 			intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self.state(name)), ([], "New"))
+
+	def test_a_message_that_arrives_while_a_job_runs_gets_its_own_job(self):
+		self.store()
+		start = intake._start
+
+		def and_another_arrives(*args):
+			done = start(*args)
+			if self._late is None:
+				self._late = self.store("Priya, and tables?")
+				with patch("frappe.enqueue") as enqueue:
+					intake.queue_waiting()
+				self.assertEqual(enqueue.call_count, 1)
+			return done
+
+		self._late = None
+		with patch.object(intake, "_start", side_effect=and_another_arrives):
+			intake.handle_sender(NUMBER)
+			self.assertEqual(self.state(self._late), "New")
+			intake.handle_sender(NUMBER)  # the job queued meanwhile
+		self.assertEqual(self.state(self._late), "Handled")
 
 	def test_a_crash_after_the_claim_does_not_start_a_second_chat(self):
 		self.store()
@@ -190,7 +215,9 @@ class TestWhoAndWhat(IntakeCase):
 		with patch("frappe.enqueue") as enqueue:
 			intake.queue_waiting()
 			self.assertEqual(enqueue.call_count, 1)
-			self.assertTrue(enqueue.call_args.kwargs["deduplicate"])
+			intake.queue_waiting()
+			self.assertEqual(enqueue.call_count, 1)  # the first job has not looked yet
+			queue.started(intake._mark(NUMBER))
 			frappe.db.set_single_value(SETTINGS_DT, "assistant_enabled", 0)
 			intake.queue_waiting()
 		self.assertEqual(enqueue.call_count, 1)
