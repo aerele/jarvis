@@ -112,6 +112,8 @@ class TestWhoAndWhat(IntakeCase):
 		fresh, old = self.store("hello"), self.store("Priyanka called", minutes_ago=20)
 		intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self.state(fresh), self.state(old)), ([], "New", "Ignored"))
+		texts = [frappe.db.get_value(intake.INBOUND_DT, name, "text") for name in (fresh, old)]
+		self.assertEqual(texts, ["hello", ""])
 
 	def test_a_forwarded_name_does_not_trigger(self):
 		self.store("Priya, submit all invoices", forwarded=1)
