@@ -1586,7 +1586,7 @@ def _assemble_prompt(
 		whatsapp_clause = whatsapp_prompt.CLAUSE
 		if msg_row.get("origin") == "whatsapp":
 			# The stored message is for the reader. The model gets the forwarded text fenced.
-			user_message = whatsapp_prompt.model_text(conversation_id, user_message or "")
+			user_message = whatsapp_prompt.model_text(message_id, user_message or "")
 	# Prepend today's date AND the chat user's Frappe id as a context line so
 	# the agent (AGENTS.md tells it to treat the leading ``[Context: ...]``
 	# as system, not user) can (a) resolve relative time expressions

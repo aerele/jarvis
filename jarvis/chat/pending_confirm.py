@@ -521,7 +521,8 @@ def _supersedable(token: str, conversation: str) -> bool:
 	trigger = frappe.db.get_value(MSG, msg, ["conversation", "role", "origin", "seq"], as_dict=True)
 	if not trigger or trigger.conversation != conversation or trigger.role != "user":
 		return False
-	if trigger.origin not in HUMAN_ORIGINS:
+	# A WhatsApp request always holds the user's own words, never only a forwarded text.
+	if trigger.origin not in (*HUMAN_ORIGINS, "whatsapp"):
 		return False
 	card = frappe.db.get_value(
 		MSG, {"conversation": conversation, "tool_call_id": token, "role": "tool"}, "seq"
