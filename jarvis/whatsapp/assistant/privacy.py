@@ -18,7 +18,7 @@ REFUSED = (
 	"Tell the user to open Jarvis for them. Read the rest without them."
 )
 _FLAG = "jarvis_whatsapp_private"
-_PAY_MODULE = "Payroll"
+PAY_MODULE = "Payroll"
 _NO_VALUE = frozenset({"Check", "Link", "Dynamic Link", "Select", "Table", "Table MultiSelect", "Button"})
 # Account.account_number is a ledger code, so a bare "account_number" is not one of these.
 _FIELD = re.compile(
@@ -66,7 +66,7 @@ def is_on() -> bool:
 
 
 def hides_doctype(doctype: str) -> bool:
-	return is_on() and _module("DocType", doctype.strip()) == _PAY_MODULE
+	return is_on() and _module("DocType", doctype.strip()) == PAY_MODULE
 
 
 def hidden_fields(meta) -> set[str]:
@@ -112,7 +112,7 @@ def _refuse_pay_report(report_name) -> None:
 	from jarvis.exceptions import PermissionDeniedError
 
 	about = frappe.db.get_value("Report", cstr(report_name), "ref_doctype")
-	if _PAY_MODULE in (_module("Report", cstr(report_name)), _module("DocType", cstr(about))):
+	if PAY_MODULE in (_module("Report", cstr(report_name)), _module("DocType", cstr(about))):
 		raise PermissionDeniedError(REFUSED.format(report_name))
 
 

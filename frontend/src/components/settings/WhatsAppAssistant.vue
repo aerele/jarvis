@@ -27,7 +27,7 @@
 			<div v-else class="flex max-w-lg flex-col gap-4">
 				<ToggleRow
 					title="Answer messages from your team"
-					help="People you list write to your business number and mention the assistant's name. For 10 minutes after they talk, no name is needed. It answers from that number, with what each person may see in Jarvis. Any change or send waits for their approval."
+					help="People you list write to your business number and mention the assistant's name. For 10 minutes after they talk, no name is needed. It answers from that number, with what each person may see in Jarvis. Any change or send waits for their approval. Whoever holds the business phone can read these chats, so phone numbers, bank details and salaries are never shown there. Keep that phone locked."
 					:model-value="state.enabled"
 					:disabled="saving || (!state.enabled && !form.name.trim())"
 					@update:model-value="(on) => (on ? save(true) : turnOff())"
