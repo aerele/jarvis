@@ -40,6 +40,7 @@ from jarvis.permissions import (
 from jarvis.tools import _report_snapshots
 from jarvis.tools._result_guard import MAX_RESULT_CHARS, enforce_result_budget, measure
 from jarvis.tools.registry import _ACCEPTED_PARAMS, _OPTIONAL_PARAMS, dispatch
+from jarvis.whatsapp.assistant import privacy as whatsapp_privacy
 
 _REGISTERED_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,79}$")
 _PRIVATE_INPUT_RECOVERY_BODY = b"{}"
@@ -4926,6 +4927,7 @@ def _waiting_card_label(conversation: str | None, owner_user: str | None) -> str
 	return f' (the waiting card: "{summary}")' if summary else ""
 
 
+@whatsapp_privacy.for_chat
 def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | None = None) -> dict:
 	"""Parse args + dispatch + wrap in the bench's standard envelope.
 
