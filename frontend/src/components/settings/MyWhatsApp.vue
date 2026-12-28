@@ -129,7 +129,7 @@ function line(n) {
 	if (n.state === "verified" && info.value.business_number) {
 		const name = info.value.assistant_name;
 		return name
-			? `Write to ${info.value.business_number} and mention ${name}, or reply to one of its messages.`
+			? `Write to ${info.value.business_number} and mention ${name}. For 10 minutes after that, or after its last message, every message you send there goes to ${name}.`
 			: "You can use the assistant once your manager gives it a name.";
 	}
 	if (!info.value.business_number)

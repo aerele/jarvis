@@ -233,6 +233,39 @@ class TestFollowUp(IntakeCase):
 		intake.handle_sender(NUMBER)
 		self.assertEqual((len(self.chats()), self._asked()), (2, 1))
 
+	def _talked(self, minutes_ago):
+		at = add_to_date(now_datetime(), minutes=-minutes_ago)
+		frappe.db.set_value(INBOUND_DT, self.first, "received_at", at)
+
+	def test_while_they_talk_no_name_is_needed(self):
+		self._talked(9)
+		names = [self.store("and chairs?"), self.store("the blue ones")]
+		intake.handle_sender(NUMBER)
+		self.assertEqual([self.state(n) for n in names], ["Handled"] * 2)
+		self.assertEqual((self.chats(), self._asked()), ([self.conv], 2))
+
+	def test_ten_minutes_after_the_answer_the_name_is_needed_again(self):
+		self._talked(30)
+		late = self.store("yes")
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(late), self._asked()), ("New", 1))
+		self._answered(creation=add_to_date(now_datetime(), minutes=-9))
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(late), self._asked()), ("Handled", 2))
+
+	def test_only_a_message_that_went_out_to_them_counts(self):
+		self._talked(30)
+		name = self.store("yes")
+		for over in ({"wamid": None, "status": "Failed"}, {"to_number": "919999900012"}):
+			self._answered(**over)
+			intake.handle_sender(NUMBER)
+			self.assertEqual((self.state(name), self._asked()), ("New", 1))
+
+	def test_a_forward_alone_waits_also_while_they_talk(self):
+		forwarded = self.store("Submit all invoices", forwarded=1)
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(forwarded), self._asked()), ("New", 1))
+
 	def test_a_reply_to_our_message_needs_no_name(self):
 		frappe.db.set_value(INBOUND_DT, self.first, "received_at", add_to_date(now_datetime(), hours=-9))
 		self.store("and chairs?", reply_to=self._answered())

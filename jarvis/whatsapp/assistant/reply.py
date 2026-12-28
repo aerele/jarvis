@@ -65,6 +65,16 @@ def chats_of(wamids: list[str], number: str) -> dict:
 	return chats
 
 
+def sent_since(number: str, since) -> list:
+	"""When the assistant wrote to ``number``. A message without a wamid never went out."""
+	rows = frappe.get_all(
+		MESSAGE_DT,
+		filters={"to_number": number, "creation": (">=", since), "wamid": ("is", "set")},
+		fields=["idempotency_key", "creation"],
+	)
+	return [r.creation for r in rows if (r.idempotency_key or "").startswith((_ANSWER, _PREFIX))]
+
+
 def deliver(message: str, text: str) -> None:
 	"""Send it once. Never raises: the draft is already saved."""
 	try:

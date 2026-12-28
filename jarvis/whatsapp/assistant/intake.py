@@ -23,6 +23,7 @@ USER_DT = "Jarvis WhatsApp User"
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 CONTEXT_MIN = 15
 CONTINUE_MIN = 6 * 60
+NO_NAME_MIN = 10
 SETTLE_S = 10
 MAX_WAIT_S = 30
 MAX_REQUESTS_PER_HOUR = 30
@@ -62,17 +63,21 @@ def handle_sender(number: str) -> None:
 
 def split(rows: list, wanted: list[str]) -> tuple[list[list], list]:
 	"""``(requests, rest)``. A request is a message that names the assistant or replies to one
-	of its messages, with what the sender sent in the 15 minutes before it. What follows the last one belongs to it: people
-	also forward after they ask."""
+	of its messages, with what the sender sent in the 15 minutes before it. What follows the
+	last one belongs to it: people also forward after they ask. While the two are talking, no
+	name is needed: all that waits is then one request."""
 	requests, current = [], []
 	for row in rows:
 		current.append(row)
 		if _is_trigger(row, wanted):
 			requests.append(current)
 			current = []
-	if not requests:
+	if requests:
+		requests[-1].extend(current)
+	elif any(_goes_on(r) for r in current):
+		requests = [current]
+	else:
 		return [], current
-	requests[-1].extend(current)
 	rest = []
 	for request in requests:
 		since = add_to_date(_asked_at(request, wanted), minutes=-CONTEXT_MIN)
@@ -88,8 +93,13 @@ def _is_trigger(row, wanted: list[str]) -> bool:
 	return bool(row.get("replied_chat")) or names.mentions(row.text, wanted)
 
 
+def _goes_on(row) -> bool:
+	return row.message_type == "text" and not cint(row.forwarded) and bool(row.get("talking"))
+
+
 def _asked_at(request: list, wanted: list[str]):
-	return next(r.received_at for r in request if _is_trigger(r, wanted))
+	named = next((r for r in request if _is_trigger(r, wanted)), None)
+	return (named or next(r for r in request if _goes_on(r))).received_at
 
 
 def _handle(number: str, user: str, request: list) -> None:
@@ -231,9 +241,26 @@ def _new_rows(number: str) -> list:
 		limit=_MAX_ROWS,
 	)
 	chats = reply.chats_of([r.reply_to for r in rows if r.reply_to], number)
+	talked = _talked_at(number, rows)
 	for row in rows:
 		row.replied_chat = chats.get(row.reply_to)
+		since = add_to_date(row.received_at, minutes=-NO_NAME_MIN)
+		row.talking = any(since <= at <= row.received_at for at in talked)
 	return rows
+
+
+def _talked_at(number: str, rows: list) -> list:
+	"""When this person last asked the assistant something or got a message from it."""
+	if not rows:
+		return []
+	since = add_to_date(rows[0].received_at, minutes=-NO_NAME_MIN)
+	asked = {
+		"whatsapp_user": number,
+		"user": rows[-1].user,
+		"state": "Handled",
+		"received_at": (">=", since),
+	}
+	return frappe.get_all(INBOUND_DT, filters=asked, pluck="received_at") + reply.sent_since(number, since)
 
 
 def _usable_user(number: str) -> str | None:
