@@ -22,6 +22,10 @@ class TestAnswer(AssistantCase):
 		self.say(self.conv, content, role="assistant", **over)
 		turn_end.on_turn_end(self.conv)
 
+	def _disconnect(self):
+		frappe.db.set_single_value(SETTINGS_DT, "connected", 0)
+		frappe.db.commit()
+
 	def _rows(self):
 		return frappe.get_all(
 			MESSAGE_DT, filters={"to_number": NUMBER}, fields=["name", "status", "sent_by", "error_code"]
@@ -129,6 +133,7 @@ class TestAnswer(AssistantCase):
 		frappe.db.set_value(MESSAGE_DT, row.name, {"creation": old, "modified": old}, update_modified=False)
 		frappe.db.set_single_value(SETTINGS_DT, "connected", 1)
 		frappe.db.commit()
+		self.addCleanup(self._disconnect)  # else the bench's own recheck job acts on later tests' rows
 		with admin() as call:
 			recheck.settle_queued()
 		self.assertEqual([c.args[0] for c in call.call_args_list], [])
