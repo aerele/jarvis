@@ -10,10 +10,9 @@ from frappe.utils import cint, now_datetime, time_diff_in_seconds
 from jarvis.chat import approval_reviewers
 from jarvis.chat.collaboration import is_collaborative
 from jarvis.chat.pending_actions import _store
+from jarvis.notifications.trigger import AR, PA
 from jarvis.permissions import JARVIS_REVIEWER_ROLES, is_skill_reviewer
 
-AR = "Jarvis Approval Request"
-PA = "Jarvis Pending Action"
 CONV = "Jarvis Conversation"
 APP = "/jarvis"
 
@@ -102,7 +101,7 @@ class ChatCard(PendingCard):
 
 		# The board's own admission rule: it hides a card whose close fences are stale.
 		return doc.status == "Pending" and any(
-			row.name == doc.name for row in _safe_chat_badge_rows(doc.owner_user)
+			row.name == doc.name for row in _safe_chat_badge_rows(doc.owner_user, strict=True)
 		)
 
 	def is_due(self, doc) -> bool:
@@ -315,9 +314,10 @@ class Intake(Request):
 	needs_jarvis_access = False
 
 	def _rule_owner(self, doc) -> str | None:
-		from jarvis.intake.review import _trigger_owner
+		from jarvis.intake.review import _NO_REVIEWER, _trigger_owner
 
-		return _trigger_owner(doc.intake_activity or "")
+		owner = _trigger_owner(doc.intake_activity or "")
+		return None if owner in _NO_REVIEWER else owner
 
 	def candidates(self, doc) -> set[str]:
 		owner = self._rule_owner(doc)
@@ -381,13 +381,20 @@ def resolve(doctype: str, name: str) -> tuple[Source, object] | None:
 	return None
 
 
+def candidates(source: Source, doc) -> set[str]:
+	"""``source.candidates`` with a live account, in one query however many there are."""
+	users = source.candidates(doc) - {None, "", "Guest"}
+	if not users:
+		return set()
+	# Skips permissions: it only decides who to check.
+	return set(frappe.get_all("User", filters={"name": ["in", list(users)], "enabled": 1}, pluck="name"))
+
+
 def may_answer(source: Source, doc, user: str) -> bool:
-	"""``source.may_answer`` plus what holds for every kind: a live account, Jarvis
-	access where the answer goes through Jarvis, and the count-plan read gate."""
+	"""``source.may_answer`` plus what holds for every kind: Jarvis access where the
+	answer goes through Jarvis, and the count-plan read gate."""
 	from jarvis.permissions import has_jarvis_access
 
-	if not user or user == "Guest" or not cint(frappe.db.get_value("User", user, "enabled")):
-		return False
 	if source.needs_jarvis_access and not has_jarvis_access(user):
 		return False
 	if doc.get("agent") == "cycle-count-planner-operator":

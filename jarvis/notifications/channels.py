@@ -1,5 +1,5 @@
 """Deliver and remove one person's notice. The bell is a Notification Log row; the
-in-app channel is a realtime event. Push and others join here later.
+in-app channel is a realtime event.
 
 A notice that no longer applies is DELETED, never marked read, so ``read`` only
 ever means the person read it."""
@@ -46,6 +46,7 @@ def wants(user: str, group: str) -> bool:
 
 
 def notified_users(doctype: str, name: str) -> set[str]:
+	# Skips permissions, as ``_items`` does: it decides who to notify and shows nothing.
 	return set(
 		frappe.get_all(LOG, filters={"name": ["like", _item_prefix(doctype, name) + "%"]}, pluck="for_user")
 	)
