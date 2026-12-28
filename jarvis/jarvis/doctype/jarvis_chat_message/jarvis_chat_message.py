@@ -89,9 +89,14 @@ class JarvisChatMessage(NotRenamable, Document):
 # (conversation, seq): a chat's newest rows in seq order (``jarvis.chat.live_draft``) come
 # from a backward range scan of that one chat, with no filesort.
 CONV_SEQ_INDEX = "conv_seq"
+# (streaming, recovering): the few rows still streaming, without a full-table scan
+# (``admission._legacy_streaming_count`` under the shard lock, ``stale_scan``).
+STREAMING_INDEX = "streaming_recovering"
 
 
 def on_doctype_update():
-	"""Fresh installs get the index here (installing marks every patch done without running
-	it); upgraded sites get it from ``jarvis.patches.v2_32_chat_message_conv_seq_index``."""
+	"""Fresh installs get the indexes here (installing marks every patch done without running
+	it); upgraded sites get them from ``jarvis.patches.v2_32_chat_message_conv_seq_index`` and
+	``jarvis.patches.v2_38_chat_message_streaming_index``."""
 	frappe.db.add_index("Jarvis Chat Message", ["conversation", "seq"], index_name=CONV_SEQ_INDEX)
+	frappe.db.add_index("Jarvis Chat Message", ["streaming", "recovering"], index_name=STREAMING_INDEX)

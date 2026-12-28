@@ -41,6 +41,7 @@
    "options": "pending\nrunning\ndone",
    "default": "pending",
    "reqd": 1,
+   "search_index": 1,
    "in_list_view": 1,
    "description": "pending -> running (exclusively claimed for one finalize attempt) -> done. A failed attempt returns running -> pending; a stale running claim (claimed_at past the bound) is reclaimable; FORCE-DONE after FINALIZE_MAX_ATTEMPTS=3 (OAR-9 / CDX-4)."
   },
@@ -73,7 +74,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-21 11:57:11.697176",
+ "modified": "2026-12-23 12:30:00.000000",
  "module": "Jarvis",
  "name": "Jarvis Turn Effect",
  "naming_rule": "Expression",
