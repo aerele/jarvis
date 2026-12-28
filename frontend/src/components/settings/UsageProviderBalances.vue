@@ -79,7 +79,7 @@
 					v-if="row.updatedAt && !updatedLabel"
 					:datetime="row.updatedAt"
 					class="mt-1 block text-xs text-ink-gray-6"
-					>Updated {{ timeAgo(row.updatedAt) }}</time
+					>Updated {{ timeAgoUtc(row.updatedAt) }}</time
 				>
 
 				<!-- Separate key spending limit detail when both account balance and key limit exist,
@@ -146,7 +146,7 @@
 import { computed } from "vue";
 import ProviderLogo from "@/components/ProviderLogo.vue";
 import UsageLimitBar from "@/components/settings/UsageLimitBar.vue";
-import { timeAgo } from "@/utils/datetime";
+import { timeAgoUtc } from "@/utils/datetime";
 import {
 	hasCreditToShow,
 	normalizeProviderKey,
@@ -176,7 +176,7 @@ const updatedStamp = computed(() => {
 		return stamps.every(Boolean) && new Set(stamps).size === 1 ? stamps[0] : undefined;
 	return props.updatedAt;
 });
-const updatedLabel = computed(() => (updatedStamp.value ? timeAgo(updatedStamp.value) : ""));
+const updatedLabel = computed(() => (updatedStamp.value ? timeAgoUtc(updatedStamp.value) : ""));
 
 function hasPrimaryBalance(row) {
 	return row.balance?.remaining != null;
