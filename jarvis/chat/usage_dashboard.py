@@ -393,7 +393,10 @@ def build_usage_dashboard(*, user: str, period: str = "30d", scope: str = "me") 
 
 	The top level covers every turn. ``apiKey`` and ``subscription`` cover the turns whose
 	sign-in type is on record, and ``unknownAuthTokens`` counts the turns with none on
-	record. A ``local`` model has no key and no plan, so it is in the top level only."""
+	record. A ``local`` model has no key and no plan, so it is in the top level only.
+
+	Which providers the workspace has connected is for admins only: a member gets the
+	providers of their own turns and nothing about the rest."""
 	period_key = period if period in PERIOD_DAYS else "30d"
 	can_workspace = has_jarvis_admin_access(user)
 	is_workspace = scope == "workspace" and can_workspace
@@ -404,7 +407,14 @@ def build_usage_dashboard(*, user: str, period: str = "30d", scope: str = "me") 
 
 	groups = _turn_groups(user=user, is_workspace=is_workspace, start_date=start_date, end_date=today)
 	catalog_providers, settings_providers, subscription_upstreams = _catalog_and_settings_context()
-	_, _, api_key_providers = settings_auth_context()
+	connected = {}
+	if can_workspace:
+		_, _, api_key_providers = settings_auth_context()
+		connected = {
+			"subscriptionProviders": sorted(subscription_upstreams),
+			"apiKeyProviders": sorted(api_key_providers),
+			"apiBalanceProviders": _balance_providers(settings_providers),
+		}
 
 	everything = _Section(days)
 	by_auth = {"api_key": _Section(days), "subscription": _Section(days)}
@@ -434,9 +444,7 @@ def build_usage_dashboard(*, user: str, period: str = "30d", scope: str = "me") 
 		"endDate": days[-1],
 		"timeZone": frappe.utils.get_system_timezone() or "UTC",
 		"updatedAt": _iso(max((r.last_at for r in groups if r.last_at), default=None)),
-		"subscriptionProviders": sorted(subscription_upstreams),
-		"apiKeyProviders": sorted(api_key_providers),
-		**({"apiBalanceProviders": _balance_providers(settings_providers)} if can_workspace else {}),
+		**connected,
 		**({"legacyMonthly": legacy_monthly} if legacy_monthly else {}),
 		**everything.payload(),
 		"apiKey": by_auth["api_key"].payload(),
