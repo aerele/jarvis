@@ -162,11 +162,14 @@ export const getUsage = (conversation) =>
 export const getUsageDashboard = ({ period = "30d", scope = "me" } = {}) =>
 	call("jarvis.chat.api.get_usage_dashboard", { period, scope });
 // Plan limits of the workspace's Claude / ChatGPT subscriptions:
-// {providers: [{provider, plan, windows, normalizedWindows, accountScope, updatedAt}]}.
-// An empty list when they cannot be read; the Usage page then hides them.
-export const getSubscriptionUsage = () => call("jarvis.chat.api.get_subscription_usage");
-// Authorized live API credit balances and key spending limits for supported providers.
-export const getProviderBalances = () => call("jarvis.chat.api.get_provider_balances");
+// {providers: [{provider, plan, windows, accountCountConfigured, updatedAt}], refreshing}.
+// `refreshing`: the server is reading newer ones, so ask again shortly. `retry` makes it ask
+// the provider again right after a failure.
+export const getSubscriptionUsage = ({ retry = false } = {}) =>
+	call("jarvis.chat.api.get_subscription_usage", { retry });
+// API credit balances and key spending limits, for admins. Same `refreshing` and `retry`.
+export const getProviderBalances = ({ retry = false } = {}) =>
+	call("jarvis.chat.api.get_provider_balances", { retry });
 // Context-window meter for one chat: {used, capacity, pct, warn_pct,
 // auto_compact_pct, route, compaction_count, last_compacted_at, compacting,
 // fresh}. Bench snapshot, refreshed after every completed turn.

@@ -9,7 +9,7 @@
 				class="mr-8 focus-visible:ring-2 focus-visible:ring-outline-gray-4 sm:mr-2"
 				:class="{ 'cursor-wait [&_svg]:motion-safe:animate-spin': dashboardLoading }"
 				:aria-disabled="dashboardLoading"
-				@click="!dashboardLoading && refreshAll()"
+				@click="!dashboardLoading && refreshAll({ retry: true })"
 			/>
 		</template>
 
@@ -58,35 +58,21 @@
 			<section
 				v-if="
 					showStatusStrip ||
-					(activeSection === 'subscription' && (planLimits.length || planLimitsNote)) ||
+					(activeSection === 'subscription' && (planLimits.length || planLimitsState)) ||
 					(activeSection === 'api_key' &&
 						canSeeWorkspaceUsage &&
-						(hasCredit || creditNote))
+						(hasCredit || creditState))
 				"
 				class="mb-6 flex flex-col gap-3 border-b border-outline-gray-1 pb-4"
 				aria-label="Current limits"
 			>
 				<h3 class="text-base font-semibold text-ink-gray-9">Current limits</h3>
 
-				<!-- Compact Context & Token Cap Strip (this chat + user/tenant limits) -->
+				<!-- The token limits set in Jarvis -->
 				<div
 					v-if="showStatusStrip"
 					class="flex flex-col gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 px-4 py-3"
 				>
-					<div
-						v-if="usage"
-						class="flex flex-wrap items-center justify-between gap-2 text-xs"
-					>
-						<span class="text-ink-gray-6">
-							This chat:
-							<strong class="font-medium text-ink-gray-9">{{ context.text }}</strong>
-						</span>
-						<span v-if="s" class="text-ink-gray-6 tabular-nums">
-							{{ s.msgCount }} messages · {{ usage.chat_tool_calls ?? 0 }} tool calls
-							· {{ s.convCount }} conversations
-						</span>
-					</div>
-
 					<div
 						v-if="hasConfiguredLimit"
 						class="flex flex-col gap-1.5"
@@ -123,7 +109,7 @@
 						</div>
 					</div>
 
-					<div v-else-if="usage && usage.budget_monthly" class="flex flex-col gap-1.5">
+					<div v-else-if="hasMonthlyBudget" class="flex flex-col gap-1.5">
 						<UsageLimitBar :used-pct="rawUsagePct" aria-label="Monthly token budget" />
 						<div
 							class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs text-ink-gray-6 tabular-nums"
@@ -170,14 +156,21 @@
 					v-if="activeSection === 'subscription' && planLimits.length"
 					:limits="planLimits"
 				/>
+				<UsageUnavailable
+					v-else-if="activeSection === 'subscription' && planLimitsState === 'failed'"
+					title="Plan limits are not available"
+					description="We could not read them from your provider just now."
+					data-testid="plan-limits-error"
+					@retry="loadPlanLimits({ retry: true })"
+				/>
 				<p
-					v-else-if="activeSection === 'subscription' && planLimitsNote"
+					v-else-if="activeSection === 'subscription' && planLimitsState"
 					class="flex items-center gap-2 text-sm text-ink-gray-6"
 					role="status"
 					data-testid="plan-limits-note"
 				>
-					<JvSpinner v-if="!planLimitsSettled" aria-hidden="true" />
-					{{ planLimitsNote }}
+					<JvSpinner aria-hidden="true" />
+					Checking plan limits…
 				</p>
 
 				<!-- Authorized workspace API credit balances & key spending limits -->
@@ -186,14 +179,21 @@
 					:providers="providerBalances"
 					:updated-at="providerBalancesUpdatedAt"
 				/>
+				<UsageUnavailable
+					v-else-if="activeSection === 'api_key' && creditState === 'failed'"
+					title="API credit is not available"
+					description="We could not read it from your provider just now."
+					data-testid="api-credit-error"
+					@retry="loadProviderBalances({ retry: true })"
+				/>
 				<p
-					v-else-if="activeSection === 'api_key' && creditNote"
+					v-else-if="activeSection === 'api_key' && creditState"
 					class="flex items-center gap-2 text-sm text-ink-gray-6"
 					role="status"
 					data-testid="api-credit-note"
 				>
-					<JvSpinner v-if="!providerBalancesSettled" aria-hidden="true" />
-					{{ creditNote }}
+					<JvSpinner aria-hidden="true" />
+					Checking API credit…
 				</p>
 			</section>
 
@@ -301,18 +301,14 @@ import UsageLimitBar from "@/components/settings/UsageLimitBar.vue";
 import UsagePlans from "@/components/settings/UsagePlans.vue";
 import UsageProviderBalances from "@/components/settings/UsageProviderBalances.vue";
 import UsageReport from "@/components/settings/UsageReport.vue";
+import UsageUnavailable from "@/components/settings/UsageUnavailable.vue";
 import UsageUsersSection from "@/components/settings/UsageUsersSection.vue";
-import {
-	allTimeText,
-	contextReading,
-	fmtTokens,
-	limitWindow,
-	LIMIT_PERIOD_OPTIONS,
-} from "@/lib/tokens.js";
+import { allTimeText, fmtTokens, limitWindow, LIMIT_PERIOD_OPTIONS } from "@/lib/tokens.js";
 import { modelDisplayLabel } from "@/utils/usageModel";
 import { useJarvisTheme } from "@/theme";
 import { useKeptAlive } from "@/composables/useKeptAlive";
 import { useProviderRefresh } from "@/composables/useProviderRefresh";
+import { useReread } from "@/composables/useReread";
 import {
 	hasCreditToShow,
 	USAGE_PERIODS,
@@ -323,7 +319,6 @@ import {
 import * as api from "@/api";
 
 const shell = useShellStore();
-const s = computed(() => shell.chatContext?.sessionStats || null);
 const { effectiveDark: dark } = useJarvisTheme();
 
 const isSM = !!window.is_system_manager;
@@ -378,13 +373,12 @@ function remainingLimitText(usedVal, limitVal) {
 	return `${fmtTokens(limit - used)} remaining`;
 }
 
-// ---- Legacy per-chat context + token limit counters ------------------------
+// ---- Token limits set in Jarvis --------------------------------------------
 const usage = ref(null);
 const measured = computed(() => (usage.value && usage.value.measured) || null);
 const hasConfiguredLimit = computed(
 	() => !!(measured.value && Number(measured.value.monthly_token_limit) > 0)
 );
-const context = computed(() => contextReading(usage.value));
 const limitUsage = computed(() => limitWindow(measured.value));
 const limitTitle = computed(() => {
 	const period = LIMIT_PERIOD_OPTIONS.find(
@@ -410,15 +404,16 @@ const cappedModels = computed(() =>
 			pct: clampPct(m.month_tokens, m.monthly_token_limit),
 		}))
 );
+const hasMonthlyBudget = computed(() => Number(usage.value?.budget_monthly) > 0);
 const showStatusStrip = computed(
-	() => !!(usage.value || hasConfiguredLimit.value || cappedModels.value.length)
+	() => hasConfiguredLimit.value || hasMonthlyBudget.value || cappedModels.value.length > 0
 );
 
 async function loadUsage() {
 	const reqId = ++usageReqId;
 	usagePending++;
 	try {
-		const res = await api.getUsage(shell.chatContext?.conversationId);
+		const res = await api.getUsage();
 		if (unmounted || reqId !== usageReqId) return false;
 		usage.value = res;
 		return true;
@@ -560,14 +555,15 @@ const MAX_BALANCE_RETRIES = 6;
 const BASE_BALANCE_RETRY_MS = 15000;
 const MAX_BALANCE_RETRY_MS = 300000;
 
-// The server answers plan limits from its cache and reads newer ones in the background, which
-// can take about 20 seconds. Ask again after these waits, then stop.
-const PLAN_LIMIT_REREAD_MS = [2000, 4000, 8000, 15000];
+// A background read on the server can take about 20 seconds.
+const REREAD_MS = [2000, 4000, 8000, 15000];
+const planLimitsReread = useReread(REREAD_MS, () => loadPlanLimits({ isReread: true }));
+const balancesReread = useReread(REREAD_MS, () =>
+	loadProviderBalances({ isReread: true, isAuto: true })
+);
 
 const planLimits = ref([]);
 const planLimitsSettled = ref(false);
-let planLimitRereads = 0;
-let planLimitRereadTimer = null;
 const subscriptionReceivedAt = ref(0);
 const subscriptionMaxAgeMs = ref(300000);
 const providerBalances = ref([]);
@@ -620,59 +616,41 @@ function stripExpiredPlanWindows(providers, nowMs = Date.now()) {
 				validWindows[k] = w;
 			}
 		}
-		const validNorm = Array.isArray(p.normalizedWindows)
-			? p.normalizedWindows.filter((w) => {
-					if (!w || typeof w !== "object") return false;
-					if (w.resetsAt) {
-						const ts = Date.parse(w.resetsAt);
-						if (Number.isFinite(ts) && ts <= nowMs) return false;
-					}
-					return true;
-			  })
-			: undefined;
-		if (Object.keys(validWindows).length > 0 || (validNorm && validNorm.length > 0)) {
-			const next = { ...p, windows: validWindows };
-			if (validNorm !== undefined) next.normalizedWindows = validNorm;
-			out.push(next);
-		}
+		if (Object.keys(validWindows).length > 0) out.push({ ...p, windows: validWindows });
 	}
 	return out;
 }
 
-function clearPlanLimitReread() {
-	clearTimeout(planLimitRereadTimer);
-	planLimitRereadTimer = null;
-}
-
 // Shown in place of the bars when a Claude or ChatGPT plan is connected but has none.
-const planLimitsNote = computed(() => {
+const planLimitsState = computed(() => {
 	const connected = (dashboard.value?.subscriptionProviders || []).some((p) =>
 		["anthropic", "openai"].includes(normalizeProviderKey(p))
 	);
 	if (planLimits.value.length || !connected) return "";
-	return planLimitsSettled.value
-		? "Plan limits are not available right now."
-		: "Checking plan limits…";
+	return planLimitsSettled.value ? "failed" : "checking";
 });
 
 const hasCredit = computed(() => providerBalances.value.some(hasCreditToShow));
 
 // The history names the providers whose credit can be read before the credit itself arrives.
-const creditNote = computed(() => {
+const creditState = computed(() => {
 	if (!canSeeWorkspaceUsage || hasCredit.value) return "";
-	if (providerBalancesSettled.value) {
-		// Rows without anything to show: the providers did not answer.
-		return providerBalances.value.length ? "API credit is not available right now." : "";
-	}
-	return (dashboard.value?.apiBalanceProviders || []).length ? "Checking API credit…" : "";
+	const readable =
+		balanceHasKnownCapableProvider.value ??
+		(dashboard.value?.apiBalanceProviders || []).length > 0;
+	if (!readable) return "";
+	return providerBalancesSettled.value ? "failed" : "checking";
 });
 
-function planRowKey(p) {
-	return `${p.provider}:${p.accountId || ""}`;
+// What is on screen stays there until its newer reading arrives.
+function withRowsOnScreen(rows, onScreen, keyOf) {
+	const answered = new Set(rows.map(keyOf));
+	return [...rows, ...onScreen.filter((r) => !answered.has(keyOf(r)))];
 }
 
 function resetAccountScopedCapacity() {
-	clearPlanLimitReread();
+	planLimitsReread.clear();
+	balancesReread.clear();
 	planLimitsSettled.value = false;
 	++planLimitsReqId;
 	++providerBalancesReqId;
@@ -693,9 +671,10 @@ function resetAccountScopedCapacity() {
 	}
 }
 
-async function loadPlanLimits({ clearExisting = false, isReread = false } = {}) {
-	clearPlanLimitReread();
-	planLimitRereads = isReread ? planLimitRereads + 1 : 0;
+// `retry` is a click on Retry or Refresh: the server then asks again right after a failure too.
+async function loadPlanLimits({ clearExisting = false, isReread = false, retry = false } = {}) {
+	planLimitsReread.begin(isReread);
+	if (retry && !planLimits.value.length) planLimitsSettled.value = false;
 	const reqConfigVersion = shell.llmConfigVersion;
 	if (clearExisting || reqConfigVersion !== planLimitsConfigVersion) {
 		planLimits.value = [];
@@ -708,7 +687,7 @@ async function loadPlanLimits({ clearExisting = false, isReread = false } = {}) 
 	const reqId = ++planLimitsReqId;
 	planLimitsPending++;
 	try {
-		const res = await api.getSubscriptionUsage();
+		const res = await api.getSubscriptionUsage({ retry });
 		if (
 			unmounted ||
 			reqId !== planLimitsReqId ||
@@ -722,17 +701,10 @@ async function loadPlanLimits({ clearExisting = false, isReread = false } = {}) 
 		}
 		subscriptionReceivedAt.value = Date.now();
 		const rows = stripExpiredPlanWindows(Array.isArray(res?.providers) ? res.providers : []);
-		const askAgain = !!res?.refreshing && planLimitRereads < PLAN_LIMIT_REREAD_MS.length;
-		if (askAgain) {
-			// Bars already on screen stay until the newer reading arrives.
-			const answered = new Set(rows.map(planRowKey));
-			rows.push(...planLimits.value.filter((p) => !answered.has(planRowKey(p))));
-			planLimitRereadTimer = setTimeout(
-				() => loadPlanLimits({ isReread: true }),
-				PLAN_LIMIT_REREAD_MS[planLimitRereads]
-			);
-		}
-		planLimits.value = rows;
+		const askAgain = !!res?.refreshing && planLimitsReread.again();
+		planLimits.value = askAgain
+			? withRowsOnScreen(rows, planLimits.value, (p) => p.provider)
+			: rows;
 		planLimitsSettled.value = !askAgain;
 		planLimitsConfigVersion = reqConfigVersion;
 		return true;
@@ -756,7 +728,14 @@ async function loadPlanLimits({ clearExisting = false, isReread = false } = {}) 
 	}
 }
 
-async function loadProviderBalances({ clearExisting = false, isAuto = false } = {}) {
+async function loadProviderBalances({
+	clearExisting = false,
+	isAuto = false,
+	isReread = false,
+	retry = false,
+} = {}) {
+	balancesReread.begin(isReread);
+	if (retry && !hasCredit.value) providerBalancesSettled.value = false;
 	if (!canSeeWorkspaceUsage || typeof api.getProviderBalances !== "function") {
 		providerBalances.value = [];
 		providerBalancesUpdatedAt.value = null;
@@ -781,7 +760,7 @@ async function loadProviderBalances({ clearExisting = false, isAuto = false } = 
 	const reqId = ++providerBalancesReqId;
 	providerBalancesPending++;
 	try {
-		const res = await api.getProviderBalances();
+		const res = await api.getProviderBalances({ retry });
 		if (
 			unmounted ||
 			reqId !== providerBalancesReqId ||
@@ -790,7 +769,10 @@ async function loadProviderBalances({ clearExisting = false, isAuto = false } = 
 			return false;
 		}
 		if (isValidBalancePayload(res) && res.authorized !== false) {
-			providerBalances.value = res.providers;
+			const askAgain = !!res.refreshing && balancesReread.again();
+			providerBalances.value = askAgain
+				? withRowsOnScreen(res.providers, providerBalances.value, (r) => r?.accountId)
+				: res.providers;
 			providerBalancesUpdatedAt.value = res.updatedAt || null;
 			const ttlSec = Number(res.cacheTtlSeconds);
 			providerBalancesMaxAgeMs.value =
@@ -810,7 +792,9 @@ async function loadProviderBalances({ clearExisting = false, isAuto = false } = 
 						r.status === "rate_limited" ||
 						r.status === "partial")
 			);
-			if (retryableRows.length > 0) {
+			if (askAgain) {
+				balanceRetryDeadlineMs.value = null; // The next read says whether to retry.
+			} else if (retryableRows.length > 0) {
 				const retrySecs = retryableRows
 					.map((r) => Number(r.retryAfterSeconds))
 					.filter((n) => Number.isFinite(n) && n > 0);
@@ -856,16 +840,18 @@ async function loadProviderBalances({ clearExisting = false, isAuto = false } = 
 		return true;
 	} finally {
 		providerBalancesPending = Math.max(0, providerBalancesPending - 1);
-		if (!unmounted && reqId === providerBalancesReqId) providerBalancesSettled.value = true;
+		if (!unmounted && reqId === providerBalancesReqId) {
+			providerBalancesSettled.value = !balancesReread.isWaiting();
+		}
 	}
 }
 
-async function refreshAll() {
+async function refreshAll({ retry = false } = {}) {
 	const results = await Promise.all([
 		loadUsage(),
 		loadDashboard(),
-		loadPlanLimits(),
-		canSeeWorkspaceUsage ? loadProviderBalances() : true,
+		loadPlanLimits({ retry }),
+		canSeeWorkspaceUsage ? loadProviderBalances({ retry }) : true,
 		usersSectionRef.value ? usersSectionRef.value.loadUsers() : true,
 	]);
 	return !results.includes(false);
@@ -884,8 +870,8 @@ const { resetAutoTracking } = useProviderRefresh({
 	getBalanceRetriesUsedUp: () =>
 		balanceRetryAttempts.value >= MAX_BALANCE_RETRIES && balanceRetryDeadlineMs.value === null,
 	isActive,
-	isSubscriptionBusy: () => planLimitsPending > 0 || planLimitRereadTimer !== null,
-	isBalanceBusy: () => providerBalancesPending > 0,
+	isSubscriptionBusy: () => planLimitsPending > 0 || planLimitsReread.isWaiting(),
+	isBalanceBusy: () => providerBalancesPending > 0 || balancesReread.isWaiting(),
 	onSubscriptionRefresh: () => loadPlanLimits(),
 	onBalanceRefresh: () => (canSeeWorkspaceUsage ? loadProviderBalances({ isAuto: true }) : true),
 	onVisibleRefresh: () => loadPlanLimits(),
@@ -903,11 +889,6 @@ watch(
 			showingUsers.value = true;
 		}
 	}
-);
-
-watch(
-	() => shell.chatContext?.conversationId,
-	() => (isActive() ? loadUsage() : markStale())
 );
 
 watch([period, scope], () => {
@@ -941,10 +922,12 @@ onDeactivated(() => {
 		usagePending > 0 ||
 		dashboardPending > 0 ||
 		planLimitsPending > 0 ||
-		planLimitRereadTimer !== null ||
+		planLimitsReread.isWaiting() ||
+		balancesReread.isWaiting() ||
 		providerBalancesPending > 0 ||
 		dashboardLoading.value;
-	clearPlanLimitReread();
+	planLimitsReread.clear();
+	balancesReread.clear();
 	++usageReqId;
 	++dashboardReqId;
 	++planLimitsReqId;
@@ -957,7 +940,8 @@ onDeactivated(() => {
 
 onUnmounted(() => {
 	unmounted = true;
-	clearPlanLimitReread();
+	planLimitsReread.clear();
+	balancesReread.clear();
 	++usageReqId;
 	++dashboardReqId;
 	++planLimitsReqId;

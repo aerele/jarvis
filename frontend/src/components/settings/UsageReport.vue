@@ -77,6 +77,7 @@
 			<details
 				v-if="
 					hasReportedCost ||
+					reusedTokens > 0 ||
 					totals.auxiliaryOperations > 0 ||
 					totals.estimatedOutputTurns > 0 ||
 					totals.missingUsageTurns > 0
@@ -92,6 +93,10 @@
 						Reported cost covers external provider or gateway records with a verified
 						USD charge. Subscription plans and API credit balances are shown
 						separately.
+					</p>
+					<p v-if="reusedTokens > 0">
+						The AI also read {{ usageCompact(reusedTokens) }} tokens again from earlier
+						messages. They are not part of the total above.
 					</p>
 					<p v-if="totals.auxiliaryOperations > 0">
 						History includes background tasks such as chat titles. These tasks do not
@@ -163,6 +168,8 @@ const legacyMonthlyNote = computed(() => {
 	)} tokens recorded before per-day turn tracking.`;
 });
 
+const reusedTokens = computed(() => Number(totals.value.cachedInput || 0));
+
 const incompleteUsageDescription = computed(() => {
 	const n = Number(totals.value?.missingUsageTurns || 0);
 	return `Usage data is incomplete for ${n} ${n === 1 ? "reply" : "replies"}.`;
@@ -170,11 +177,7 @@ const incompleteUsageDescription = computed(() => {
 
 const stats = computed(() => {
 	const t = totals.value;
-	const cached = Number(t.cachedInput || 0);
 	const tokenNotes = [
-		cached > 0 && `${usageCompact(cached)} reused in cache`,
-		Number(t.auxiliaryOperations || 0) > 0 &&
-			`${usageNumber(t.auxiliaryOperations)} background AI`,
 		Number(t.estimatedOutputTurns || 0) > 0 && "Some output tokens are estimated",
 		Number(t.missingUsageTurns || 0) > 0 && incompleteUsageDescription.value,
 	].filter(Boolean);
@@ -212,10 +215,13 @@ const providers = computed(() =>
 );
 
 const seriesColor = computed(() =>
-	usageSeriesColors([
-		...(props.result?.models || []).map((m) => m.provider),
-		...(props.result?.providerDaily || []).map((c) => c.provider),
-	])
+	usageSeriesColors(
+		[
+			...(props.result?.models || []).map((m) => m.provider),
+			...(props.result?.providerDaily || []).map((c) => c.provider),
+		],
+		props.dark
+	)
 );
 
 const bucket = computed(() => usageBucket((props.result?.daily || []).length));
