@@ -6,6 +6,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import get_datetime
 
+from jarvis.tests.whatsapp._real_site import skip_on_a_real_site
 from jarvis.whatsapp import client, inbound
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
@@ -53,6 +54,7 @@ def message(wamid="wamid.IN1", number=RAVI_NUMBER, text="Priya, invoice ABC", **
 
 class InboundCase(IntegrationTestCase):
 	def setUp(self):
+		skip_on_a_real_site()
 		self.addCleanup(self._cleanup)
 		make_user(RAVI, "Jarvis User")
 		make_user(MEENA, "Jarvis User")

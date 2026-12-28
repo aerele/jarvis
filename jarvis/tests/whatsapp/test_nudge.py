@@ -7,6 +7,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from jarvis._redis_lock import LOCK_PREFIX
+from jarvis.tests.whatsapp._real_site import skip_on_a_real_site
 from jarvis.whatsapp import queue, sync
 from jarvis.whatsapp.assistant import intake
 
@@ -16,9 +17,15 @@ EMPTY = {"items": [], "next_seq": 0}
 
 class TestNudge(IntegrationTestCase):
 	def setUp(self):
+		skip_on_a_real_site()
 		self._forget()
 		self.addCleanup(self._forget)
 		frappe.db.set_single_value(SETTINGS_DT, {"connected": 1, "cursor": 0})
+		self.addCleanup(self._disconnect)
+
+	def _disconnect(self):
+		frappe.db.set_single_value(SETTINGS_DT, {"connected": 0, "cursor": 0})
+		frappe.db.commit()  # the pull under test commits, so a rollback does not undo setUp
 
 	def _forget(self):
 		frappe.set_user("Administrator")
