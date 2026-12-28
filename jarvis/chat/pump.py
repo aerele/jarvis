@@ -2348,14 +2348,17 @@ def _pump_local_reservations(target: str) -> int:
 	"""D3 Race 2 ``local_res``: turns consuming a credit on the shard — reserved
 	(pre-dispatch) OR in-flight (dispatching/streaming/terminal_observed) — whose
 	reservation has not expired. An expired UNCLAIMED reservation is excluded so
-	its credit auto-reclaims on the next recompute (OAR-5)."""
+	its credit auto-reclaims on the next recompute (OAR-5). Runs on every slice, so
+	the live-state filter matters: finished turns have a NULL expiry, and without it
+	the whole turn table was read each time."""
 	return int(
 		frappe.db.sql(
 			"""SELECT COUNT(*) FROM `tabJarvis Chat Turn`
 			WHERE relay_target_id=%(t)s
+			  AND state IN %(live)s
 			  AND ( reserved=1 OR state IN ('dispatching','streaming','terminal_observed') )
 			  AND ( reservation_expires_at IS NULL OR reservation_expires_at > %(now)s )""",
-			{"t": target, "now": ts._now()},
+			{"t": target, "live": ts.NONTERMINAL_STATES, "now": ts._now()},
 		)[0][0]
 	)
 
