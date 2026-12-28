@@ -1,6 +1,7 @@
 """The end of a turn in a WhatsApp chat: nothing may stop without the user seeing it."""
 
 import frappe
+from frappe.utils import cint
 
 from jarvis._redis_lock import claim
 from jarvis.chat import filebox_cards
@@ -13,20 +14,56 @@ _WORKING = "Sending this draft to the Approval Board."
 _UNREADABLE = "The draft could not be read. Say what to change, and Jarvis will try again."
 _ONCE_S = 86400  # one turn can end through two paths
 _PA = "Jarvis Pending Action"
+_TURN = "Jarvis Chat Turn"
 _NOT_ENDED = ("queued", "preparing", "ready", "dispatching", "streaming")
 
 
-def on_turn_end(conversation: str | None) -> None:
+def on_turn_end(conversation: str | None, run_id: str | None = None) -> None:
 	"""Safe to run twice for one turn. A no-op read for every other chat."""
 	if not chat.is_assistant_chat(conversation):
 		return
-	asked = _asked(conversation)
-	reply = _last_message(conversation, role="assistant", seq=(">", asked.seq if asked else 0))
-	done = bool(reply and reply.content and not (reply.error or reply.stopped))
+	asked, reply, cards = _of_turn(conversation, run_id) or _guessed(conversation)
+	# Text is saved while it streams: a reply still marked as streaming was cut off.
+	done = bool(reply and reply.content and not (reply.error or reply.stopped or cint(reply.streaming)))
 	if done:
 		_card_to_board(conversation, reply.name, reply.content)
 	if asked and _came_from_whatsapp(conversation, asked):
-		_tell(conversation, asked, reply.name if done else None)
+		_tell(conversation, asked, reply.name if done else None, cards)
+
+
+def _of_turn(conversation: str, run_id: str | None):
+	"""(request, reply, when its cards were made) of the turn that ended, from the turn itself.
+	The next turn may have started already, so the newest rows of the chat can be its rows."""
+	turn = run_id and frappe.db.get_value(
+		_TURN,
+		{"run_id": run_id, "conversation": conversation},
+		["seed_message", "assistant_message"],
+		as_dict=True,
+	)
+	asked = _last_message(conversation, name=turn.seed_message) if turn and turn.seed_message else None
+	if not asked:
+		return None
+	reply = _last_message(conversation, name=turn.assistant_message) if turn.assistant_message else None
+	# A turn makes its reply row before it can call a tool. Its request can be much older: it
+	# may have waited while the turn before it put up a card.
+	return asked, reply, (reply.creation if reply else asked.creation, _next_reply_began(conversation, reply))
+
+
+def _guessed(conversation: str):
+	"""For an end that does not name its turn."""
+	asked = _asked(conversation)
+	reply = _last_message(conversation, role="assistant", seq=(">", asked.seq if asked else 0))
+	return asked, reply, (asked.creation if asked else None, None)
+
+
+def _next_reply_began(conversation: str, reply):
+	if not reply:
+		return None
+	return frappe.db.sql(
+		"SELECT MIN(m.creation) FROM `tabJarvis Chat Turn` t JOIN `tabJarvis Chat Message` m"
+		" ON m.name=t.assistant_message WHERE t.conversation=%(c)s AND m.seq>%(seq)s",
+		{"c": conversation, "seq": reply.seq},
+	)[0][0]
 
 
 def _asked(conversation: str):
@@ -44,7 +81,7 @@ def _last_message(conversation: str, **filters):
 	return frappe.db.get_value(
 		chat.MSG,
 		{"conversation": conversation, **filters},
-		["name", "content", "error", "stopped", "origin", "creation", "seq"],
+		["name", "content", "error", "stopped", "streaming", "origin", "creation", "seq"],
 		order_by="seq desc",
 		as_dict=True,
 	)
@@ -58,8 +95,8 @@ def _came_from_whatsapp(conversation: str, asked) -> bool:
 	return bool(asked and asked.origin == chat.ORIGIN)
 
 
-def _tell(conversation: str, asked, reply: str | None) -> None:
-	waiting = _card_of(conversation, asked)
+def _tell(conversation: str, asked, reply: str | None, cards: tuple) -> None:
+	waiting = _card_of(conversation, cards)
 	if waiting and waiting.status != PENDING:
 		return  # decided before the turn ended: the decision has its own message
 	sent = answer.send(conversation, asked.name, waiting.name if waiting else reply)
@@ -72,15 +109,17 @@ def _tell(conversation: str, asked, reply: str | None) -> None:
 	_ring(conversation, waiting, reply)
 
 
-def _card_of(conversation: str, asked):
+def _card_of(conversation: str, cards: tuple):
 	"""The newest card this turn put up, unless it came to nothing."""
+	since, before = cards
+	made = [["creation", ">=", since]] + ([["creation", "<", before]] if before else [])
 	return frappe.db.get_value(
 		_PA,
-		{
-			"conversation": conversation,
-			"creation": (">=", asked.creation),
-			"status": ("in", (PENDING, EXECUTING, EXECUTED, DISCARDED)),
-		},
+		[
+			["conversation", "=", conversation],
+			["status", "in", (PENDING, EXECUTING, EXECUTED, DISCARDED)],
+			*made,
+		],
 		["name", "kind", "status", "summary"],
 		order_by="creation desc",
 		as_dict=True,
@@ -127,12 +166,14 @@ def _propose(conversation: str, block: str) -> str:
 		call = filebox_cards.tool_call(action) if action else None
 		if not call:
 			return _UNREADABLE
+		had = _waiting_cards(conversation)
 		result = api._run_tool(*call, conversation=conversation)
-	if result.get("ok") or _has_card(conversation, (PENDING, EXECUTING)):
+	# An older card that still waits is not this proposal: it has the old values.
+	if result.get("ok") or _waiting_cards(conversation) - had:
 		return _SENT
 	return f"Not ready yet: {(result.get('error') or {}).get('message') or _UNREADABLE}"
 
 
-def _has_card(conversation: str, statuses: tuple) -> bool:
-	filters = {"conversation": conversation, "kind": WHATSAPP, "status": ("in", statuses)}
-	return bool(frappe.db.exists(_PA, filters))
+def _waiting_cards(conversation: str) -> set[str]:
+	filters = {"conversation": conversation, "kind": WHATSAPP, "status": ("in", (PENDING, EXECUTING))}
+	return set(frappe.get_all(_PA, filters=filters, pluck="name"))

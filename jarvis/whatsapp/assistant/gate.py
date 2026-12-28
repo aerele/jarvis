@@ -192,12 +192,14 @@ def _replaceable(conversation: str) -> list[str] | None:
 	"""The waiting cards a new proposal replaces, or None when it may not be added: one
 	card for each thing a PERSON said. A forwarded text can never swap a card the user is
 	reading, and one request cannot fill the board."""
-	spoke = _last_human_message(conversation)
+	# A request can wait while the turn before it puts up a card. That card is not its own, so
+	# the turn's start counts when there is one, not when the person wrote.
+	began = _running_turn_began(conversation) or _last_human_message(conversation)
 	waiting = []
 	for row in _cards(conversation):
 		if row.status in (FAILED, CANCELLED, SUPERSEDED):
 			continue
-		if row.status == "Executing" or not spoke or row.creation >= spoke:
+		if row.status == "Executing" or not began or row.creation >= began:
 			return None
 		if row.status == PENDING:
 			waiting.append(row.name)
@@ -208,6 +210,16 @@ def _cards(conversation: str) -> list:
 	action = frappe.qb.DocType("Jarvis Pending Action")
 	query = frappe.qb.from_(action).select(action.name, action.status, action.creation)
 	return query.where((action.conversation == conversation) & (action.kind == WHATSAPP)).run(as_dict=True)
+
+
+def _running_turn_began(conversation: str):
+	"""When the turn that is calling tools made its reply row, which is before its first call."""
+	found = frappe.db.sql(
+		"SELECT MAX(m.creation) FROM `tabJarvis Chat Turn` t JOIN `tabJarvis Chat Message` m"
+		" ON m.name=t.assistant_message WHERE t.conversation=%(c)s AND t.state IN %(running)s",
+		{"c": conversation, "running": ("dispatching", "streaming")},
+	)
+	return found[0][0] if found else None
 
 
 def _last_human_message(conversation: str):

@@ -5,6 +5,7 @@ from unittest.mock import patch
 import frappe
 from frappe.tests import UnitTestCase
 
+from jarvis.chat.approvals_api import decide_whatsapp_draft
 from jarvis.exceptions import AdminUnreachableError, AdminValidationError
 from jarvis.tests._pending_action_helpers import OTHER, OWNER, as_user
 from jarvis.tests.whatsapp._assistant_helpers import MESSAGE_DT, NUMBER, SETTINGS_DT, AssistantCase, admin
@@ -71,6 +72,42 @@ class TestAnswer(AssistantCase):
 		frappe.db.set_value("Jarvis Chat Turn", turn.name, "state", "finalizing")
 		self._end("12 chairs.")
 		self.assertEqual(self.sent_texts(), ["269 tables.", "12 chairs."])
+
+	def _request(self) -> str:
+		"""The message the chat began with."""
+		return frappe.db.get_value(chat.MSG, {"conversation": self.conv, "seq": 1}, "name")
+
+	def test_the_next_turn_may_have_started_when_this_one_ends(self):
+		"""The newest reply row of the chat is then the next turn's, empty or half written."""
+		reply = self.say(self.conv, "269 tables.", role="assistant")
+		later = self.say(self.conv, "Priya, and chairs?", origin="whatsapp")
+		writing = self.say(self.conv, "12 ch", role="assistant", streaming=1)
+		ended = self.turn(self.conv, self._request(), reply)
+		self.turn(self.conv, later, writing, state="streaming")
+		turn_end.on_turn_end(self.conv, ended)
+		self.assertEqual(self.sent_texts(), ["269 tables."])
+
+	def test_a_request_that_waited_is_not_answered_with_the_card_before_it(self):
+		later = self.say(self.conv, "Priya, how many tables?", origin="whatsapp")
+		card_name = self.propose(self.conv)  # the first turn's card, made after the second request
+		first = self.turn(self.conv, self._request(), self.say(self.conv, "On the board.", role="assistant"))
+		turn_end.on_turn_end(self.conv, first)
+		self.assertEqual(len(self.sent_texts()), 1)  # the card, to the first request
+		for decided in (False, True):
+			with self.subTest(decided=decided):
+				if decided:
+					with as_user(OWNER):
+						decide_whatsapp_draft(card_name, "reject")
+					self.later.reset_mock()
+				again = self.say(self.conv, "Priya, how many tables?", origin="whatsapp") if decided else later
+				second = self.turn(self.conv, again, self.say(self.conv, "269 tables.", role="assistant"))
+				turn_end.on_turn_end(self.conv, second)
+				self.assertEqual(self.sent_texts(), ["269 tables."])
+
+	def test_an_answer_that_was_cut_off_is_not_sent_as_the_answer(self):
+		cut = self.say(self.conv, "The total is 4", role="assistant", streaming=1)
+		turn_end.on_turn_end(self.conv, self.turn(self.conv, self._request(), cut))
+		self.assertEqual(self.sent_texts(), [answer.FAILED_TEXT])
 
 	def test_a_waiting_change_is_told_in_our_words(self):
 		"""The model may say that it is done."""
