@@ -264,7 +264,7 @@ def _over_model_limit(user: str, model: str) -> bool:
 
 def _over_total_limit(user: str) -> bool:
 	"""True iff ``user`` has a positive token cap and the usage it applies to has
-	reached it: ``total_tokens`` (cumulative, never reset) for an All-time
+	reached it: ``total_tokens`` since the last admin reset for an All-time
 	``limit_period``, else the current day/week/month window (``period_tokens``,
 	read as 0 when its key is stale - the window restarts on the next send).
 	Dependency-light: one ``db.get_value`` on the settings row, no lazy create (a
@@ -326,10 +326,10 @@ def _cap_row(user: str):
 
 
 def _tokens_counted_against_cap(row) -> int:
-	from jarvis.chat.usage import period_tokens_effective
+	from jarvis.chat.usage import all_time_tokens_counted, period_tokens_effective
 
 	if (row.limit_period or _all_time()) == _all_time():
-		return int(row.total_tokens or 0)
+		return all_time_tokens_counted(row.total_tokens, row.total_tokens_at_reset)
 	return period_tokens_effective(row.limit_period, row.period_key, row.period_tokens)
 
 
