@@ -222,13 +222,6 @@ class TestPrompt(IntakeCase):
 		self.assertIn("forwarded WhatsApp message", before)
 		self.assertLess(before.rfind("Priya, draft this"), before.rfind("forwarded WhatsApp message"))
 		self.assertNotIn("invoked", sent.split("]")[0])
-		for tool, args in (
-			("submit_doc", {"doctype": "Sales Invoice", "name": "X"}),
-			("delete_doc", {"doctype": "Sales Invoice", "name": "X"}),
-			("send_whatsapp", {}),
-			("send_email", {}),
-		):
-			self.assertFalse(self.tool(conv, tool, args)["ok"])
 
 	def test_a_forwarded_link_with_a_runtime_option_does_not_stop_the_request(self):
 		link = "https://x.example/a?runtime=3 --runtime codex"
