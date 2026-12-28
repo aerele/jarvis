@@ -33,13 +33,33 @@ def log(title: str, detail: str = "") -> None:
 		pass
 
 
+def _job_id(method: str, kwargs: dict) -> str:
+	"""One id per item, so a burst of saves queues one job. Frappe drops a repeat while
+	the job runs too, but a running job may have read the item before this change: the
+	repeat then takes the next id."""
+	from frappe.utils.background_jobs import get_job_status
+
+	job_id = "|".join([method, *(str(value) for value in kwargs.values())])
+	for candidate in (job_id, f"{job_id}|2"):
+		if get_job_status(candidate) != "started":
+			return candidate
+	return f"{job_id}|{frappe.generate_hash(length=10)}"
+
+
 def enqueue_after_commit(method: str, **kwargs) -> None:
 	"""Queue ``method`` once the caller's writes are committed. An error escaping an
 	after-commit callback escapes ``commit()`` itself on v15, so none may."""
 
 	def queue():
 		try:
-			frappe.enqueue(method, queue="short", enqueue_after_commit=False, **kwargs)
+			frappe.enqueue(
+				method,
+				queue="short",
+				enqueue_after_commit=False,
+				job_id=_job_id(method, kwargs),
+				deduplicate=True,
+				**kwargs,
+			)
 		except Exception:
 			log("jarvis.notifications.enqueue_failed", str(kwargs))
 
