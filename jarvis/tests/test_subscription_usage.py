@@ -208,6 +208,12 @@ class TestFailedPlanUsage(PlanLimitsCase):
 			self.assertFalse(self.out["refreshing"])
 			self.read(retry=True)
 			self.assertTrue(self.out["refreshing"])
+			# The page asks again without ``retry`` while the job runs.
+			self.read()
+			self.assertTrue(self.out["refreshing"])
+			self.job(RuntimeError("still down"))
+			self.read()
+			self.assertFalse(self.out["refreshing"])
 
 	def test_retry_does_nothing_after_a_good_read(self):
 		self.job(answer(provider_row()))
