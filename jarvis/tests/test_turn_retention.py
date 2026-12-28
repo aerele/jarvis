@@ -51,6 +51,7 @@ class TestTurnRetention(FrappeTestCase):
 		live_macro="",
 		effect_status="done",
 		user_before_reply=False,
+		finished=True,
 	) -> str:
 		"""One chat with an old turn named trt-<case>, plus (by default) a newer turn."""
 		conv = f"{P}c-{case}"
@@ -70,7 +71,8 @@ class TestTurnRetention(FrappeTestCase):
 		if failed_reply_after_seed:
 			self._msg(conv, f"{P}f-{case}", 4, "assistant", error="model failed")
 		turn = f"{P}{case}"
-		self._turn(turn, conv, state, f"{P}u-{case}", f"{P}a-{case}", done_at or self.old, self.old, collab)
+		done_at = (done_at or self.old) if finished else None
+		self._turn(turn, conv, state, f"{P}u-{case}", f"{P}a-{case}", done_at, self.old, collab)
 		frappe.db.sql(
 			"INSERT INTO `tabJarvis Turn Effect` (name, turn, effect_name, status, creation, modified)"
 			" VALUES (%s, %s, 'usage', %s, %s, %s)",
@@ -120,7 +122,9 @@ class TestTurnRetention(FrappeTestCase):
 			self._chat("recovering", reply_recovering=1): "its reply is still being recovered",
 			self._chat("macro", live_macro="running"): "a macro run is live in its chat",
 			self._chat("macro-report", live_macro="waiting_report"): "a macro run waits for a report",
+			self._chat("no-done-at", finished=False): "it has no finish time",
 			self._chat("effect", effect_status="pending"): "an effect is not done",
+			self._chat("effect-running", effect_status="running"): "an effect is running",
 			self._chat("effect-null", effect_status=None): "an effect has no status",
 		}
 		frappe.db.commit()  # see _clean
@@ -159,6 +163,69 @@ class TestTurnRetention(FrappeTestCase):
 		admission.on_conversation_trash(frappe._dict(name=f"{P}c-trash"))
 		self.assertFalse(frappe.db.exists("Jarvis Chat Turn", turn))
 		self.assertFalse(frappe.db.exists("Jarvis Turn Effect", {"turn": turn}))
+
+	def test_daily_job_deletes_only_turns_older_than_the_setting(self):
+		"""The whole job on real rows: a wrong cutoff deletes for good."""
+		old = self._chat("job-old")
+		recent = self._chat("job-recent", done_at=frappe.utils.add_days(frappe.utils.now_datetime(), -10))
+		frappe.db.commit()  # see _clean
+		pick = turn_retention._deletable_turns
+
+		def only_fixtures(cutoff, limit):
+			# The site under test can hold real turns: the job must never reach them.
+			return [n for n in pick(cutoff, 100000) if n.startswith(P)][:limit]
+
+		with (
+			patch.object(turn_retention, "keep_days", return_value=30),
+			patch.object(turn_retention, "BATCH_SIZE", 1),
+			patch.object(turn_retention, "_deletable_turns", side_effect=only_fixtures),
+		):
+			self.assertEqual(turn_retention.purge_old_turns(), 1)
+
+		self.assertFalse(frappe.db.exists("Jarvis Chat Turn", old))
+		self.assertFalse(frappe.db.exists("Jarvis Turn Effect", {"turn": old}))
+		for kept in (recent, f"{old}-new", f"{recent}-new"):
+			self.assertTrue(frappe.db.exists("Jarvis Chat Turn", kept), kept)
+
+	def test_a_stored_zero_reads_as_off(self):
+		"""The real stored form, not a patched read: 0 must never become the default 30."""
+		where = "doctype = 'Jarvis Settings' AND field = 'keep_finished_turns_days'"
+		before = frappe.db.sql(f"SELECT value FROM `tabSingles` WHERE {where}")
+		try:
+			frappe.db.set_single_value("Jarvis Settings", "keep_finished_turns_days", 0)
+			self.assertEqual(turn_retention.keep_days(), 0)
+		finally:
+			frappe.db.sql(f"DELETE FROM `tabSingles` WHERE {where}")
+			if before:
+				frappe.db.sql(
+					"INSERT INTO `tabSingles` (doctype, field, value)"
+					" VALUES ('Jarvis Settings', 'keep_finished_turns_days', %s)",
+					(before[0][0],),
+				)
+
+	def test_setting_refuses_values_the_job_would_read_differently(self):
+		settings = frappe.get_single("Jarvis Settings")
+		for days, allowed in ((0, True), (7, True), (None, True), (3, False), (-1, False)):
+			with self.subTest(days=days):
+				settings.keep_finished_turns_days = days
+				if allowed:
+					settings._validate_keep_finished_turns()
+				else:
+					self.assertRaises(frappe.ValidationError, settings._validate_keep_finished_turns)
+
+	def test_deleting_a_chat_deletes_its_turns_when_the_effect_delete_fails(self):
+		turn = self._chat("trash-fail")
+		delete = frappe.db.delete
+
+		def effects_fail(doctype, filters=None, **kwargs):
+			if doctype == "Jarvis Turn Effect":
+				raise RuntimeError("boom")
+			return delete(doctype, filters, **kwargs)
+
+		with patch.object(frappe.db, "delete", side_effect=effects_fail), patch.object(frappe, "log_error"):
+			admission.on_conversation_trash(frappe._dict(name=f"{P}c-trash-fail"))
+
+		self.assertFalse(frappe.db.exists("Jarvis Chat Turn", turn))
 
 	def test_off_deletes_nothing(self):
 		with (

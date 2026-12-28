@@ -212,12 +212,22 @@ def on_conversation_trash(doc, method=None) -> None:
 	on would delete the conversation alone in a new transaction and leave its
 	messages and Turn rows behind. Raised, it reaches whoever owns the transaction:
 	``clear_chat_history`` replays the delete (``txn.replay_on_conflict``)."""
-	try:
+	turns: list[str] = []
+
+	def read_turns():
 		# get_all: the cascade must reach every turn, whoever sent it.
-		turns = frappe.get_all(TURN, filters={"conversation": doc.name}, pluck="name")
-		if turns:
-			frappe.db.delete("Jarvis Turn Effect", {"turn": ("in", turns)})
-		frappe.db.delete(TURN, {"conversation": doc.name})
+		turns.extend(frappe.get_all(TURN, filters={"conversation": doc.name}, pluck="name"))
+
+	# One step each: a failed effect delete must not leave the turn rows behind.
+	_trash_step(read_turns)
+	_trash_step(lambda: frappe.db.delete(TURN, {"conversation": doc.name}))
+	if turns:
+		_trash_step(lambda: frappe.db.delete("Jarvis Turn Effect", {"turn": ("in", turns)}))
+
+
+def _trash_step(step) -> None:
+	try:
+		step()
 	except Exception as e:
 		if txn.is_write_conflict(e):
 			raise

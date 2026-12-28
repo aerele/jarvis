@@ -983,6 +983,7 @@ class JarvisSettings(Document):
 		self._validate_auth_mode_requirements()
 		self._validate_pattern_window()
 		self._validate_conversation_retention()
+		self._validate_keep_finished_turns()
 		self._validate_branding()
 		self._validate_public_address()
 		# The Desk boot carries the name and the logo; on_update drops its cache on a change.
@@ -1031,6 +1032,20 @@ class JarvisSettings(Document):
 		if days != 0 and days < 7:
 			frappe.throw(
 				"Reclaim idle chat memory after must be 0 (never) or at least 7 days.",
+				frappe.ValidationError,
+			)
+
+	def _validate_keep_finished_turns(self):
+		"""Same floor as the chat memory setting: the daily job deletes for good, so a
+		value the job would read as something else (1 to 6 as 7, a negative number as
+		"keep forever") is refused, not saved. 0 = keep forever; unset = the default."""
+		raw = getattr(self, "keep_finished_turns_days", None)
+		if raw in (None, ""):
+			return
+		days = frappe.utils.cint(raw)
+		if days != 0 and days < 7:
+			frappe.throw(
+				"Keep finished reply records for must be 0 (forever) or at least 7 days.",
 				frappe.ValidationError,
 			)
 
