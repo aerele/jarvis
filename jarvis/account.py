@@ -1816,3 +1816,9 @@ def _bust_chat_gate() -> None:
 		frappe.cache().delete_keys(_CHAT_GATE_CACHE_KEY)
 	except Exception:
 		pass
+	try:
+		from jarvis.chat.usage_limits_cache import invalidate_usage_limits
+
+		invalidate_usage_limits()
+	except Exception:
+		pass
