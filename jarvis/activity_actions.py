@@ -617,6 +617,7 @@ CLASSIFICATION = {
 	"jarvis.whatsapp.api.send_test": ("LOGGED", None, "action", None, 0),
 	"jarvis.whatsapp.api.set_default_country_code": ("LOGGED", None, "action", None, 0),
 	"jarvis.whatsapp.api.set_template_mapping": ("LOGGED", "template_key", "action", "Jarvis WhatsApp Template", 0),
+	"jarvis.whatsapp.sync.nudge": ("SKIPPED", "auth"),
 }
 # fmt: on
 

@@ -1,8 +1,9 @@
 """Keep this site in step with admin: connection status, templates, delivery events and
 incoming messages.
 
-Admin holds every Meta secret and the webhook. This site pulls its own events once a
-minute, but only while a number is connected, so sites without WhatsApp cost nothing.
+Admin holds every Meta secret and the webhook. This site pulls its own events when admin says
+that a message waits (`nudge`), and by cron, but only while a number is connected, so sites
+without WhatsApp cost nothing.
 Events are applied and the cursor saved BEFORE the ack, so a crash in between replays
 events (harmless: statuses only move forward) and never loses one.
 """
@@ -14,7 +15,7 @@ from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from jarvis._redis_lock import redis_lock
 from jarvis.exceptions import JarvisError
-from jarvis.whatsapp import client, inbound, install, mapping, senders
+from jarvis.whatsapp import client, inbound, install, mapping, queue, senders
 from jarvis.whatsapp.db import committed
 from jarvis.whatsapp.times import local_time
 
@@ -24,7 +25,10 @@ TEMPLATE_DT = "Jarvis WhatsApp Template"
 MAX_PAGES = 10
 _RANK = {"Queued": 0, "Sent": 1, "Delivered": 2, "Read": 3}
 _ORPHAN_TTL_S = 3600
-_LOCK = "jarvis_whatsapp_pull"
+_NUDGED = "pull"
+_NUDGES_KEY = "jarvis:whatsapp:nudges"
+MAX_NUDGES_PER_MIN = 30
+NUDGE_WAIT_S = 30
 _REFRESH_SAVEPOINT = "whatsapp_template_refresh"
 _MESSAGE_SAVEPOINT = "whatsapp_message"
 STATUS_EVERY_MIN = 60
@@ -34,20 +38,43 @@ PENDING_FOR_H = 26
 _MALFORMED = (KeyError, TypeError, ValueError, AttributeError)
 
 
-def pull_if_connected() -> None:
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def nudge() -> dict:
+	"""Admin says that a message waits. It carries no data and is not signed: this only queues
+	the pull that the cron also does, from this site's own admin with its own login. So a forged
+	call can bring a pull forward and nothing else, and every caller gets the same answer."""
+	try:
+		if frappe.db.get_single_value(SETTINGS_DT, "connected") and not _too_many_nudges():
+			queue.enqueue_once(_NUDGED, "jarvis.whatsapp.sync.pull_now", queue="short")
+	except Exception:
+		# The cron pulls anyway.
+		frappe.logger("jarvis.whatsapp").warning("whatsapp nudge not queued", exc_info=True)
+	return {"ok": True}
+
+
+def pull_now() -> None:
+	"""The nudge's job."""
+	# nosemgrep: frappe-setuser -- queued by a guest call; it does the cron's work, as the cron's user
+	frappe.set_user("Administrator")
+	queue.started(_NUDGED)
+	pull_if_connected(wait_s=NUDGE_WAIT_S)
+
+
+def pull_if_connected(wait_s: int = 0) -> None:
 	"""Cron entry, every minute."""
 	if frappe.db.get_single_value(SETTINGS_DT, "connected"):
-		pull()
+		pull(wait_s)
 		from jarvis.whatsapp.assistant import intake
 
 		intake.queue_waiting()  # also what an earlier pull or a dead job left behind
 
 
-def pull() -> int:
-	"""Fetch, apply and ack pending events. Returns how many events were applied."""
+def pull(wait_s: int = 0) -> int:
+	"""Fetch, apply and ack pending events. Returns how many events were applied. A pull that is
+	already running may have read before the newest event: ``wait_s`` waits for it, then looks."""
 	applied = 0
 	try:
-		with redis_lock(_LOCK, timeout_s=120) as got:
+		with redis_lock(_lock_name(), timeout_s=120, blocking_timeout_s=wait_s) as got:
 			if not got:
 				return 0  # another worker is already pulling
 			for _ in range(MAX_PAGES):
@@ -273,6 +300,23 @@ def _guessed(row: dict) -> dict:
 
 def _reason(raw) -> str:
 	return "" if not raw or raw == "NONE" else str(raw)[:300]
+
+
+def _lock_name() -> str:
+	return f"jarvis_whatsapp_pull:{frappe.local.site}"  # a lock key has no site of its own
+
+
+def _too_many_nudges() -> bool:
+	"""Anyone can call the nudge, so this bounds the jobs a flood can queue. Over it, or without
+	Redis, the cron does the work."""
+	key = frappe.cache().make_key(_NUDGES_KEY)
+	pipe = frappe.cache().pipeline()
+	pipe.incr(key)
+	pipe.ttl(key)
+	count, ttl = pipe.execute()
+	if ttl < 0:
+		frappe.cache().expire(key, 60)
+	return int(count) > MAX_NUDGES_PER_MIN
 
 
 def _cursor() -> int:
