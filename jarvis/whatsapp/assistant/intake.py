@@ -1,6 +1,6 @@
 """From stored WhatsApp messages to a chat.
 
-Every minute, after the pull, each sender with New messages gets one job. The job waits a
+After every pull, each sender with New messages gets one job. The job waits a
 moment, so several forwards and "Priya, draft this" become ONE request, then sends it to a
 chat: the one the person is in, or a new one. The messages turn Handled in the transaction
 that saves the chat message, so each one is sent at most once, whatever runs twice or dies
@@ -14,7 +14,7 @@ from frappe.query_builder.functions import Count
 from frappe.utils import add_to_date, cint, now_datetime
 
 from jarvis._redis_lock import redis_lock
-from jarvis.whatsapp import senders, sync
+from jarvis.whatsapp import queue, senders, sync
 from jarvis.whatsapp.assistant import chat, names, prompt, reply
 from jarvis.whatsapp.db import committed
 
@@ -26,6 +26,7 @@ CONTINUE_MIN = 6 * 60
 NO_NAME_MIN = 10
 SETTLE_S = 10
 MAX_WAIT_S = 30
+LOCK_WAIT_S = 60
 MAX_REQUESTS_PER_HOUR = 30
 MAX_ATTEMPTS = 5
 _MAX_ROWS = 200
@@ -33,21 +34,18 @@ _TEXT_ONLY = "Jarvis can only read text messages from WhatsApp for now. Send it 
 
 
 def queue_waiting() -> None:
-	"""One job per sender with New messages. A job already queued is not queued again."""
+	"""One job per sender with New messages, unless one still waits to start."""
 	for number in _waiting_senders():
-		frappe.enqueue(
-			"jarvis.whatsapp.assistant.intake.handle_sender",
-			queue="default",
-			job_id=f"jarvis-whatsapp-assistant-{number}",
-			deduplicate=True,
-			number=number,
-		)
+		method = "jarvis.whatsapp.assistant.intake.handle_sender"
+		queue.enqueue_once(_mark(number), method, queue="default", number=number)
 
 
 def handle_sender(number: str) -> None:
-	with redis_lock(f"whatsapp_assistant:{number}", timeout_s=240) as got:
+	queue.started(_mark(number))
+	# A job that runs now may have read before the newest message, so this one waits its turn.
+	with redis_lock(_lock_name(number), timeout_s=240, blocking_timeout_s=LOCK_WAIT_S) as got:
 		if not got:
-			return  # the running job, or the next minute, takes these messages
+			return  # the next minute takes these messages
 		_settle(number)
 		rows = _new_rows(number)
 		user = _usable_user(number)
@@ -224,6 +222,14 @@ def _newest_name(number: str) -> str | None:
 	return frappe.db.get_value(
 		INBOUND_DT, {"whatsapp_user": number, "state": "New"}, "name", order_by="creation desc"
 	)
+
+
+def _mark(number: str) -> str:
+	return f"sender:{number}"
+
+
+def _lock_name(number: str) -> str:
+	return f"whatsapp_assistant:{frappe.local.site}:{number}"  # a lock key has no site of its own
 
 
 def _waiting_senders() -> list[str]:

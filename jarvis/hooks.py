@@ -309,8 +309,8 @@ after_migrate = [
 scheduler_events = {
 	"cron": {
 		"* * * * *": [
-			# WhatsApp: pull delivery statuses, template changes and messages from admin. Does nothing
-			# until a number is connected.
+			# WhatsApp: pull delivery statuses, template changes and messages from admin, also those
+			# whose nudge was lost. Does nothing until a number is connected.
 			"jarvis.whatsapp.sync.pull_if_connected",
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
