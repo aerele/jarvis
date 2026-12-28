@@ -21,7 +21,8 @@ const mountToaster = () =>
 	(w = mount(NotifyToaster, {
 		global: { stubs: { TransitionGroup: false } },
 	}));
-const card = () => w.find("[role=status]");
+const opener = () => w.find("[data-testid=toast-open]");
+const card = () => opener().element.parentElement;
 const review = () => w.findAll("button").find((b) => b.text() === "Review");
 
 beforeEach(() => {
@@ -49,11 +50,39 @@ describe("NotifyToaster", () => {
 	it("waits while the pointer is on it", async () => {
 		pushToast({ title: "Waiting", waiting: true });
 		mountToaster();
-		await card().trigger("mouseenter");
+		card().dispatchEvent(new Event("mouseenter"));
 		vi.advanceTimersByTime(60000);
 		expect(useToasts().value).toHaveLength(1);
-		await card().trigger("mouseleave");
+		card().dispatchEvent(new Event("mouseleave"));
 		vi.advanceTimersByTime(12000);
+		expect(useToasts().value).toHaveLength(0);
+	});
+
+	it.each([false, true])("opens from a real button (phone width: %s)", async (mobile) => {
+		store.mobile = mobile;
+		const onClick = vi.fn();
+		pushToast({ title: "Waiting", body: "New supplier", onClick, waiting: true });
+		mountToaster();
+		expect(opener().element.tagName).toBe("BUTTON");
+		expect(opener().text()).toContain("New supplier");
+		await opener().trigger("click");
+		expect(onClick).toHaveBeenCalledTimes(1);
+		expect(useToasts().value).toHaveLength(0);
+	});
+
+	it("is announced once, by the stack alone", () => {
+		pushToast({ title: "Waiting", waiting: true });
+		mountToaster();
+		expect(w.attributes("aria-live")).toBe("polite");
+		expect(w.findAll("[role=status], [role=alert], [aria-live]")).toHaveLength(1);
+	});
+
+	it("dismisses without opening", async () => {
+		const onClick = vi.fn();
+		pushToast({ title: "Waiting", onClick, waiting: true });
+		mountToaster();
+		await w.get('[aria-label="Dismiss"]').trigger("click");
+		expect(onClick).not.toHaveBeenCalled();
 		expect(useToasts().value).toHaveLength(0);
 	});
 

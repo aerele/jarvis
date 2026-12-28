@@ -8,10 +8,8 @@
 			<div
 				v-for="t in toasts"
 				:key="t.id"
-				class="pointer-events-auto relative flex cursor-pointer items-center gap-3 overflow-hidden rounded-xl border border-outline-gray-2 bg-surface-white p-3 shadow-xl"
+				class="pointer-events-auto relative flex items-center gap-3 overflow-hidden rounded-xl border border-outline-gray-2 bg-surface-white p-3 shadow-xl"
 				:class="stands(t) && 'pl-4'"
-				role="status"
-				@click="open(t)"
 				@mouseenter="stands(t) && holdToast(t.id)"
 				@mouseleave="stands(t) && startToastTimer(t.id)"
 				@focusin="stands(t) && holdToast(t.id)"
@@ -22,28 +20,40 @@
 					data-testid="toast-waiting"
 					class="absolute inset-y-0 left-0 w-1 [background:var(--brand-grad)]"
 				/>
-				<JarvisMark :size="32" :radius="8" />
-				<div class="min-w-0 flex-1">
-					<div class="truncate text-sm font-semibold text-ink-gray-8">{{ t.title }}</div>
-					<div
-						v-if="t.body"
-						class="text-xs text-ink-gray-5"
-						:class="stands(t) ? 'line-clamp-2' : 'truncate'"
-					>
-						{{ t.body }}
-					</div>
-				</div>
+				<!-- Its ::after covers the pop-up, so a click anywhere opens it. -->
+				<button
+					type="button"
+					class="jv-focus-ring flex min-w-0 flex-1 items-center gap-3 rounded text-left after:absolute after:inset-0"
+					data-testid="toast-open"
+					@click="open(t)"
+				>
+					<JarvisMark :size="32" :radius="8" />
+					<span class="min-w-0 flex-1">
+						<span class="block truncate text-sm font-semibold text-ink-gray-8">{{
+							t.title
+						}}</span>
+						<span
+							v-if="t.body"
+							class="text-p-xs text-ink-gray-5"
+							:class="stands(t) ? 'line-clamp-2' : 'block truncate'"
+						>
+							{{ t.body }}
+						</span>
+					</span>
+				</button>
 				<Button
 					v-if="stands(t)"
+					class="relative z-10"
 					variant="solid"
 					:label="__('Review')"
-					@click.stop="open(t)"
+					@click="open(t)"
 				/>
 				<button
-					class="flex size-6 flex-none items-center justify-center rounded-md text-ink-gray-4 hover:bg-surface-gray-2 hover:text-ink-gray-8"
-					title="Dismiss"
-					aria-label="Dismiss"
-					@click.stop="dismissToast(t.id)"
+					type="button"
+					class="jv-focus-ring relative z-10 flex size-6 flex-none items-center justify-center rounded-md text-ink-gray-4 hover:bg-surface-gray-2 hover:text-ink-gray-8"
+					:title="__('Dismiss')"
+					:aria-label="__('Dismiss')"
+					@click="dismissToast(t.id)"
 				>
 					<svg
 						width="13"
