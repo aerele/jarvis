@@ -651,6 +651,119 @@ class TestPanel5PrepareKill(_PipelineCase):
 		self.assertEqual(frappe.db.count(SESSION, {"user": TEST_USER}), 1)
 
 
+class TestPrepareCrashFreesTheSlot(_PipelineCase):
+	"""An error that escapes prepare must end the turn at once. It used to leave the turn
+	``preparing`` with its chat slot for 5+ minutes, so 4 crashes blocked every chat."""
+
+	def _run(self, rid, target, attribute, side_effect):
+		conv = self._mk_conv()
+		self._mk_turn(conv, rid, self._mk_msg(conv, content="hi"), "queued", version=1, reserved=1)
+		with (
+			self._gateway(_FakeSess()),
+			self._pump_on(),
+			patch.object(target, attribute, side_effect=side_effect),
+		):
+			prepare.run_prepare(rid, self._target)
+		return conv
+
+	def _errors(self, rid):
+		return [p for p in self._pubs if p.get("kind") == "run:error" and p.get("run_id") == rid]
+
+	def test_crash_ends_the_turn_and_shows_the_error_on_the_reply(self):
+		# A write conflict counts too: Frappe re-runs that job, but the re-run skips the turn.
+		for i, exc in enumerate((RuntimeError("boom"), frappe.QueryDeadlockError("conflict"))):
+			with self.subTest(exc=type(exc).__name__):
+				rid = f"pmp_crash_{i}"
+				self._run(rid, prepare, "_load_context", exc)
+				self.assertEqual(self._state(rid), "errored")
+				self.assertEqual(int(self._val(rid, "reserved")), 0)
+				reply = frappe.db.get_value(
+					MSG, self._val(rid, "assistant_message"), ["streaming", "error"], as_dict=True
+				)
+				self.assertEqual((int(reply.streaming), bool(reply.error)), (0, True))
+				self.assertEqual(len(self._errors(rid)), 1)
+
+	def test_crash_while_creating_the_reply_row_still_frees_the_slot(self):
+		rid = "pmp_crash_insert"
+		# A model switch waits for in-flight turns: the crash end must wake it.
+		with patch("jarvis.chat.llm_switch.apply_if_active") as switch:
+			self._run(rid, prepare, "_create_placeholder_locked", RuntimeError("boom"))
+		self.assertEqual(self._state(rid), "errored")
+		self.assertEqual(int(self._val(rid, "reserved")), 0)
+		self.assertEqual(len(self._errors(rid)), 1)
+		switch.assert_called_once()
+
+	def test_crash_before_the_reply_row_exists_creates_it_for_the_error(self):
+		"""The error text and Retry live on the reply row, so the handler must make one."""
+		rid, real, calls = "pmp_crash_early", prepare._attach_placeholder_unit, []
+
+		def once(*args):
+			calls.append(1)
+			if len(calls) == 1:
+				raise RuntimeError("boom")
+			return real(*args)
+
+		self._run(rid, prepare, "_attach_placeholder_unit", once)
+
+		self.assertEqual(self._state(rid), "errored")
+		reply = self._val(rid, "assistant_message")
+		self.assertEqual(
+			frappe.db.get_value(MSG, reply, ["streaming", "error"]), (0, "Could not prepare the message.")
+		)
+		self.assertEqual([p.get("message_id") for p in self._errors(rid)], [reply])
+
+	def test_repeated_write_conflicts_at_a_fenced_step_free_the_slot(self):
+		"""These steps catch their own conflict and used to return ``*_lost`` with the turn
+		still ``preparing``: the slot stayed held until the watchdog."""
+		units = ("_attach_placeholder_unit", "_store_dispatch_payload_unit", "_mark_ready_unit")
+		for i, unit in enumerate(units):
+			with self.subTest(unit=unit):
+				rid = f"pmp_crash_conflict_{i}"
+				self._run(rid, prepare, unit, frappe.QueryDeadlockError("conflict"))
+				self.assertEqual(self._state(rid), "errored")
+				self.assertEqual(int(self._val(rid, "reserved")), 0)
+				self.assertEqual(len(self._errors(rid)), 1)
+
+	def test_crash_log_names_the_run_and_the_chat(self):
+		rid = "pmp_crash_log"
+		with patch.object(frappe, "log_error") as log:
+			conv = self._run(rid, prepare, "_load_context", RuntimeError("boom"))
+		crashed = [
+			c.kwargs["message"] for c in log.call_args_list if c.kwargs.get("title") == "prepare.crashed"
+		]
+		self.assertEqual(len(crashed), 1)
+		self.assertIn(f"run_id={rid} conversation={conv}", crashed[0])
+
+	def test_failed_crash_log_does_not_keep_the_slot(self):
+		rid = "pmp_crash_nolog"
+		with patch.object(frappe, "log_error", side_effect=RuntimeError("log table down")):
+			self._run(rid, prepare, "_load_context", RuntimeError("boom"))
+		self.assertEqual(self._state(rid), "errored")
+		self.assertEqual(int(self._val(rid, "reserved")), 0)
+
+	def test_a_reply_stopped_during_the_crash_shows_no_error(self):
+		"""Stop lands after the handler's ownership check: the error must lose to it."""
+		rid, real = "pmp_crash_stopped", ts.prepare_errored
+
+		def stopped_first(run_id, version, error=None):
+			frappe.db.set_value(TURN, run_id, {"state": "cancelled", "version": version + 1})
+			return real(run_id, version, error=error)
+
+		with patch.object(ts, "prepare_errored", side_effect=stopped_first):
+			self._run(rid, prepare, "_load_context", RuntimeError("boom"))
+
+		self.assertEqual(self._state(rid), "cancelled")
+		self.assertFalse(frappe.db.get_value(MSG, self._val(rid, "assistant_message"), "error"))
+		self.assertEqual(self._errors(rid), [])
+
+	def test_crash_after_ready_does_not_error_the_turn(self):
+		rid = "pmp_crash_ready"
+		self._run(rid, pump, "ensure_pump", RuntimeError("boom"))
+		self.assertEqual(self._state(rid), "ready")
+		self.assertFalse(frappe.db.get_value(MSG, self._val(rid, "assistant_message"), "error"))
+		self.assertEqual(self._errors(rid), [])
+
+
 # --------------------------------------------------------------------------- #
 # 4. PANEL 8 — unfinishable enrichment -> force-done at 3 -> turn reaches done
 # --------------------------------------------------------------------------- #
