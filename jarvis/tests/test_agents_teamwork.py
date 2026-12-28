@@ -1060,3 +1060,20 @@ class TestQuickAsk(TeamCase):
 		out = self.ask()
 		self.assertLess(time.monotonic() - started, HOLD_BUDGET_SECONDS)
 		self.assertIn("has not answered yet", out["note"])
+
+	def test_a_quick_ask_with_no_chat_passes_the_sweep_and_goes_with_the_agent(self):
+		"""The break: the sweep failing an answered quick ask (or posting "could not answer" for it),
+		or the clean-up of a deleted agent stopping on an ask that has no answering chat."""
+		self.agents()
+		self.ask()
+		ask = frappe.db.get_value(ASK, {"asked_agent": self.mate.name}, "name")
+		old = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-1)
+		frappe.db.set_value(ASK, ask, "creation", old, update_modified=False)
+		lines = self.asks_line()
+		teamwork.sweep()
+		teamwork.drop_leftover_sessions()
+		self.assertEqual(frappe.db.get_value(ASK, ask, "status"), "Answered")
+		self.assertEqual(self.asks_line(), lines)
+		self.assertEqual(self.deleted, [], "no runtime session is touched")
+		teamwork.delete_for_agent(self.mate.name)
+		self.assertFalse(frappe.db.exists(ASK, ask))
