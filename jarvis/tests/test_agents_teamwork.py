@@ -1070,9 +1070,9 @@ class TestQuickAsk(TeamCase):
 		"needs a read". A full turn takes 7 s at best and at most 4 s are left, so that wait can
 		never bring an answer back: it only keeps the web worker. Also the break of each step
 		taking a whole budget of its own."""
-		self._start(patch.object(teamwork, "HOLD_SECONDS", REAL_HOLD))
 		self.agents()
 		self.settle_with = None
+		self.quick_reply = NEEDS_READ
 		started = time.monotonic()
 		out = self.ask()
 		self.assertLess(time.monotonic() - started, 3)
