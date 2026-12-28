@@ -22,7 +22,7 @@ INBOUND_DT = "Jarvis WhatsApp Inbound"
 USER_DT = "Jarvis WhatsApp User"
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 CONTEXT_MIN = 15
-CONTINUE_MIN = 60
+CONTINUE_MIN = 6 * 60
 SETTLE_S = 10
 MAX_WAIT_S = 30
 MAX_REQUESTS_PER_HOUR = 30
@@ -108,7 +108,7 @@ def _handle(number: str, user: str, request: list) -> None:
 
 def _open_chat(number: str, user: str, rows: list) -> str | None:
 	"""The chat this request goes on in: the one it replies to, else the one the person
-	used in the last hour."""
+	used in the last six hours."""
 	replied = next((r.replied_chat for r in reversed(rows) if r.get("replied_chat")), None)
 	name = replied or _recent_chat(number, user, CONTINUE_MIN)
 	open_chat = {"name": name, "owner": user, "status": ("!=", "Archived"), chat.FLAG: 1}
