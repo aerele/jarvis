@@ -64,6 +64,21 @@ class TestReads(AssistantCase):
 				self.assertEqual(error["code"], "PermissionDeniedError")
 				self.assertIn("open Jarvis", error["message"])
 
+	def test_a_query_cannot_read_or_test_it(self):
+		phones = {"from": "Contact", "select": ["name", "mobile_no"], "limit": 5}
+		search = {
+			"from": "Contact",
+			"select": ["name"],
+			"where": [{"field": "mobile_no", "op": "like", "value": "98%"}],
+			"limit": 5,
+		}
+		for spec in (phones, search):
+			with self.subTest(spec=spec):
+				hidden = self.tool(self.conv, "query", {"spec": spec})
+				self.assertFalse(hidden["ok"], hidden)
+				self.assertIn("open Jarvis", hidden["error"]["message"])
+				self.assertTrue(self.tool(self._plain_chat(), "query", {"spec": spec})["ok"])
+
 	def test_code_cannot_read_it_either(self):
 		code = f"result = get_list('Contact', filters={{'name': {self.contact!r}}}, fields=['name', 'mobile_no'])"
 		out = self.tool(self.conv, "compute", {"code": code, "description": "contacts"})
