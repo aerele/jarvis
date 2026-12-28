@@ -2,7 +2,7 @@
 
 import frappe
 
-from jarvis.chat.directive_filter import clean_added
+from jarvis.chat.directive_filter import RUNTIME_OPTION, SLASH_TOKEN, clean_added
 
 INBOUND_DT = "Jarvis WhatsApp Inbound"
 MAX_MESSAGES = 20
@@ -30,7 +30,7 @@ def visible_text(rows: list) -> str:
 	"""What the chat shows. Forwarded lines are quoted."""
 	parts = [_ASK, *(_cut(r.text) for r in rows if not r.forwarded)]
 	# Neutralized: a runtime command typed by a stranger must not make the send refuse it all.
-	quoted = [_quote(clean_added(_cut(r.text))) for r in rows if r.forwarded]
+	quoted = [_quote(_inert(_cut(r.text))) for r in rows if r.forwarded]
 	return "\n\n".join([*parts, *([_QUOTED, *quoted] if quoted else [])])
 
 
@@ -54,6 +54,15 @@ def _rows(conversation: str) -> list:
 		fields=["name", "text", "forwarded"],
 		order_by="received_at asc, creation asc",
 	)
+
+
+def _inert(text: str) -> str:
+	"""A forwarded link with ``runtime=`` in it, beside any ``/`` in the chat, also reads as a
+	command. Look-alikes keep it readable; the model still gets the original, fenced."""
+	text = RUNTIME_OPTION.sub(
+		lambda m: m[0].replace("=", "\uff1d").replace("--", "\u2010\u2010"), clean_added(text)
+	)
+	return SLASH_TOKEN.sub(lambda m: "\u2215" + m[0][1:], text) if RUNTIME_OPTION.search(text) else text
 
 
 def _cut(text) -> str:

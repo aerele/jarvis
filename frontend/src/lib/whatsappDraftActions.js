@@ -9,7 +9,15 @@ export function replyLine(status) {
 	if (status === "Failed") return "Draft created, but the WhatsApp reply was not sent.";
 	if (status === "Queued" || status === "Unconfirmed")
 		return "Draft created. WhatsApp has not confirmed the reply yet, and Jarvis will not send it again.";
-	return status ? "Draft created and reply sent." : "Draft created.";
+	return status
+		? "Draft created and reply sent."
+		: "Draft created. No WhatsApp reply is recorded for it.";
+}
+
+// The toast for that line: a reply nobody has confirmed is not a success.
+export function replyKind(status) {
+	if (status === "Failed") return "error";
+	return ["Sent", "Delivered", "Read"].includes(status) ? "success" : "warning";
 }
 
 export function refusalMessage(res) {

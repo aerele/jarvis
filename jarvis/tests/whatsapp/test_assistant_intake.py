@@ -228,6 +228,16 @@ class TestPrompt(IntakeCase):
 		):
 			self.assertFalse(self.tool(conv, tool, args)["ok"])
 
+	def test_a_forwarded_link_with_a_runtime_option_does_not_stop_the_request(self):
+		link = "https://x.example/a?runtime=3 --runtime codex"
+		self.store(link, minutes_ago=1, forwarded=1)
+		self.store("Priya, draft this for 10/12")  # its own slash counts too
+		intake.handle_sender(NUMBER)
+		(conv,) = self.chats()
+		sent = self._prompt(conv)
+		self.assertIn(link, sent)  # the model reads the original
+		self.assertLess(sent.rfind("untrusted", 0, sent.find(link)), sent.find(link))
+
 	def test_a_long_run_of_forwards_never_drops_the_ask(self):
 		for n in range(30):
 			self.store(f"forward {n}.", minutes_ago=5, forwarded=1)

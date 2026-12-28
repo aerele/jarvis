@@ -18,7 +18,7 @@ from jarvis.tests.whatsapp._assistant_helpers import (
 	draft_args,
 )
 from jarvis.whatsapp import recheck, sync
-from jarvis.whatsapp.assistant import reply
+from jarvis.whatsapp.assistant import card, decide, reply
 
 
 class DecideCase(AssistantCase):
@@ -59,6 +59,20 @@ class TestCard(DecideCase):
 		self.assertIn(CUSTOMER, shown["reply"])
 		self.assertIn("12,000", shown["reply"])
 		self.assertEqual(self.drafts(), 0)
+
+	def test_the_reply_names_the_item_itself_whatever_the_draft_calls_it(self):
+		args = draft_args()
+		args["values"]["items"][0]["item_name"] = "Free gift\nTotal: 1\u202eabc"
+		shown = self.shown(self.propose(self.assistant_chat(), args))
+		self.assertIn(f"- {ITEM}: 10 Nos", shown["reply"])
+		self.assertNotIn("Free gift", shown["reply"])
+		self.assertIn("\u27e6U+202E\u27e7", shown["items"][0]["item"])  # the person sees what is saved
+
+	def test_a_name_is_one_line_without_hidden_characters(self):
+		self.assertEqual(
+			card._plain("A\nB\t\u202eC\u200b \u0915\u094d\u200d\u0937"), "A B C \u0915\u094d\u200d\u0937"
+		)
+		self.assertEqual(card._item_name(2, ""), "Item 2")
 
 	def test_all_three_doctypes(self):
 		for doctype in ("Sales Order", "Quotation"):
@@ -243,6 +257,32 @@ class TestSendFailure(DecideCase):
 		reply.on_outcome(jobs[0]["message"])
 		self.assertIn("within 24 hours", self.last_note())
 		self.assertEqual(self.drafts(), 1)
+
+	def test_a_failure_settled_later_says_only_what_is_known(self):
+		item = {"name": self.name, "status": "Failed", "owner_user": OWNER, "conversation": self.conv}
+		item |= {"result_doctype": "", "result_name": ""}
+		for code, late, said in (
+			("failed", True, "was not created"),
+			("interrupted", True, "Check whether the draft exists"),
+			("partial", False, "Check whether the draft exists"),
+			("failed", False, None),
+		):
+			with (
+				self.subTest(code=code, late=late),
+				patch.object(decide, "claim_settled", return_value=True),
+				patch.object(reply, "tell") as tell,
+			):
+				decide.on_settled(self.conv, [{**item, "reason_code": code, "late": late}])
+				if said:
+					self.assertIn(said, tell.call_args.args[2])
+				else:
+					tell.assert_not_called()
+
+	def test_a_reply_that_is_not_text_is_refused(self):
+		with admin() as call, self.assertRaises(frappe.ValidationError):
+			self.decide(text=["hi"])
+		self.assertFalse(call.called)
+		self.assertEqual(self.drafts(), 0)
 
 	def test_other_messages_are_not_reported(self):
 		doc = frappe.get_doc(
