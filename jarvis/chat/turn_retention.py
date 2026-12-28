@@ -67,9 +67,7 @@ def _log_run(days: int, deleted: int, stopped: str) -> None:
 	try:
 		from jarvis.chat.latency import get_logger
 
-		get_logger().info(
-			"turn_retention purge keep_days=%s deleted=%s stopped=%s", days, deleted, stopped
-		)
+		get_logger().info("turn_retention purge keep_days=%s deleted=%s stopped=%s", days, deleted, stopped)
 	except Exception:
 		pass
 
