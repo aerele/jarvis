@@ -84,6 +84,7 @@ vi.mock("frappe-ui", async () => {
 		dayjsLocal: (d) => ({
 			fromNow: () => (d ? "2 minutes ago" : ""),
 		}),
+		dayjs: (d) => ({ fromNow: () => (d ? "2 minutes ago" : "") }),
 	};
 });
 
