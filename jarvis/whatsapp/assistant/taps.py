@@ -78,6 +78,8 @@ def _refusal(row, mark: str, sent, tap) -> str | None:
 		return _state_text(get_row(row.name))
 	if row.creation > sent.creation or buttons.fingerprint(row) != mark or not buttons.offer(row.name):
 		return _NOT_OPEN
+	if buttons.carried_by(sent.name) != row.name:
+		return _NOT_OPEN  # one of our messages, but not the one with these buttons
 	# Meta's time of the tap: a slow site must not refuse a tap that was in time.
 	if tap.received_at > add_to_date(sent.creation, minutes=buttons.VALID_MIN):
 		return _EXPIRED
@@ -154,7 +156,7 @@ def _say(tap, row, number: str, text: str) -> None:
 
 def _message_tapped(wamid: str, number: str):
 	filters = {"wamid": wamid, "to_number": number, "reference_doctype": chat.CONV}
-	fields = ["reference_name", "creation"]
+	fields = ["name", "reference_name", "creation"]
 	return frappe.db.get_value(reply.MESSAGE_DT, filters, fields, as_dict=True) if wamid else None
 
 

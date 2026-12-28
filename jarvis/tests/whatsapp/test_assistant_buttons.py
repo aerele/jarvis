@@ -18,7 +18,7 @@ from jarvis.tests.whatsapp._assistant_helpers import (
 	draft_args,
 )
 from jarvis.whatsapp import inbound
-from jarvis.whatsapp.assistant import answer, buttons, card, intake, taps, turn_end
+from jarvis.whatsapp.assistant import answer, buttons, card, intake, reply, taps, turn_end
 
 SENT = "wamid.CARD"
 SUPPLIER = "WA Assistant Supplier"
@@ -226,6 +226,15 @@ class TestTap(ButtonsCase):
 			with self.subTest(button_id=button_id, reply_to=reply_to):
 				self.tap(button_id, reply_to)
 				self.assertEqual((self.status(name), self.drafts()), ("Pending", 0))
+
+	def test_the_buttons_count_only_on_the_message_that_carried_them(self):
+		"""On a later answer of ours the 10 minutes would start again."""
+		name, sent = self.ask()
+		later = reply.queue_answer("later", conversation=self.conv, to=NUMBER, owner=OWNER)
+		frappe.db.set_value(MESSAGE_DT, later, {"wamid": "wamid.LATER", "status": "Sent"})
+		frappe.db.commit()
+		said = self.tap(sent["buttons"][0]["id"], "wamid.LATER")
+		self.assertEqual((said, self.status(name), self.drafts()), ([taps._NOT_OPEN], "Pending", 0))
 
 	def test_a_number_that_changed_hands_cannot_decide(self):
 		name, sent = self.ask()
