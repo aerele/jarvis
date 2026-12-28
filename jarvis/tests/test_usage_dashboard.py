@@ -198,7 +198,8 @@ class TestUsageDashboard(FrappeTestCase):
 		result = self._build(scope="workspace")
 		self.assertEqual(result["scope"], "me")
 		self.assertFalse(result["canWorkspaceScope"])
-		self.assertNotIn("apiBalanceProviders", result)
+		for key in ("subscriptionProviders", "apiKeyProviders", "apiBalanceProviders"):
+			self.assertNotIn(key, result)
 		self.assertEqual(result["totals"]["uncachedInput"], 1)
 
 	def test_workspace_scope_adds_every_user_and_the_workspaces_own_work(self):
@@ -210,6 +211,8 @@ class TestUsageDashboard(FrappeTestCase):
 		result = self._build(scope="workspace", admin=True)
 		self.assertEqual(result["scope"], "workspace")
 		self.assertEqual(result["totals"]["uncachedInput"] - before, 111)
+		for key in ("subscriptionProviders", "apiKeyProviders", "apiBalanceProviders"):
+			self.assertIsInstance(result[key], list)
 
 	def test_workspace_work_is_not_part_of_one_users_usage(self):
 		_turn(USER_A, tokens_in=1)
