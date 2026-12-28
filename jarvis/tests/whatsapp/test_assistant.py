@@ -416,6 +416,12 @@ class TestSettings(AssistantCase):
 		values = {"enabled": 1, "name": "Priya", "aliases": "", "message_retention_days": 30, **over}
 		return self._as(BOSS, assistant_api.save_assistant, **values)
 
+	def test_a_save_without_the_switch_leaves_it_as_it_is(self):
+		self._save()
+		frappe.db.set_single_value(SETTINGS_DT, "assistant_enabled", 0)  # someone else turned it off
+		form = {"name": "Priya", "aliases": "", "message_retention_days": 30}
+		self.assertFalse(self._as(BOSS, assistant_api.save_assistant, **form)["enabled"])
+
 	def test_names_in_any_script_are_accepted(self):
 		for name in ("Priya", "பிரியா", "प्रिया", "بريا", "小美", "Anne-Marie", "R2 D2"):
 			with self.subTest(name):
