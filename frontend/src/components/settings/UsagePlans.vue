@@ -18,10 +18,10 @@
 		</div>
 
 		<ul class="mt-2 border-t border-outline-gray-1 divide-y divide-outline-gray-1">
-			<!-- Connected subscriptions: normalized capacity windows -->
+			<!-- Connected subscriptions and their limits -->
 			<li
-				v-for="(p, idx) in limits"
-				:key="limitRowKey(p, idx)"
+				v-for="p in limits"
+				:key="p.provider"
 				class="min-w-0 py-3 last:pb-0"
 				data-testid="subscription-provider"
 			>
@@ -34,10 +34,10 @@
 						>· {{ p.plan }}</span
 					>
 					<span
-						v-if="accountScopeLabel(p)"
+						v-if="accountLabel(p)"
 						class="min-w-0 break-words [overflow-wrap:anywhere] text-xs font-normal text-ink-gray-6"
 					>
-						· {{ accountScopeLabel(p) }}
+						· {{ accountLabel(p) }}
 					</span>
 				</div>
 				<time
@@ -47,17 +47,15 @@
 					>Updated {{ timeAgo(p.updatedAt) }}</time
 				>
 				<div
-					v-for="w in windowsOf(p)"
-					:key="w.key + (w.model || '')"
+					v-for="w in normalizeSubscriptionWindows(p)"
+					:key="w.key"
 					class="mt-3"
 					data-testid="plan-limit"
 				>
 					<div
 						class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs"
 					>
-						<span class="min-w-0 break-words text-ink-gray-7">{{
-							windowLabel(w)
-						}}</span>
+						<span class="min-w-0 break-words text-ink-gray-7">{{ w.label }}</span>
 						<span
 							class="shrink-0 font-medium tabular-nums"
 							:class="remainingClass(w.status)"
@@ -71,9 +69,7 @@
 					<UsageLimitBar
 						class="mt-1.5"
 						:used-pct="w.usedRaw"
-						:aria-label="`${usageProviderName(p.provider)} ${
-							accountScopeLabel(p) || `account ${idx + 1}`
-						} ${windowLabel(w)}`"
+						:aria-label="`${usageProviderName(p.provider)} ${w.label}`"
 						:aria-valuetext="`${formatCapacityPct(
 							w.usedRaw
 						)} used, ${formatCapacityPct(w.remainingPct)} remaining`"
@@ -128,24 +124,10 @@ const sharedUpdatedLabel = computed(() =>
 	sharedUpdatedAt.value ? timeAgo(sharedUpdatedAt.value) : ""
 );
 
-function limitRowKey(p, idx) {
-	return `limits:${p.provider}:${p.accountId || idx}`;
-}
-
-function accountScopeLabel(p) {
-	if (p.accountLabel) return p.accountLabel;
-	if (p.accountScope === "active_account" && Number(p.accountCountConfigured || 0) > 1) {
-		return "Active account";
-	}
-	return "";
-}
-
-function windowLabel(w) {
-	return w.model && !w.label.includes(w.model) ? `${w.label} · ${w.model}` : w.label;
-}
-
-function windowsOf(p) {
-	return normalizeSubscriptionWindows(p);
+// With several accounts the limits are those of the one in use.
+function accountLabel(p) {
+	const n = Number(p.accountCountConfigured || 0);
+	return n > 1 ? `1 of ${n} accounts` : "";
 }
 
 function remainingClass(status) {

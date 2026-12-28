@@ -5,7 +5,11 @@
 		:disable-outside-click-to-close="disableOutsideClickToClose"
 	>
 		<template #body-content>
-			<div class="flex min-w-0 flex-col gap-4" data-testid="user-usage-report-dialog">
+			<div
+				class="flex min-w-0 flex-col gap-4"
+				data-dialog-level="2"
+				data-testid="user-usage-report-dialog"
+			>
 				<div
 					class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-gray-1 pb-3"
 				>
@@ -84,7 +88,7 @@
 							</dd>
 						</div>
 						<div class="px-3 py-2">
-							<dt class="text-xs text-ink-gray-6">Turns</dt>
+							<dt class="text-xs text-ink-gray-6">Replies</dt>
 							<dd class="mt-0.5 text-sm font-semibold tabular-nums text-ink-gray-9">
 								{{ usageNumber(summary.turns) }}
 							</dd>
@@ -292,7 +296,7 @@ const columns = computed(() => [
 	{ label: "Date", key: "date", width: "minmax(6rem, 1fr)" },
 	{ label: "Model", key: "model", width: "minmax(9rem, 2fr)" },
 	{ label: "Tokens", key: "tokens", width: "minmax(5rem, 1fr)", align: "right" },
-	{ label: "Turns", key: "turns", width: "minmax(4rem, 1fr)", align: "right" },
+	{ label: "Replies", key: "turns", width: "minmax(4rem, 1fr)", align: "right" },
 	...(hasReportedCost.value
 		? [{ label: "Reported cost", key: "cost", width: "minmax(7rem, 1fr)", align: "right" }]
 		: []),
