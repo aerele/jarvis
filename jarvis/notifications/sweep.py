@@ -24,7 +24,7 @@ def run() -> None:
 	if not since:
 		since = str(now_datetime())
 		frappe.db.set_default(SINCE, since)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the cutoff outlives a failed item
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- a failed item rolls back; the cutoff must stay
 	notified = channels.notified_items()
 	for key, items in (("notified", notified), ("waiting", _open_items(since) - notified)):
 		for doctype, name in _window(items, key):
@@ -41,7 +41,7 @@ def _sync_one(doctype: str, name: str) -> None:
 		sync.sync(doctype, name, toast=False)
 	except Exception:
 		frappe.db.rollback()
-		trigger.log("jarvis.notifications.sweep_failed")
+		trigger.log("jarvis.notifications.sweep_failed", f"{doctype} {name}")
 
 
 def _open_items(since: str) -> set[tuple[str, str]]:
@@ -50,6 +50,7 @@ def _open_items(since: str) -> set[tuple[str, str]]:
 
 	def names(doctype, **filters):
 		filters["creation"] = [">=", since]
+		# Skips permissions: a system job, and ``sync`` checks each person's access.
 		return {(doctype, n) for n in frappe.get_all(doctype, filters=filters, pluck="name")}
 
 	return (

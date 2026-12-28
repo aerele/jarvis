@@ -1855,7 +1855,7 @@ def _badge_cutoff():
 	return frappe.utils.add_to_date(frappe.utils.now_datetime(), seconds=-BOARD_BADGE_DELAY_S)
 
 
-def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
+def _safe_chat_badge_rows(me: str, *, before=None, after=None, strict: bool = False) -> list:
 	"""The chat rows that may truthfully contribute to an approval badge.
 
 	The lane already hides a Pending chat action unless its close-fence map is
@@ -1863,6 +1863,8 @@ def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
 	a hidden stale card sends a person to an empty board and can keep refreshing
 	forever after a capped close cleanup.  Older schemas lack the fence field, so
 	they intentionally produce no chat badge until the close migration is ready.
+	``strict`` raises when the fences cannot be read, for a caller to whom "no rows"
+	means "answered".
 	"""
 	from jarvis.chat.agent_closure import (
 		PENDING_ACTION_FENCE_FIELD,
@@ -1880,6 +1882,8 @@ def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
 	try:
 		expected_fences = expected_confirmation_fences()
 	except Exception as exc:
+		if strict:
+			raise
 		frappe.logger("jarvis.pending_confirm").error(
 			"pending action badge fence read failed: %s", type(exc).__name__
 		)

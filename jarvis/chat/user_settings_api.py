@@ -21,6 +21,7 @@ from frappe.utils import cint, sbool
 
 from jarvis.chat import agent_session_pool, txn, usage
 from jarvis.exceptions import AgentUnreachableError
+from jarvis.notifications import trigger as notices
 from jarvis.permissions import require_jarvis_access, require_jarvis_admin
 
 # NOTE: `from __future__ import annotations` above turns every annotation in this
@@ -201,8 +202,8 @@ def update_my_settings(
 		doc.show_holiday_touches = 1 if sbool(show_holiday_touches) else 0
 	if suggest_replies is not None:
 		doc.suggest_replies = 1 if sbool(suggest_replies) else 0
-	notices = (notify_my_chats, notify_my_documents, notify_reviews, notify_manager_items)
-	for field, value in zip(_NOTICE_FIELDS, notices, strict=True):
+	groups = (notify_my_chats, notify_my_documents, notify_reviews, notify_manager_items)
+	for field, value in zip(_NOTICE_FIELDS, groups, strict=True):
 		if value is not None:
 			doc.set(field, 1 if sbool(value) else 0)
 	# The default pre-arms every new chat with no dialog, so it can never be on while
@@ -229,6 +230,8 @@ def update_my_settings(
 	# ignore_permissions: the row is owner-scoped by construction (we loaded the
 	# caller's own row), and only permlevel-0 pref fields are touched here.
 	doc.save(ignore_permissions=True)
+	if any(value is not None for value in groups):
+		notices.user_changed(doc.user)
 	return {"ok": True, "data": _settings_payload(doc)}
 
 
