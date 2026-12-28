@@ -44,6 +44,16 @@ _LIMIT = (
 	"This chat came from WhatsApp. It can only propose one draft Sales Invoice, Sales Order or "
 	"Quotation with create_doc. Nothing was done. Tell the user to do anything else in another chat."
 )
+# The model previews before it creates. Told only "not allowed", it gives up on the whole request.
+_NO_PREVIEW = (
+	"No preview is needed in this chat. Call create_doc now with the same doctype and values: it runs "
+	"the same check, saves nothing, and puts the draft on the Approval Board."
+)
+_OFF = (
+	"{0} is off in a chat from WhatsApp and did nothing, but the request can go on. Look records up with get_list or "
+	"get_doc, then propose the one draft Sales Invoice, Sales Order or Quotation with create_doc. Tell "
+	"the user to use another chat only for work that is not such a draft."
+)
 _WAITS = (
 	"This request already has a draft on the Approval Board. Nothing more was added. "
 	"End your turn; the user decides there, or writes here to change it."
@@ -58,7 +68,9 @@ INBOUND_DT = "Jarvis WhatsApp Inbound"
 
 def refusal(tool: str) -> dict | None:
 	"""The refusal for a tool this chat may not use."""
-	return None if tool == PROPOSE or tool in READS else _error("PermissionDeniedError", _LIMIT)
+	if tool == PROPOSE or tool in READS:
+		return None
+	return _error("PermissionDeniedError", _NO_PREVIEW if tool == "preview_doc" else _OFF.format(tool))
 
 
 def propose(args, conversation: str) -> dict:

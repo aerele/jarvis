@@ -17,6 +17,15 @@ class TestGate(AssistantCase):
 		super().setUp()
 		self.conv = self.assistant_chat()
 
+	def test_a_refusal_says_how_to_go_on(self):
+		"""The model previews first, and took a bare "not allowed" as the end of the request."""
+		for tool, says in (("preview_doc", "No preview is needed"), ("recall", "recall is off")):
+			with self.subTest(tool):
+				error = gate.refusal(tool)["error"]
+				self.assertEqual(error["code"], "PermissionDeniedError")
+				self.assertIn(says, error["message"])
+				self.assertIn("create_doc", error["message"])
+
 	def test_every_other_tool_is_refused(self):
 		"""The whole registry, so a new tool is refused until it is allowed on purpose."""
 		with patch("jarvis.api.dispatch") as ran:
