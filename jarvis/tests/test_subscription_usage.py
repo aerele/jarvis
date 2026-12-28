@@ -126,6 +126,18 @@ class TestReadPlanUsage(PlanLimitsCase):
 		self.assertFalse(self.out["refreshing"])
 		self.enqueue.assert_not_called()
 
+	def test_a_saved_sign_in_that_cannot_be_read_is_a_failed_reading(self):
+		row = model("anthropic")
+		row.accounts_json = json.dumps(["not a dict"])
+		self.connect(row)
+		self.job(answer(provider_row())).assert_not_called()
+		self.assertEqual(self.read(), {})
+		self.assertFalse(self.out["refreshing"])
+		self.log_error.assert_called_once()
+		with self.later(cache.RETRY_GAP_S + 1):
+			self.read(retry=True)
+			self.assertTrue(self.out["refreshing"])
+
 	def test_page_opens_never_decrypt_or_call_anyone(self):
 		with patch(POST) as call:
 			self.assertEqual(self.read(), {})
