@@ -20,6 +20,8 @@ from jarvis.whatsapp.db import committed
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 USER_DT = "Jarvis WhatsApp User"
 INBOUND_DT = "Jarvis WhatsApp Inbound"
+# What a message nobody acts on is left with. The row stays, so it is never taken in twice.
+IGNORED = {"state": "Ignored", "text": ""}
 MAX_SENDERS = 200  # admin's limit
 # Stored in place of the fingerprint while nobody knows which list admin holds.
 UNKNOWN = "unknown"
@@ -127,7 +129,7 @@ def search_linkable(query: str, limit: int = 20) -> list[dict]:
 def ignore_waiting(number: str) -> None:
 	"""Messages not acted on yet must not reach the number's next user, or come back to life
 	when it is turned on again."""
-	frappe.db.set_value(INBOUND_DT, {"from_number": number, "state": "New"}, "state", "Ignored")
+	frappe.db.set_value(INBOUND_DT, {"from_number": number, "state": "New"}, IGNORED)
 
 
 def on_user_trash(doc, method=None) -> None:

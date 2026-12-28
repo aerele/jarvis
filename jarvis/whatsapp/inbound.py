@@ -44,6 +44,10 @@ def record(item: dict) -> str | None:
 
 def purge_old() -> None:
 	"""Daily. Deletes for good: a Deleted Document copy would keep the text."""
+	# Left waiting when the assistant was turned off: nothing else would erase these sooner.
+	stale = add_to_date(now_datetime(), days=-1)
+	with committed():
+		frappe.db.set_value(INBOUND_DT, {"state": "New", "received_at": ("<", stale)}, senders.IGNORED)
 	cutoff = add_to_date(now_datetime(), days=-assistant_settings.retention_days())
 	while names := frappe.get_all(
 		INBOUND_DT, filters={"received_at": ("<", cutoff)}, pluck="name", limit=_PURGE_BATCH

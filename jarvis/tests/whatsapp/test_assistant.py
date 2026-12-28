@@ -104,7 +104,7 @@ class TestSenders(AssistantCase):
 		self.assertTrue(state["push"]["pending"])
 		self.assertIn("admin is down", state["push"]["error"])
 		self.assertIsNone(inbound.record(message("wamid.LATE")))
-		self.assertEqual(frappe.db.get_value(INBOUND_DT, waiting, "state"), "Ignored")
+		self.assertEqual(frappe.db.get_value(INBOUND_DT, waiting, ["state", "text"]), ("Ignored", ""))
 		with patch(LIST_CALL) as call:
 			self.assertTrue(senders.push())
 			self.assertTrue(senders.push())
@@ -453,6 +453,18 @@ class TestSettings(AssistantCase):
 
 
 class TestPurge(AssistantCase):
+	def test_a_message_left_waiting_loses_its_text_after_a_day(self):
+		make_sender(RAVI_NUMBER, RAVI)
+		day = 86400
+		old = inbound.record(message("wamid.OLD", timestamp=now_epoch() - 2 * day))
+		used = inbound.record(message("wamid.USED", timestamp=now_epoch() - 2 * day))
+		frappe.db.set_value(INBOUND_DT, used, "state", "Handled")
+		fresh = inbound.record(message("wamid.NEW", timestamp=now_epoch()))
+		inbound.purge_old()
+		self.assertEqual(frappe.db.get_value(INBOUND_DT, old, ["state", "text"]), ("Ignored", ""))
+		for kept in (used, fresh):
+			self.assertTrue(frappe.db.get_value(INBOUND_DT, kept, "text"))
+
 	def test_old_messages_are_deleted_for_good(self):
 		make_sender(RAVI_NUMBER, RAVI)
 		day = 86400
