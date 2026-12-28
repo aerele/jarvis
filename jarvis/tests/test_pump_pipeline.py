@@ -1341,9 +1341,7 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 		"""A re-sent turn went out under the ``-r1`` key: the lane must listen on that one."""
 		conv = self._mk_conv()
 		rid = "pmp_rec_unacked_r1"
-		_amsg, epoch = self._seed_streaming_gone(
-			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=5
-		)
+		_amsg, epoch = self._seed_streaming_gone(conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=5)
 		self._unack(rid)
 		frappe.db.set_value(
 			TURN, rid, "dispatch_payload", json.dumps({"session_key": "sess-rec", "redispatch": 1})
