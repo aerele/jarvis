@@ -532,10 +532,11 @@ async function uploadBatch(fileList) {
 				`Added ${n} file${n === 1 ? "" : "s"} to File Box` +
 				(pin ? ` · tagged: ${pinnedLabel(pin, customSkills.value)}` : "") +
 				(waiting ? ` · ${waiting} waiting for your choice` : ""),
-			// One file: its own reason. Several: the reasons are on the chips below.
+			// One file: its own reason. Several: the reasons are on the chips below. The toast
+			// renders HTML and the file name is the user's, so the text is escaped.
 			error: () =>
 				failures.length === 1
-					? `${failures[0].name}: ${failures[0].error}`
+					? escapeHtml(`${failures[0].name}: ${failures[0].error}`)
 					: "No file was added. The reason for each file is shown below the drop area.",
 		});
 	} catch (e) {

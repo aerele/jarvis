@@ -332,6 +332,16 @@ describe("FilesList: the File Box skill picker and a bulk drop", () => {
 		expect(opts.error()).toBe(`a.pdf: ${reason}`);
 	});
 
+	it("escapes a hostile file name in the failed-upload toast, which renders HTML", async () => {
+		api.uploadFile.mockRejectedValue(
+			Object.assign(new Error("upload failed (413)"), { status: 413 })
+		);
+		await drop([new File(["a"], "<img src=x onerror=alert(1)>.pdf")]);
+		const [, opts] = toast.promise.mock.calls[0];
+		expect(opts.error()).not.toContain("<img");
+		expect(opts.error()).toContain("&lt;img");
+	});
+
 	it("says when a dropped file waits for a choice", async () => {
 		api.fileboxCheckSkill.mockResolvedValue({ ok: true, available: 1 });
 		api.fileboxDrop.mockResolvedValueOnce({ ok: true, needs_approval: 1 });
