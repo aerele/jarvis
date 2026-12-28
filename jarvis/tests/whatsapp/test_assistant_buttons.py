@@ -125,6 +125,21 @@ class TestOffer(ButtonsCase):
 		with self._stored(row, draft_args(remarks="x\nTotal: 5")):
 			self.assertIn("x Total: 5", buttons.offer(name)[0])  # a value cannot pass for a field
 
+	def test_a_price_left_to_the_price_list_is_shown_or_there_are_no_buttons(self):
+		args = draft_args()
+		del args["values"]["items"][0]["rate"]
+		name, sent = self.ask(args)
+		part = self.shown(name)
+		self.assertIn(f"x {part['items'][0]['rate']} = {part['items'][0]['amount']}", sent["text"])
+		self.assertIn(f"Total: {part['total']}", sent["text"])
+		row = frappe._dict({**get_row(name), "kind": "chat"})
+		with self._stored(row, purchase_args()):
+			self.assertTrue(buttons.offer(name))
+		args = purchase_args()
+		del args["values"]["items"][0]["rate"]
+		with self._stored(row, args):
+			self.assertIsNone(buttons.offer(name))
+
 	def test_without_buttons_it_says_where_to_approve(self):
 		with patch.object(buttons, "offer", return_value=None):
 			_, sent = self.ask()
@@ -179,6 +194,18 @@ class TestTap(ButtonsCase):
 				self.assertEqual(self.status(name), status, said)
 				self.assertEqual(len(said), 1)
 		self.assertEqual(frappe.db.count("Purchase Invoice", {**mine, "docstatus": 0}), 1)
+
+	def test_a_turn_that_reports_the_result_is_the_only_message(self):
+		name, sent = self.ask()
+		row = get_row(name)
+		row.kind = "chat"
+		since = now_datetime()
+		self.assertFalse(taps._told_elsewhere(row, since))
+		self.say(self.conv, "[System] Applied", origin="continuation")
+		self.assertTrue(taps._told_elsewhere(row, since))
+		with patch.object(taps, "_told_elsewhere", return_value=True):
+			self.assertEqual(self.tap(sent["buttons"][1]["id"]), [])
+		self.assertEqual(self.status(name), "Discarded")
 
 	def test_a_tap_too_late_does_nothing(self):
 		name, sent = self.ask()

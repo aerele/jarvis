@@ -86,7 +86,7 @@ class TestAnswer(AssistantCase):
 		self.propose(self.conv)
 		self._end("It is on the board.")
 		(text,) = self.sent_texts()
-		self.assertIn("Sales Invoice for WA Assistant Customer", text)
+		self.assertIn("Sales Invoice: draft for your approval", text)
 		self.assertEqual(len([b for b in self.bell() if b.startswith("Approval needed")]), 1)
 
 	def test_nothing_goes_out_when_the_person_may_no_longer_ask(self):
