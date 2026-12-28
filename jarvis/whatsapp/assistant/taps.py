@@ -62,6 +62,8 @@ def _decide(number: str, tap) -> None:
 		return
 	wanted, sent = buttons.read(tap.text), _message_tapped(tap.reply_to, number)
 	row = get_row(wanted[1]) if wanted else None
+	if row and not sent:
+		frappe.logger("jarvis.whatsapp").warning("whatsapp tap on a message this site did not send")
 	# Without these there is no chat to answer in: a tap on nothing of ours.
 	if not (row and sent and row.owner_user == tap.user and row.conversation == sent.reference_name):
 		return
@@ -84,8 +86,9 @@ def _refusal(row, mark: str, sent, tap) -> str | None:
 
 def _run(row, action: str, mark: str, user: str) -> str:
 	before = frappe.session.user
-	# nosemgrep: frappe-setuser -- the tap is this person's own act, proven by their verified number;
-	# ``impersonate`` would record the worker's user as the one who decided
+	# The tap is this person's own act, proven by their verified number. ``impersonate`` would
+	# record the worker's user as the one who decided.
+	# nosemgrep: frappe-setuser
 	frappe.set_user(user)
 	try:
 		_approve(row, mark) if action == buttons.APPROVE else _reject(row)
@@ -94,7 +97,8 @@ def _run(row, action: str, mark: str, user: str) -> str:
 		chat.log("whatsapp assistant: tap failed")
 		return _UNKNOWN
 	finally:
-		frappe.set_user(before)  # nosemgrep: frappe-setuser -- back to the worker's user
+		# nosemgrep: frappe-setuser -- back to the worker's user
+		frappe.set_user(before)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- read what the decision left
 	return _REJECTED if _status(row) == DISCARDED else _state_text(get_row(row.name))
 

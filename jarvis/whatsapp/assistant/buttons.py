@@ -60,10 +60,31 @@ def _shown(row) -> dict | None:
 	if row.skill_docname or row.get("collaboration_binding") or _has_a_finding(row):
 		return None
 	try:
-		args = _seal.unseal_call(row)["args"]
+		call = _seal.unseal_call(row)["args"]
 	except _seal.SealError:
 		return None
-	return _full_card(args) if _is_one_draft(args) else None
+	if not _is_one_draft(call):
+		return None
+	prices = _prices(row, call)
+	shown = _full_card(call) if prices is not None else None
+	return {**shown, "prices": prices} if shown else None
+
+
+def _prices(row, call: dict) -> list[str] | None:
+	"""What the trial run worked out for a sales draft. The call alone may leave a price to the
+	price list: nobody may approve an amount they were not shown, so None then."""
+	if row.kind == WHATSAPP:
+		part = card.of(row)
+		lines = [f"{i['item']}: {i['qty']} x {i['rate']} = {i['amount']}" for i in part.get("items") or []]
+		return [*lines, f"Total: {part['total']}"] if lines and part.get("total") else None
+	meta = frappe.get_meta(call["doctype"])
+	for table in meta.get_table_fields():
+		if not frappe.get_meta(table.options).has_field("rate"):
+			continue
+		for child in call["values"].get(table.fieldname) or []:
+			if not isinstance(child, dict) or child.get("rate") in (None, ""):
+				return None
+	return []
 
 
 def _has_a_finding(row) -> bool:
@@ -75,26 +96,26 @@ def _has_a_finding(row) -> bool:
 	return bool(stored.get("warning") or preview.get("risk") == "sensitive")
 
 
-def _is_one_draft(args: dict) -> bool:
-	if {key for key, value in args.items() if value is not None} - _ARGS or not (
-		args.get("doctype") and isinstance(args.get("values"), dict)
+def _is_one_draft(call: dict) -> bool:
+	if {key for key, value in call.items() if value is not None} - _ARGS or not (
+		call.get("doctype") and isinstance(call.get("values"), dict)
 	):
 		return False
-	meta = frappe.get_meta(args["doctype"])
+	meta = frappe.get_meta(call["doctype"])
 	# Without a submit step a new record counts at once: that is not a draft.
 	return bool(meta.is_submittable) and meta.module != privacy.PAY_MODULE
 
 
-def _full_card(args: dict) -> dict | None:
+def _full_card(call: dict) -> dict | None:
 	from jarvis.chat import confirm_card
 
 	# "sensitive" only asks for the full view: every value whole, hidden characters shown.
-	shown = confirm_card.build_card("create_doc", args, {"risk": "sensitive"})
+	shown = confirm_card.build_card("create_doc", call, {"risk": "sensitive"})
 	if not isinstance(shown, dict) or set(shown) - _CARD:
 		return None
 	if any(set(row) - _ROW for row in shown["rows"]) or not all(_whole(t) for t in shown["tables"]):
 		return None
-	source = args.get("mapped_from")
+	source = call.get("mapped_from")
 	if source:
 		made_from = f"{source.get('source_doctype')} {source.get('source_name')}"
 		shown["rows"].insert(0, {"label": "Made from", "value": made_from})
@@ -112,6 +133,8 @@ def _text(shown: dict) -> str:
 	for table in shown["tables"]:
 		parts.append(f"\n{table['label']}")
 		parts += [f"{n}. {_cells(table, row)}" for n, row in enumerate(table["rows"], 1)]
+	if shown["prices"]:
+		parts += ["\nPrices", *[_one_line(line) for line in shown["prices"]]]
 	return "\n".join(parts) + _FOOT
 
 
