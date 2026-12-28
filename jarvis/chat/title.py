@@ -347,10 +347,11 @@ def _generate_via_gateway(gateway_url, source_text, *, model, provider) -> str:
 				# primary, which costs this run its failover chain (#531). The
 				# prefixed run id is what keeps agent's resulting
 				# ``next=none`` from reading like a dead chain.
+				oneshot_id = oneshot_run_id("title", skey, model=model, provider=provider)
 				for ev in sess.stream_agent_turn(
 					skey,
 					prompt,
-					oneshot_run_id("title", skey, model=model, provider=provider),
+					oneshot_id,
 					model=model,
 					provider=provider,
 				):
@@ -363,6 +364,16 @@ def _generate_via_gateway(gateway_url, source_text, *, model, provider) -> str:
 						# invisible: not even the generic except below fires.
 						lifecycle_error = str(ev["error"])
 				run_ended = True
+				from jarvis.chat import usage as _usage
+
+				_usage.record_gateway_throwaway_usage(
+					sess,
+					skey,
+					feature="title",
+					model=model or "",
+					provider=provider or "",
+					run_id=oneshot_id,
+				)
 			finally:
 				# Reclaim the throwaway on the SAME pooled connection, turn
 				# succeeded or not. Without this every auto-titled chat leaks a
@@ -488,7 +499,17 @@ def maybe_autotitle(
 		source = _opening_user_messages(conversation_id)
 		if not source:
 			return  # no user message yet
-		new_title = _generate_via_gateway(gateway_url, source, model=model, provider=provider)
+		from jarvis.chat import usage as _usage
+
+		eff_user = (user or "").strip()
+		if eff_user in ("Administrator", "Guest"):
+			eff_user = ""
+		with _usage.auxiliary_context(
+			user=eff_user,
+			conversation=conversation_id,
+			attribution_scope="user" if eff_user else "workspace",
+		):
+			new_title = _generate_via_gateway(gateway_url, source, model=model, provider=provider)
 	# Off the Claude plan, ONLY a real title from the model names the chat (the plain path is the
 	# documented exception in the module docstring). SKIP / a generic greeting label / an empty
 	# result (a title-model failure) all leave the chat "New chat", retried on the next turn — so a
