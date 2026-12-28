@@ -75,6 +75,42 @@ class TestCard(DecideCase):
 		self.assertIn("2,160", summary["charges"][0]["amount"])
 		self.assertIn("GST 18%: ", card._reply("Sales Invoice", summary))
 
+	def test_the_lines_and_charges_always_add_up_to_the_total(self):
+		"""With ERPNext's own calculation, not made-up totals."""
+		company = frappe.db.get_value("Company", {}, "name")
+		for included in (0, 1):
+			for discount_on in (None, "Net Total", "Grand Total"):
+				doc = frappe.new_doc("Quotation")
+				doc.update(
+					{"company": company, "currency": "INR", "conversion_rate": 1, "plc_conversion_rate": 1}
+				)
+				doc.append("items", {"item_code": "x", "qty": 3, "rate": 1180.35, "conversion_factor": 1})
+				doc.append(
+					"taxes",
+					{
+						"charge_type": "On Net Total",
+						"account_head": "GST",
+						"description": "GST",
+						"rate": 18,
+						"included_in_print_rate": included,
+					},
+				)
+				if discount_on:
+					doc.update({"apply_discount_on": discount_on, "discount_amount": 100})
+				doc.calculate_taxes_and_totals()
+				would = doc.as_dict()
+				with (
+					self.subTest(included=included, discount_on=discount_on),
+					patch.object(card, "_money", lambda value, currency: value),
+				):
+					shown = card._summary(would)
+					own = [c["amount"] for c in shown["charges"] if "already in the prices" not in c["label"]]
+					lines = sum(i["amount"] for i in shown["items"])
+					self.assertAlmostEqual(lines + sum(own), shown["total"], places=2)
+					self.assertEqual(len(own) < len(shown["charges"]), bool(included))
+					if not included:
+						self.assertNotIn("Other changes", [c["label"] for c in shown["charges"]])
+
 	def test_it_shows_the_customer_items_amounts_and_the_exact_reply(self):
 		shown = self.shown(self.name)
 		self.assertEqual((shown["party"], shown["to"]), (CUSTOMER, NUMBER))

@@ -9,7 +9,7 @@ import unicodedata
 
 import frappe
 from frappe import _
-from frappe.utils import flt, fmt_money
+from frappe.utils import cint, flt, fmt_money
 
 from jarvis.exceptions import InvalidArgumentError
 
@@ -82,15 +82,27 @@ def _summary(would: dict) -> dict:
 def _charges(would: dict, currency) -> list[dict]:
 	"""What the total holds besides the lines: ERPNext can add tax from a template that the
 	request never named. Nobody may approve a total they cannot add up."""
-	rows = [row for row in would.get("taxes") or [] if isinstance(row, dict) and flt(row.get("tax_amount"))]
-	charges = [
-		{"label": one_line(row.get("description") or row.get("account_head")), "amount": row["tax_amount"]}
-		for row in rows
-	]
+	# A discount on the net total lowers the tax too. One on the grand total comes off after it.
+	on_net = flt(would.get("discount_amount")) and would.get("apply_discount_on") == "Net Total"
+	field = "tax_amount_after_discount_amount" if on_net else "tax_amount"
+	charges, inside = [], 0.0
+	for row in would.get("taxes") or []:
+		if not isinstance(row, dict) or not flt(row.get(field)):
+			continue
+		label = one_line(row.get("description") or row.get("account_head"))
+		if cint(row.get("included_in_print_rate")):
+			label = _("{0} (already in the prices)").format(label)
+			inside += flt(row[field])
+		charges.append({"label": label, "amount": row[field]})
 	if flt(would.get("discount_amount")):
 		charges.append({"label": _("Discount"), "amount": -flt(would["discount_amount"])})
 	if flt(would.get("rounding_adjustment")) and would.get("rounded_total"):
 		charges.append({"label": _("Rounding"), "amount": would["rounding_adjustment"]})
+	items = [flt(row.get("amount")) for row in would.get("items") or [] if isinstance(row, dict)]
+	total = flt(would.get("rounded_total") or would.get("grand_total"))
+	rest = flt(total - sum(items) - sum(flt(c["amount"]) for c in charges) + inside, 2)
+	if items and rest:
+		charges.append({"label": _("Other changes"), "amount": rest})
 	return [{"label": c["label"], "amount": _money(c["amount"], currency)} for c in charges]
 
 

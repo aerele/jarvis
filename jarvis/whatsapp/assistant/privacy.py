@@ -83,8 +83,14 @@ def is_on() -> bool:
 
 
 def hides_doctype(doctype: str) -> bool:
+	return is_on() and is_pay(doctype)
+
+
+def is_pay(doctype: str) -> bool:
+	"""The database finds a name in any case, so the name it stores is the one to compare."""
 	name = doctype.strip()
-	return is_on() and (name in PAY_DOCTYPES or _module("DocType", name) == PAY_MODULE)
+	stored = frappe.db.get_value("DocType", name, "name", cache=True) if name else None
+	return bool({name, stored} & PAY_DOCTYPES) or _module("DocType", name) == PAY_MODULE
 
 
 def hidden_fields(meta) -> set[str]:
