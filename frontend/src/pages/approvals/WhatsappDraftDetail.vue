@@ -49,7 +49,11 @@
 						</tbody>
 						<tfoot v-if="part.total">
 							<tr v-for="(charge, i) in part.charges || []" :key="i">
-								<th scope="row" colspan="3" class="py-1.5 pr-3 text-left font-normal">
+								<th
+									scope="row"
+									colspan="3"
+									class="py-1.5 pr-3 text-left font-normal"
+								>
 									{{ charge.label }}
 								</th>
 								<td class="whitespace-nowrap py-1.5 pl-3 text-right">
