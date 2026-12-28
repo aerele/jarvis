@@ -58,7 +58,7 @@
 					v-model="form.days"
 					type="number"
 					label="Keep messages for (days)"
-					description="Older messages are deleted for good every day."
+					description="Messages the assistant does not need are erased sooner. A request also stays in its Jarvis chat until someone deletes that chat."
 				/>
 				<div>
 					<Button
