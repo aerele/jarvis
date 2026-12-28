@@ -100,7 +100,7 @@ class TestAnswer(AssistantCase):
 					with as_user(OWNER):
 						decide_whatsapp_draft(card_name, "reject")
 					self.later.reset_mock()
-				again = self.say(self.conv, "Priya, how many tables?", origin="whatsapp") if decided else later
+				again = self.say(self.conv, "Priya, and chairs?", origin="whatsapp") if decided else later
 				second = self.turn(self.conv, again, self.say(self.conv, "269 tables.", role="assistant"))
 				turn_end.on_turn_end(self.conv, second)
 				self.assertEqual(self.sent_texts(), ["269 tables."])
