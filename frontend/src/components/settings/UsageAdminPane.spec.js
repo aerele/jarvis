@@ -222,6 +222,27 @@ describe("UsageAdminPane, token limit dialog", () => {
 		expect(popup.text()).toContain("50k");
 	});
 
+	it("on a phone the report's day table has two columns with every value in them", async () => {
+		window.matchMedia = () => ({
+			matches: true,
+			addEventListener() {},
+			removeEventListener() {},
+		});
+		try {
+			const w = await mountWith([weeklyUser()]);
+			await w.get('button[aria-label="Open usage report for A"]').trigger("click");
+			await flushPromises();
+			const row = w
+				.get('[data-testid="user-usage-report-dialog"]')
+				.get('[data-testid="plain-row"]');
+			expect(row.element.firstElementChild.children).toHaveLength(2);
+			for (const text of ["gpt-5.5", "2026-12-20", "302.5k", "3 replies"])
+				expect(row.text()).toContain(text);
+		} finally {
+			delete window.matchMedia;
+		}
+	});
+
 	it("reset clears the month and the limit period but keeps the all-time total", async () => {
 		const w = await mountWith([weeklyUser()]);
 		await w.get('button[aria-label="Reset tokens for A"]').trigger("click");
