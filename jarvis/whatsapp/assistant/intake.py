@@ -241,9 +241,10 @@ def _text_only(conversation: str, rows: list) -> None:
 
 
 def _ignore(rows: list) -> None:
+	"""Nothing reads these again, so their text goes now, not after the retention time."""
 	if rows:
 		frappe.db.set_value(
-			INBOUND_DT, {"name": ("in", [r.name for r in rows]), "state": "New"}, "state", "Ignored"
+			INBOUND_DT, {"name": ("in", [r.name for r in rows]), "state": "New"}, senders.IGNORED
 		)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- one job, many requests
 
