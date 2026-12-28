@@ -29,6 +29,7 @@ from jarvis.tests._pending_action_helpers import (
 	as_user,
 	ensure_user,
 )
+from jarvis.tests.whatsapp._real_site import skip_on_a_real_site
 from jarvis.whatsapp.assistant import chat
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
@@ -96,6 +97,7 @@ class AssistantCase(PendingActionTestMixin, FrappeTestCase):
 		make_masters()
 
 	def setUp(self):
+		skip_on_a_real_site()
 		super().setUp()
 		self.addCleanup(self._assistant_cleanup)
 		ensure_user(OWNER, SALES_ROLES)
