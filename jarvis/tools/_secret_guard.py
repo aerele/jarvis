@@ -11,6 +11,7 @@ import re
 import frappe
 
 from jarvis.exceptions import PermissionDeniedError
+from jarvis.whatsapp.assistant import privacy
 
 # Tier 1, every read tool: doctypes that are credential stores and nothing else. Their
 # plain fields (and for a bearer token, the document name) are live sign-in tokens.
@@ -114,7 +115,9 @@ def is_secret_doctype(doctype: str, wide: bool = False) -> bool:
 	if not isinstance(doctype, str):
 		return False
 	folded = doctype.strip().casefold()
-	return folded in (_SECRET_DOCTYPES_FOLDED if wide else _CREDENTIAL_FOLDED)
+	return folded in (_SECRET_DOCTYPES_FOLDED if wide else _CREDENTIAL_FOLDED) or privacy.hides_doctype(
+		doctype
+	)
 
 
 def secret_fields(doctype: str, wide: bool = False) -> frozenset:
@@ -122,7 +125,12 @@ def secret_fields(doctype: str, wide: bool = False) -> frozenset:
 	and every Password field. ``wide`` (``compute``) adds the payload fields and every
 	text field merely NAMED like a secret. The read tools do not use the name rule: a
 	site's own field called ``secret_note`` is governed by its permission level and
-	mask, and users who may see it must still get it."""
+	mask, and users who may see it must still get it. In a chat from WhatsApp the private
+	fields (``privacy``) count too."""
+	return _credential_fields(doctype, wide) | privacy.hidden_fields(frappe.get_meta(doctype))
+
+
+def _credential_fields(doctype: str, wide: bool = False) -> frozenset:
 	meta = frappe.get_meta(doctype)
 	# One scan per doctype per request. A cached answer counts only while it was built
 	# from this very meta object, so clearing the meta cache clears it too.
@@ -155,6 +163,8 @@ def _scan_secret_fields(meta, doctype: str, wide: bool) -> frozenset:
 
 def refuse_secret_doctype(doctype: str) -> None:
 	if is_secret_doctype(doctype):
+		if privacy.hides_doctype(doctype):
+			raise PermissionDeniedError(privacy.REFUSED.format(doctype))
 		raise PermissionDeniedError(
 			f"{doctype} holds credentials or raw request and mail payloads; the assistant does not read it."
 		)
@@ -167,6 +177,8 @@ def refuse_secret_fields(doctype: str, names) -> None:
 	asked = {name.casefold() for name in names if isinstance(name, str)}
 	hit = sorted(name for name in secret_fields(doctype) if name.casefold() in asked)
 	if hit:
+		if not _credential_fields(doctype) & set(hit):
+			raise PermissionDeniedError(privacy.REFUSED.format(f"{doctype} {', '.join(hit)}"))
 		raise PermissionDeniedError(
 			f"{doctype} field(s) {', '.join(hit)} hold credentials or one-time keys; the assistant does "
 			"not read, filter or sort on them."
@@ -196,7 +208,7 @@ def _printable_secrets(doctype: str, seen: set) -> list[str]:
 	seen.add(doctype)
 	meta = frappe.get_meta(doctype)
 	masked = {df.fieldname for df in meta.fields if df.fieldtype == "Password"}
-	found = [f"{doctype}.{name}" for name in sorted(secret_fields(doctype) - masked)]
+	found = [f"{doctype}.{name}" for name in sorted(_credential_fields(doctype) - masked)]
 	for df in meta.get_table_fields():
 		if df.options and df.options not in seen:
 			if is_secret_doctype(df.options):

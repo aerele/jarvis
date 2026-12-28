@@ -11,7 +11,7 @@ import frappe
 from frappe.utils import cint
 
 from jarvis.chat.pending_actions._store import PENDING
-from jarvis.whatsapp.assistant import card, chat, reply
+from jarvis.whatsapp.assistant import card, chat, privacy, reply
 from jarvis.whatsapp.db import committed
 
 INBOUND_DT = "Jarvis WhatsApp Inbound"
@@ -61,7 +61,7 @@ def _later(message: str, source: str | None) -> None:
 def deliver(message: str, source: str | None) -> None:
 	"""The job: one call to WhatsApp, away from the turn that is ending."""
 	if _assistant_on():
-		reply.deliver(message, _text(source))
+		reply.deliver(message, privacy.mask(_text(source)))
 	else:
 		reply.fail(message, "AssistantOff")
 

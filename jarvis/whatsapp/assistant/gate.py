@@ -4,7 +4,8 @@ It is Jarvis on another channel, with one rule on top: nothing is written or sen
 user approves its card, whatever else would skip one (auto mode, "confirm all", an armed macro).
 Called at the top of ``api._run_tool``. A sales draft gets its own card, with the WhatsApp reply
 on it. Every other change takes the ordinary card of a chat. READS is a list, so a tool added
-later is refused until someone adds it here.
+later is refused until someone adds it here. ``query_report`` is not on it: it reads a stored
+report with SQL, where ``privacy`` cannot tell which column a value came from.
 """
 
 import frappe
@@ -61,7 +62,6 @@ READS = frozenset(
 		"preview_landed_cost_voucher",
 		"query",
 		"query_file",
-		"query_report",
 		"read_app_source",
 		"read_file",
 		"read_wiki",
