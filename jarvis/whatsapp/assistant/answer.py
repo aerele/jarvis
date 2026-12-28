@@ -51,6 +51,7 @@ def send(conversation: str, asked: str, source: str | None) -> bool:
 def _later(message: str, source: str | None) -> None:
 	frappe.enqueue(
 		"jarvis.whatsapp.assistant.answer.deliver",
+		queue="short",
 		message=message,
 		source=source,
 		enqueue_after_commit=True,
