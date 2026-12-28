@@ -23,11 +23,12 @@ no turn. When the answer needs a record (or the call fails), the full turn runs 
 the same budget count.
 
 Async with a short wait (Q13, the later accepted pick over M-113's "sync with a time limit"):
-the tool waits for the full turn's answer only for what is left of ``HOLD_SECONDS`` (short: the
-wait holds a web worker); past that it returns a pending note, and the answer is posted into the
-asking chat when it arrives (``settled``, called by the answering turn's finalize), with a note
-the asking agent reads on its next turn. Root Jarvis is not an ask target in this build (it has
-no session the read only gate can recognise).
+when the quick call ran and did not answer, the full turn is queued and the tool returns a pending
+note at once; when the quick call did not start, the tool waits up to ``HOLD_SECONDS`` for the full
+turn (short: the wait holds a web worker). A late answer is posted into the asking chat when it
+arrives (``settled``, called by the answering turn's finalize), with a note the asking agent reads
+on its next turn. Root Jarvis is not an ask target in this build (it has no session the read only
+gate can recognise).
 """
 
 from __future__ import annotations
@@ -49,13 +50,14 @@ ASK = "Jarvis Agent Ask"
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
 TURN = "Jarvis Chat Turn"
-# One hold budget per ask: the tool request may keep its web worker this long, from the start of
-# the quick call to the end of the wait for the full turn, no longer. Measured on the test site
-# (2026-12-17 to 12-26): a quick call takes 3.6 to 6.7 s (12 calls, middle 4.6 s); a full answering
-# turn takes 7 to 26 s for an agent's ask (5 asks), so only 1 in 5 would be back inside 8 s. When
-# the quick call does not answer, the full turn gets only what is left (often 0 to 4 s) and its
-# answer mostly arrives by the pending path: a line in the asking chat and a note the asking agent
-# reads on its next turn. Was 25 s of waiting, then 5 s, before the quick call.
+# One hold budget per ask: the tool request may keep its web worker this long, no longer. Measured
+# on the test site (2026-12-17 to 12-28): a quick call takes 3.3 to 6.7 s (18 calls); a full
+# answering turn takes 7 to 26 s for an agent's ask (5 asks). So: the quick call gets the budget.
+# When it ran and did not answer, the full turn is queued and the tool returns at once (nothing can
+# come back in what is left); its answer arrives by the pending path: a line in the asking chat and
+# a note the asking agent reads on its next turn. Only when the quick call did not start (switch
+# off, no model slot) does the tool wait this long for the full turn (1 in 5 is back inside 8 s).
+# Was 25 s of waiting before the quick call.
 HOLD_SECONDS = 8
 # Site config switch (on unless set to 0): try the quick call before the full turn.
 QUICK_SWITCH = "jarvis_ask_quick_path"
@@ -154,9 +156,13 @@ def ask_agent(agent: str | None = None, question: str | None = None) -> dict:
 	receipt = admit(row, scope.user)
 	deadline = time.monotonic() + HOLD_SECONDS
 	try:
-		answer = quick_answer(scope, row, text, deadline)
+		answer, tried = quick_answer(scope, row, text, deadline)
 		if answer and (done := _answered_quick(scope, row, text, answer)):
 			return done
+		if tried:
+			# The quick call used the hold. A full turn takes 7 s at best and at most 4 s are
+			# left, so waiting on could never bring the answer back: it would only keep the worker.
+			deadline = time.monotonic()
 		ask, conversation = _open(scope, row, text)
 	except BaseException:
 		door.refund(receipt)
@@ -471,27 +477,28 @@ def _wait(ask: str, name: str, deadline: float) -> dict:
 # --- the quick path (E1) -------------------------------------------------------------------------
 
 
-def quick_answer(scope, row, text: str, deadline: float) -> str | None:
-	"""The asked agent's answer from its job and its notes about this person, from one model call
-	with no tools, inside the hold budget; None when it needs a record, the call fails or runs out
-	of time, the quick path is off, or no model slot is free. Never raises an ``Exception``: the
-	full turn is the fallback."""
+def quick_answer(scope, row, text: str, deadline: float) -> tuple[str | None, bool]:
+	"""``(answer, tried)``. The answer is the asked agent's, from its job and its notes about this
+	person, from one model call with no tools, inside the hold budget; None when it needs a record,
+	the call fails or runs out of time, the quick path is off, or no model slot is free. ``tried``
+	is False only when the quick path did not start (off, or no slot): then the full turn has the
+	whole hold to answer in. Never raises an ``Exception``: the full turn is the fallback."""
 	from jarvis.chat import admission
 
 	if not cint(frappe.conf.get(QUICK_SWITCH, 1)):
-		return None
+		return None, False
 	try:
 		slot = admission.take_routine_model_slot(wait_s=0)
 	except admission.RoutineSlotBusy:
-		return None
+		return None, False
 	except Exception:
 		frappe.log_error(title="Agent ask quick slot failed")
-		return None
+		return None, False
 	try:
-		return _quick_call(scope, row, text, deadline)
+		return _quick_call(scope, row, text, deadline), True
 	except Exception:
 		frappe.log_error(title="Agent ask quick answer failed")
-		return None
+		return None, True
 	finally:
 		admission.release_routine_model_slot(slot)
 
