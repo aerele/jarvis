@@ -418,7 +418,9 @@ def prompt_for(asker_name: str, text: str, *, routine: bool = False) -> str:
 
 
 def _dispatch(ask: str, conversation: str, scope, text: str) -> bool:
-	"""Queue the answering turn. False (and the rows removed) when the site has no room now."""
+	"""Queue the answering turn. False (and the rows removed) when the site has no room now. It
+	waits in the background line (E3), as a routine's ask does: a person's typed message goes
+	first, and with a cap of 2 or more one slot stays kept for background work (``_pick_next``)."""
 	from jarvis.chat import api as chat_api
 	from jarvis.chat import user_agent_scheduler
 
@@ -427,7 +429,7 @@ def _dispatch(ask: str, conversation: str, scope, text: str) -> bool:
 			conversation,
 			prompt_for(scope.row.agent_name, text),
 			origin="macro",
-			interactive=True,
+			interactive=False,
 			answering=True,
 		)
 		or {}
