@@ -75,15 +75,10 @@ def read_file(conversation, url: str):
 	_refuse()
 
 
-<<<<<<< HEAD
 def download(doc) -> Response:
-	content = doc.get_content()
-=======
-def download(doc) -> None:
 	# Not get_content(): it decodes an unrecognised binary as windows-1250, and the reader
 	# would download other bytes than the owner uploaded.
 	content = compat.file_bytes(doc)
->>>>>>> 88d93a4 (fix(chat): download a chat file byte for byte)
 	mime = mimetypes.guess_type(doc.file_name or "")[0] or "application/octet-stream"
 	frappe.local.response.update(
 		{

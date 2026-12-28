@@ -72,18 +72,12 @@ class TestCollaborationFiles(CommittedCollaborationCase):
 		with as_user(OWNER), patch("frappe.set_user", side_effect=AssertionError("impersonation")):
 			from jarvis.chat.collaboration_api import get_file
 
-<<<<<<< HEAD
 			response = get_file(self.conversation, doc.file_url)
-		self.assertEqual(frappe.local.response.filecontent, "shared actor bytes")
+		self.assertEqual(frappe.local.response.filecontent, b"shared actor bytes")
 		self.assertIsInstance(response, Response)
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(response.get_data(), b"shared actor bytes")
 		self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
-=======
-			get_file(self.conversation, doc.file_url)
-		self.assertEqual(frappe.local.response.filecontent, b"shared actor bytes")
-		self.assertEqual(frappe.local.response_headers["X-Content-Type-Options"], "nosniff")
->>>>>>> f274efa (test(chat): expect bytes from a shared file download)
 
 	def test_owner_readable_row_does_not_replace_source_actor_unreadable_row(self):
 		doc, _ = self.file(actor=OUTSIDER)
