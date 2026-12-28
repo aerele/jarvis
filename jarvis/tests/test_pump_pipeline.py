@@ -1314,6 +1314,109 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 		self.assertEqual(ctx.pending_recoveries, {})
 		self.assertEqual(frappe.db.get_value(MSG, amsg, "content"), "partial")
 
+	def test_unacked_first_message_of_a_new_chat_gets_its_answer(self):
+		"""No watermark and no older reply: everything in the transcript is this turn's."""
+		conv = self._mk_conv()
+		rid = "pmp_rec_unacked_first"
+		amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=0, last_event_seq=0, dispatched_ago_s=120
+		)
+		self._unack(rid)
+		double = self._double()
+		double.arm_sessions_get(
+			"sess-rec",
+			[
+				transcript_message("user", "second question", seq=1),
+				{**transcript_message("assistant", "FIRST ANSWER", seq=2), "stopReason": "stop"},
+			],
+		)
+		ctx = self._ctx_for(double, epoch)
+
+		pump._reconcile_on_start(ctx)
+		self._pump_until(ctx, lambda: self._state(rid) in ("errored", "finalizing", "done"))
+
+		self.assertEqual(frappe.db.get_value(MSG, amsg, "content"), "FIRST ANSWER")
+
+	def test_unacked_resent_turn_is_adopted_under_its_resend_key(self):
+		"""A re-sent turn went out under the ``-r1`` key: the lane must listen on that one."""
+		conv = self._mk_conv()
+		rid = "pmp_rec_unacked_r1"
+		_amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=5
+		)
+		self._unack(rid)
+		frappe.db.set_value(
+			TURN, rid, "dispatch_payload", json.dumps({"session_key": "sess-rec", "redispatch": 1})
+		)
+		frappe.db.commit()
+
+		pump._reconcile_on_start(self._ctx_for(self._double(), epoch))
+
+		self.assertEqual(
+			frappe.db.get_value(TURN, rid, ["state", "gateway_run_id"]),
+			("streaming", pump.resent_gateway_key(rid)),
+		)
+
+	def test_adopted_turn_whose_send_never_left_reads_as_never_started(self):
+		"""Adoption is no proof that the model began. A macro report message lost at the
+		handoff must still read as a transport failure, so the macro sends it again."""
+		from jarvis.chat import macro_report_wait
+
+		conv = self._mk_conv()
+		rid = "pmp_rec_unacked_lost"
+		_amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=120
+		)
+		self._unack(rid)
+		double = self._double()
+		double.arm_sessions_get("sess-rec", [transcript_message("assistant", "PRIOR ANSWER", seq=5)])
+		ctx = self._ctx_for(double, epoch)
+
+		pump._reconcile_on_start(ctx)
+		self._pump_until(ctx, lambda: rid in ctx.quiet_waits)
+		ctx.active_session_keys = set()
+		ctx.quiet_waits[rid] = (0.0, ctx.quiet_waits[rid][1])
+		pump._recheck_quiet(ctx)
+		self._pump_until(ctx, lambda: self._state(rid) in ("errored", "finalizing", "done"))
+
+		self.assertEqual(self._state(rid), "errored")
+		self.assertIsNone(frappe.db.get_value(TURN, rid, "first_event_at"))
+		self.assertTrue(macro_report_wait.is_transport_failure({"name": rid, "state": "errored"}))
+
+	def test_unacked_turn_without_a_session_key_is_left_alone_and_logged(self):
+		"""Its transcript can never be read: adopting it would start a look that never ends."""
+		conv = self._mk_conv()
+		rid = "pmp_rec_unacked_nokey"
+		_amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=120
+		)
+		self._unack(rid)
+		frappe.db.set_value(TURN, rid, "dispatch_payload", json.dumps({}))
+		frappe.db.commit()
+		ctx = self._ctx_for(self._double(), epoch)
+
+		with patch.object(pump, "_telemetry") as telemetry:
+			pump._reconcile_on_start(ctx)
+
+		self.assertEqual(self._state(rid), "dispatching")
+		skipped = [c.kwargs for c in telemetry.call_args_list if c.args[0] == "adopt_unacked_skipped"]
+		self.assertEqual([(k["run_id"], k["reason"]) for k in skipped], [(rid, "no_session_key")])
+
+	def test_quiet_recheck_drops_a_turn_without_a_session_key(self):
+		conv = self._mk_conv()
+		rid = "pmp_rec_quiet_nokey"
+		_amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=120
+		)
+		frappe.db.set_value(TURN, rid, "dispatch_payload", json.dumps({}))
+		frappe.db.commit()
+		ctx = self._ctx_for(self._double(), epoch)
+		ctx.quiet_waits[rid] = (0.0, 0)
+
+		pump._recheck_quiet(ctx)
+
+		self.assertNotIn(rid, ctx.quiet_waits)
+
 	def test_young_quiet_turn_is_checked_by_the_same_hop(self):
 		"""Acked just before the handoff: this hop reads the answer once the turn is old
 		enough, not the next hop 90 s later."""
