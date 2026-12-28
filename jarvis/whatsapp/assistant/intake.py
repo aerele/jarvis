@@ -37,7 +37,8 @@ def queue_waiting() -> None:
 	"""One job per sender with New messages, unless one still waits to start."""
 	for number in _waiting_senders():
 		method = "jarvis.whatsapp.assistant.intake.handle_sender"
-		queue.enqueue_once(_mark(number), method, queue="default", number=number)
+		# short, as chat: every cron job of the bench runs on default, and a person waits here.
+		queue.enqueue_once(_mark(number), method, queue="short", number=number)
 
 
 def handle_sender(number: str) -> None:
