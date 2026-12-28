@@ -685,10 +685,13 @@ class TestPrepareCrashFreesTheSlot(_PipelineCase):
 
 	def test_crash_while_creating_the_reply_row_still_frees_the_slot(self):
 		rid = "pmp_crash_insert"
-		self._run(rid, prepare, "_create_placeholder_locked", RuntimeError("boom"))
+		# A model switch waits for in-flight turns: the crash end must wake it.
+		with patch("jarvis.chat.llm_switch.apply_if_active") as switch:
+			self._run(rid, prepare, "_create_placeholder_locked", RuntimeError("boom"))
 		self.assertEqual(self._state(rid), "errored")
 		self.assertEqual(int(self._val(rid, "reserved")), 0)
 		self.assertEqual(len(self._errors(rid)), 1)
+		switch.assert_called_once()
 
 	def test_crash_before_the_reply_row_exists_creates_it_for_the_error(self):
 		"""The error text and Retry live on the reply row, so the handler must make one."""

@@ -553,13 +553,13 @@ def _prepare_error(
 				frappe.db.set_value(MSG, assistant_msg, {"streaming": 0, "error": (error or "")[:1000]})
 			frappe.db.commit()
 			errored = True
-		else:
-			lost = True
 			# jarvis#1425 review (scoped re-review, 2026-09-27): preparing is an
 			# in-flight state (admission._INFLIGHT_STATES) - this leaves it.
 			from jarvis.chat import llm_switch
 
 			llm_switch.apply_if_active(source="prepare._prepare_error")
+		else:
+			lost = True
 	except Exception:
 		try:
 			frappe.db.rollback()
