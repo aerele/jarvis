@@ -10,7 +10,7 @@ from jarvis.chat.turn_handler import DRAFTING_CLAUSE
 from jarvis.tests._pending_action_helpers import CONV, OTHER, OWNER, PA, as_user
 from jarvis.tests.whatsapp._assistant_helpers import CUSTOMER, AssistantCase, admin, draft_args
 from jarvis.tools import registry
-from jarvis.whatsapp.assistant import chat, gate, prompt, turn_end
+from jarvis.whatsapp.assistant import answer, chat, gate, prompt, turn_end
 
 
 class TestGate(AssistantCase):
@@ -96,7 +96,6 @@ class TestGate(AssistantCase):
 				self.assertEqual(self.drafts(), 0)
 
 	def test_a_draft_that_cannot_be_read_gets_no_card(self):
-		one = draft_args()
 		for args in (
 			{"doctype": "Sales Invoice"},
 			"not json",
@@ -258,11 +257,12 @@ class TestTurnEnd(AssistantCase):
 				self.assertNotIn("jarvis-action", content)
 		self.assertEqual(self.cards(self.conv), [])
 
-	def test_a_question_and_a_failed_turn_wait_on_the_board(self):
-		for content, over in (("Which ABC do you mean", {}), ("", {"error": "model down"})):
-			with self.subTest(content):
-				self._end(content, **over)
-				self.assertEqual(self._waiting(), [self.conv])
+	def test_only_a_failed_turn_still_waits_on_the_board(self):
+		self._end("You have 269 in stock.")
+		self.assertEqual((self._waiting(), self.bell()), ([], []))
+		self.say(self.conv, "Priya, and chairs?", origin="whatsapp")
+		self._end("", error="model down")
+		self.assertEqual(self._waiting(), [self.conv])
 		self.assertIn("Your WhatsApp request is waiting", self.bell())
 
 	def test_an_old_request_does_not_come_back_when_its_card_is_purged(self):
@@ -292,13 +292,16 @@ class TestTurnEnd(AssistantCase):
 				self.assertEqual(len(self.cards(conv, "Pending")), 1)
 
 	def test_one_bell_for_a_turn_that_ends_twice(self):
-		self._end("Which ABC?")
+		self.sender(enabled=0)  # nothing can go out on WhatsApp
+		self._end("269 in stock.")
 		turn_end.on_turn_end(self.conv)
 		self.assertEqual(self.bell().count("Your WhatsApp request is waiting"), 1)
+		self.assertEqual(self.sent_texts(), [])
 
 	def test_a_turn_that_never_answered_still_rings(self):
 		turn_end.on_turn_end(self.conv)
 		self.assertEqual(self.bell(), ["Your WhatsApp request is waiting"])
+		self.assertEqual(self.sent_texts(), [answer.FAILED_TEXT])
 
 	def test_no_bell_when_the_user_decided_before_the_turn_ended(self):
 		from jarvis.chat.approvals_api import decide_whatsapp_draft
