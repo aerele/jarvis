@@ -1,9 +1,8 @@
-"""Regression tests for provider capabilities and live API credit balances."""
-
-from __future__ import annotations
+"""API credit and key spending limits on Settings -> Usage (jarvis.chat.provider_balances).
+Only the providers' HTTP answers and the settings are fake; the cache is the site's own."""
 
 import json
-from contextlib import contextmanager
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -11,893 +10,430 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat import api as chat_api
-from jarvis.chat import link_fetch
 from jarvis.chat import provider_balances as pb
 from jarvis.chat import provider_capabilities as pc
+from jarvis.chat import usage_limits_cache as cache
+
+KEY = "https://openrouter.ai/api/v1/key"
+CREDITS = "https://openrouter.ai/api/v1/credits"
+DEEPSEEK = "https://api.deepseek.com/user/balance"
+KIMI = "https://api.moonshot.ai/v1/users/me/balance"
+KIMI_CN = "https://api.moonshot.cn/v1/users/me/balance"
 
 
-class _MemLock:
-	def acquire(self, blocking=False):
-		return True
+class Encrypted(SimpleNamespace):
+	"""A document with encrypted fields. Every read of one is counted."""
 
-	def release(self):
-		pass
-
-
-class _MemCache:
-	def __init__(self, *, emulate_request_cache: bool = False):
-		self.store: dict[str, object] = {}
-		self.emulate_request_cache = emulate_request_cache
-		self.request_local: dict[str, object] = {}
-
-	def __call__(self):
-		return self
-
-	def _ns(self, key: str) -> str:
-		site = str(getattr(frappe.local, "site", None) or "default")
-		return f"{site}:{key}"
-
-	def get_value(self, key, expires=False, *, use_local_cache=True):
-		ns = self._ns(key)
-		if self.emulate_request_cache and use_local_cache and ns in self.request_local:
-			return self.request_local[ns]
-		val = self.store.get(ns)
-		if self.emulate_request_cache and use_local_cache:
-			self.request_local[ns] = val
-		return val
-
-	def set_value(self, key, val, expires_in_sec=None):
-		ns = self._ns(key)
-		self.store[ns] = val
-		if self.emulate_request_cache:
-			self.request_local[ns] = val
-
-	def delete_value(self, key):
-		ns = self._ns(key)
-		self.store.pop(ns, None)
-		self.request_local.pop(ns, None)
-
-	def lock(self, *args, **kwargs):
-		return _MemLock()
-
-	def hget(self, name, key, generator=None):
-		return generator() if callable(generator) else None
+	def get_password(self, field, raise_exception=False):
+		self.decrypted.append(field)
+		return self.secret
 
 
-def _model_row(
-	*,
-	provider="openrouter",
-	model="anthropic/claude-sonnet-4-6",
-	api_key="sk-or-test-secret-1",
-	base_url="",
-	enabled=1,
-	credential_type="api_key",
-):
-	return SimpleNamespace(
-		enabled=enabled,
+def model(provider="deepseek", secret="sk-one", name="m", base_url="", enabled=1, credential_type="api_key"):
+	return Encrypted(
 		provider=provider,
-		model=model,
-		credential_type=credential_type,
-		api_key=api_key,
+		secret=secret,
+		api_key="***",
+		model=name,
 		base_url=base_url,
-		get_password=lambda field, raise_exception=False: api_key if field == "api_key" else "",
+		enabled=enabled,
+		credential_type=credential_type,
+		decrypted=[],
 	)
 
 
-def _settings_doc(
-	*, models=None, llm_auth_mode="api_key", llm_provider="", llm_model="", llm_api_key="", llm_base_url=""
-):
-	return SimpleNamespace(
-		get=lambda k, d=None: (models or []) if k == "models" else d,
-		models=models or [],
-		llm_auth_mode=llm_auth_mode,
-		llm_provider=llm_provider,
-		llm_model=llm_model,
-		llm_api_key=llm_api_key,
-		llm_base_url=llm_base_url,
-		get_password=lambda field, raise_exception=False: llm_api_key if field == "llm_api_key" else "",
+def settings_doc(*models, modified="1", secret="", **values):
+	doc = Encrypted(
+		modified=modified,
+		secret=secret,
+		decrypted=[],
+		llm_auth_mode="api_key",
+		llm_provider="",
+		llm_model="",
+		llm_base_url="",
+		llm_api_key="***" if secret else "",
 	)
+	doc.__dict__.update(values)
+	doc.get = lambda key, default=None: list(models) if key == "models" else doc.__dict__.get(key, default)
+	return doc
 
 
-def _json_resp(status: int, payload, headers: dict | None = None):
-	raw = json.dumps(payload).encode("utf-8") if not isinstance(payload, bytes) else payload
-	return status, headers or {}, raw
+def deepseek(total="12.50", currency="USD", **more) -> dict:
+	return {"balance_infos": [{"currency": currency, "total_balance": total, **more}]}
+
+
+def kimi(available, **more) -> dict:
+	return {"code": 0, "data": {"available_balance": available, **more}}
 
 
 class TestProviderCapabilities(FrappeTestCase):
 	def test_aliases_and_unknown_providers(self):
-		self.assertEqual(pc.canonical_provider("claude"), "anthropic")
-		self.assertEqual(pc.canonical_provider("codex"), "openai")
-		self.assertEqual(pc.canonical_provider("gemini"), "google")
-		self.assertEqual(pc.canonical_provider("antigravity"), "google")
-		self.assertEqual(pc.canonical_provider("grok"), "xai")
-		self.assertEqual(pc.canonical_provider("kimi"), "moonshot")
-		self.assertEqual(pc.canonical_provider("zai_coding"), "zai")
-		self.assertEqual(pc.canonical_provider("vertex_ai"), "google_vertex")
-		self.assertEqual(pc.canonical_provider("bedrock"), "aws_bedrock")
-		self.assertEqual(pc.canonical_provider("deepseek_api"), "deepseek")
+		aliases = {
+			"claude": "anthropic",
+			"codex": "openai",
+			"gemini": "google",
+			"antigravity": "google",
+			"grok": "xai",
+			"kimi": "moonshot",
+			"zai_coding": "zai",
+			"vertex_ai": "google_vertex",
+			"bedrock": "aws_bedrock",
+			"deepseek_api": "deepseek",
+		}
+		self.assertEqual({a: pc.canonical_provider(a) for a in aliases}, aliases)
+		self.assertFalse(pc.get_provider_capability("my_future_provider").supports_api_balance)
 
-		custom = pc.get_provider_capability("my_future_provider")
-		self.assertTrue(custom.supports_recorded_usage)
-		self.assertFalse(custom.supports_api_balance)
-		self.assertFalse(custom.supports_subscription_usage)
-
-	def test_independent_capabilities(self):
-		or_cap = pc.get_provider_capability("openrouter")
-		self.assertTrue(or_cap.supports_api_balance)
-		self.assertTrue(or_cap.supports_key_limit)
-		self.assertFalse(or_cap.supports_subscription_usage)
-
-		ds_cap = pc.get_provider_capability("deepseek")
-		self.assertTrue(ds_cap.supports_api_balance)
-		self.assertFalse(ds_cap.supports_key_limit)
-
-		oa_cap = pc.get_provider_capability("openai")
-		self.assertTrue(oa_cap.supports_subscription_usage)
-		self.assertFalse(oa_cap.supports_api_balance)
-
-		ol_cap = pc.get_provider_capability("ollama")
-		self.assertTrue(ol_cap.supports_recorded_usage)
-		self.assertFalse(ol_cap.supports_pricing)
-		self.assertFalse(ol_cap.supports_api_balance)
+	def test_every_provider_with_a_balance_can_be_read(self):
+		able = {p for p, c in pc._CAPABILITIES.items() if c.supports_api_balance or c.supports_key_limit}
+		self.assertEqual(able, set(pb.ENDPOINTS))
 
 
-class TestProviderBalances(FrappeTestCase):
+class CreditCase(FrappeTestCase):
 	def setUp(self):
-		self.mem = _MemCache()
-		self.settings = _settings_doc()
-		patches = (
-			patch.object(pb.frappe, "cache", self.mem),
-			patch("frappe.get_cached_doc", side_effect=lambda *a, **kw: self.settings),
+		cache._new_generation()
+		self.settings = settings_doc(model())
+		self.web: dict = {}
+		self.asked: list[tuple[str, str]] = []
+		get_doc = frappe.get_cached_doc
+		fake = lambda *a, **kw: self.settings if a == ("Jarvis Settings",) else get_doc(*a, **kw)  # noqa: E731
+		frappe.cache.delete_value("jarvis:api-credit:failure-logged")
+		for p in (
+			patch("frappe.get_cached_doc", side_effect=fake),
 			patch.object(pb, "has_jarvis_admin_access", return_value=True),
-		)
-		for p in patches:
+			patch.object(pb.link_fetch, "request_pinned", side_effect=self._answer),
+		):
 			p.start()
 			self.addCleanup(p.stop)
+		p = patch("frappe.enqueue")
+		self.enqueue = p.start()
+		self.addCleanup(p.stop)
 
-	def test_ordinary_member_receives_unauthorized_and_never_calls_upstream(self):
-		self.settings = _settings_doc(
-			models=[_model_row(provider="deepseek", model="deepseek-flash", api_key="sk-ds-1")]
-		)
-		with (
-			patch.object(pb, "has_jarvis_admin_access", return_value=False),
-			patch.object(pb.link_fetch, "request_pinned") as req,
+	def _answer(self, url, *, headers, **kw):
+		"""``self.web``: ``{url: body | (status, body) | (status, body, headers) | exception}``."""
+		secret = headers["Authorization"].removeprefix("Bearer ")
+		self.asked.append((url, secret))
+		reply = self.web.get((url, secret), self.web.get(url))
+		if isinstance(reply, Exception):
+			raise reply
+		status, body, extra = (*reply, {})[:3] if isinstance(reply, tuple) else (200, reply, {})
+		return status, extra, json.dumps(body).encode()
+
+	def read(self, **kw) -> list[dict]:
+		self.out = pb.read_provider_balances("admin@example.test", **kw)
+		return self.out["providers"]
+
+	def fetch(self) -> list[dict]:
+		"""Run the background job, then read what the page gets."""
+		self.asked.clear()
+		pb.refresh_provider_balances()
+		return self.read()
+
+	def later(self, seconds: float):
+		return patch.object(time, "time", return_value=time.time() + seconds)
+
+
+class TestReadBalances(CreditCase):
+	def test_page_opens_never_decrypt_or_call_a_provider(self):
+		self.assertEqual(self.read(), [])
+		self.assertTrue(self.out["refreshing"])
+		self.assertTrue(self.out["hasBalanceProviders"])
+		self.enqueue.assert_called_once()
+		self.assertEqual(self.enqueue.call_args.args, (f"{pb.__name__}.refresh_provider_balances",))
+		self.web[DEEPSEEK] = deepseek()
+		self.fetch()
+		self.asked.clear()
+		row = self.settings.get("models")[0]
+		row.decrypted.clear()
+		self.assertEqual(self.read()[0]["balance"]["remaining"], 12.5)
+		self.assertFalse(self.out["refreshing"])
+		self.assertEqual((self.asked, row.decrypted), ([], []))
+
+	def test_members_get_nothing_and_queue_nothing(self):
+		self.web[DEEPSEEK] = deepseek()
+		self.fetch()
+		with patch.object(pb, "has_jarvis_admin_access", return_value=False):
+			self.assertEqual(self.read(), [])
+		self.assertFalse(self.out["authorized"])
+		self.enqueue.assert_not_called()
+
+	def test_guests_are_refused(self):
+		self.addCleanup(frappe.set_user, frappe.session.user)
+		frappe.set_user("Guest")
+		with self.assertRaises(frappe.PermissionError):
+			chat_api.get_provider_balances()
+
+	def test_without_a_readable_key_nothing_is_queued(self):
+		for doc in (
+			settings_doc(),
+			settings_doc(model("openai")),
+			settings_doc(model(enabled=0)),
+			settings_doc(model("moonshot", credential_type="subscription")),
+			settings_doc(llm_auth_mode="oauth", llm_provider="deepseek"),
 		):
-			res = pb.get_provider_balances(user="member@example.test")
-		req.assert_not_called()
-		self.assertFalse(res["authorized"])
-		self.assertEqual(res["providers"], [])
+			self.settings = doc
+			self.assertEqual(self.read(), [])
+			self.assertFalse(self.out["hasBalanceProviders"])
+		self.enqueue.assert_not_called()
 
-	def test_guest_rejected_by_endpoint(self):
-		orig = frappe.session.user
-		try:
-			frappe.set_user("Guest")
-			with self.assertRaises(frappe.PermissionError):
-				chat_api.get_provider_balances()
-		finally:
-			frappe.set_user(orig)
+	def test_old_amounts_stay_while_newer_ones_are_read(self):
+		self.web[DEEPSEEK] = deepseek()
+		self.fetch()
+		with self.later(pb.CACHE_TTL_S + 1):
+			self.assertEqual(self.read()[0]["balance"]["remaining"], 12.5)
+			self.assertTrue(self.out["refreshing"])
 
-	def test_openrouter_credits_and_key_limit_separate_with_decimal_precision(self):
-		self.settings = _settings_doc(
-			models=[
-				_model_row(
-					provider="openrouter", model="anthropic/claude-sonnet-4-6", api_key="sk-or-mgmt-1"
-				),
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-mgmt-1"),
-			]
+	def test_a_changed_key_hides_the_old_amount(self):
+		self.web[DEEPSEEK] = deepseek()
+		self.fetch()
+		self.settings = settings_doc(model(secret="sk-two"), modified="2")
+		self.assertEqual(self.read(), [])
+
+	def test_an_answer_that_arrives_after_a_change_is_never_shown(self):
+		def changed_meanwhile(rows):
+			cache._new_generation()
+			return rows
+
+		self.web[DEEPSEEK] = deepseek()
+		with patch.object(pb, "_show_shared_credit_once", side_effect=changed_meanwhile) as changed:
+			self.assertEqual(self.fetch(), [])
+		changed.assert_called_once()
+
+	def test_no_key_reaches_the_page_or_the_cache(self):
+		self.web[DEEPSEEK] = deepseek()
+		with patch.object(frappe.cache, "set_value", wraps=frappe.cache.set_value) as stored:
+			self.fetch()
+		self.assertNotIn("sk-one", repr(stored.call_args_list) + json.dumps(self.out))
+
+
+class TestAccounts(CreditCase):
+	def test_models_sharing_a_key_are_one_account(self):
+		self.settings = settings_doc(model(name="a"), model(name="b"), model(name="a"))
+		self.web[DEEPSEEK] = deepseek()
+		(row,) = self.fetch()
+		self.assertEqual(row["models"], ["a", "b"])
+		self.assertEqual(row["accountLabel"], "Workspace account")
+		self.assertEqual(self.asked, [(DEEPSEEK, "sk-one")])
+
+	def test_two_keys_are_two_accounts(self):
+		self.settings = settings_doc(model(), model(secret="sk-two"))
+		self.web = {(DEEPSEEK, "sk-one"): deepseek("1"), (DEEPSEEK, "sk-two"): deepseek("2")}
+		rows = self.fetch()
+		self.assertEqual([r["balance"]["remaining"] for r in rows], [1.0, 2.0])
+		self.assertEqual([r["accountLabel"] for r in rows], ["Workspace account 1", "Workspace account 2"])
+		self.assertEqual(len({r["accountId"] for r in rows}), 2)
+
+	def test_a_row_without_a_key_uses_the_one_stored_for_its_provider(self):
+		self.settings = settings_doc(model(name="a"), model(name="b", secret=""))
+		self.web[DEEPSEEK] = deepseek()
+		self.assertEqual(self.fetch()[0]["models"], ["a", "b"])
+
+	def test_the_older_single_connection(self):
+		self.settings = settings_doc(llm_provider="deepseek", llm_model="x", secret="sk-old")
+		self.web[DEEPSEEK] = deepseek("5")
+		self.assertEqual(self.fetch()[0]["balance"]["remaining"], 5.0)
+		self.assertEqual(self.asked, [(DEEPSEEK, "sk-old")])
+
+	def test_a_key_is_never_sent_to_an_address_from_settings(self):
+		self.settings = settings_doc(
+			model("moonshot", "sk-cn", base_url="https://api.moonshot.cn/v1"),
+			model("moonshot", "sk-evil", base_url="https://evil.example.test/v1"),
+			model("deepseek", "sk-ds", base_url="https://evil.example.test"),
 		)
-		calls = []
+		self.web = {
+			KIMI_CN: kimi(0, voucher_balance=0, cash_balance=-1.25),
+			KIMI: kimi(-0.5),
+			DEEPSEEK: deepseek(),
+		}
+		rows = self.fetch()
+		self.assertEqual(set(self.asked), {(KIMI_CN, "sk-cn"), (KIMI, "sk-evil"), (DEEPSEEK, "sk-ds")})
+		self.assertEqual(
+			[(r["balance"]["remaining"], r["balance"]["currency"]) for r in rows],
+			[(0.0, "CNY"), (-0.5, "USD"), (12.5, "USD")],
+		)
+		self.assertEqual(rows[0]["balance"]["toppedUp"], -1.25)
 
-		def _fake_req(url, **kw):
-			calls.append(url)
-			if url.endswith("/api/v1/key"):
-				return _json_resp(
-					200,
-					{
-						"data": {
-							"name": "Workspace Prod",
-							"label": "sk-or-v1-abc...xyz",
-							"limit": 100.0,
-							"limit_remaining": 65.0,
-							"limit_reset": "monthly",
-							"usage": 120.0,
-							"usage_monthly": 35.0,
-							"is_free_tier": False,
-						}
-					},
-				)
-			if url.endswith("/api/v1/credits"):
-				return _json_resp(200, {"data": {"total_credits": 100.0, "total_usage": 87.55}})
-			raise AssertionError(url)
 
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
+class TestOpenRouter(CreditCase):
+	def setUp(self):
+		super().setUp()
+		self.settings = settings_doc(model("openrouter"))
+		self.web[CREDITS] = {"data": {"total_credits": 100.0, "total_usage": 87.55}}
 
-		# Two models sharing one key -> deduplicated into 1 card and 1 /key + 1 /credits call.
-		self.assertEqual(calls, ["https://openrouter.ai/api/v1/key", "https://openrouter.ai/api/v1/credits"])
-		self.assertEqual(len(res["providers"]), 1)
-		row = res["providers"][0]
-		self.assertEqual(row["provider"], "openrouter")
-		self.assertEqual(row["accountLabel"], "Workspace Prod")
-		self.assertEqual(row["models"], ["anthropic/claude-sonnet-4-6", "openai/gpt-5.5"])
-		# Decimal("100.0") - Decimal("87.55") == 12.45 (no float drift), separate from 65.0 key allowance.
-		self.assertEqual(row["balance"]["remaining"], 12.45)
-		self.assertEqual(row["spendingLimit"]["remaining"], 65.0)
-		self.assertEqual(row["spendingLimit"]["period"], "monthly")
-		self.assertNotIn("sk-or-mgmt-1", json.dumps(res))
-		self.assertNotIn("sk-or-v1-abc", json.dumps(res))
+	def key(self, **data) -> dict:
+		cache._new_generation()
+		self.web[KEY] = {"data": data}
+		return self.fetch()[0]
 
-	def test_openrouter_standard_key_403_credits_preserves_key_limit_and_unlimited_key(self):
-		self.settings = _settings_doc(models=[_model_row(provider="openrouter", api_key="sk-or-std-1")])
+	def test_credit_and_key_limit_are_separate_amounts(self):
+		row = self.key(limit=100, limit_remaining=65, limit_reset="monthly", usage=120, usage_monthly=35)
+		self.assertEqual(row["balance"], {"remaining": 12.45, "currency": "USD"})
+		self.assertEqual(
+			row["spendingLimit"],
+			{
+				"limit": 100.0,
+				"used": 35.0,
+				"remaining": 65.0,
+				"currency": "USD",
+				"period": "monthly",
+				"unlimited": False,
+			},
+		)
+		self.assertEqual((row["status"], row["retryable"]), ("available", False))
 
-		def _fake_req(url, **kw):
-			if url.endswith("/api/v1/key"):
-				return _json_resp(
-					200,
-					{
-						"data": {
-							"name": "sk-or-v1-should-mask",
-							"limit": None,
-							"limit_remaining": None,
-							"limit_reset": None,
-							"usage": 4.25,
-						}
-					},
-				)
-			return _json_resp(403, {"error": {"message": "Management key required"}})
-
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
-
-		row = res["providers"][0]
-		self.assertEqual(row["status"], "available")
-		self.assertEqual(row["balanceStatus"], "not_authorized")
-		self.assertIsNone(row["balance"])
+	def test_a_plain_key_may_not_read_the_credit(self):
+		self.web[CREDITS] = (403, {"error": {"message": "Only management keys can perform this operation"}})
+		row = self.key(limit=None, usage=4.25)
 		self.assertTrue(row["spendingLimit"]["unlimited"])
 		self.assertEqual(row["spendingLimit"]["used"], 4.25)
-		self.assertEqual(row["accountLabel"], "Workspace account")
+		self.assertIsNone(row["balance"])
+		self.assertEqual((row["status"], row["balanceStatus"]), ("available", "not_authorized"))
 
-	def test_deepseek_multicurrency_and_no_double_counting(self):
-		self.settings = _settings_doc(
-			models=[_model_row(provider="deepseek", model="deepseek-flash", api_key="sk-ds-1")]
-		)
-		payload = {
-			"is_available": True,
+	def test_a_missing_limit_is_not_unlimited(self):
+		self.assertIsNone(self.key(label="x")["spendingLimit"])
+		self.assertFalse(self.key(usage=3)["spendingLimit"]["unlimited"])
+		self.assertFalse(self.key(limit="junk", usage=3)["spendingLimit"]["unlimited"])
+
+	def test_lifetime_spend_never_stands_in_for_a_window(self):
+		row = self.key(limit=50, limit_reset="monthly", usage=900)
+		self.assertIsNone(row["spendingLimit"]["used"])
+		self.assertIsNone(row["spendingLimit"]["remaining"])
+		self.assertIsNone(self.key(limit=50, limit_reset="yearly", usage=900)["spendingLimit"]["period"])
+
+	def test_a_rejected_key(self):
+		self.web = {KEY: (401, {}), CREDITS: (401, {})}
+		(row,) = self.fetch()
+		self.assertEqual((row["status"], row["retryable"]), ("not_authorized", False))
+
+	def test_keys_of_one_organization_show_its_credit_once(self):
+		self.settings = settings_doc(*(model("openrouter", f"sk-{i}") for i in range(4)))
+		for i, org in enumerate(("org-a", "org-a", "org-b", None)):
+			self.web[(KEY, f"sk-{i}")] = {
+				"data": {"limit": 10 + i, "usage": 0, "organization_id": org, "creator_user_id": "same"}
+			}
+		rows = self.fetch()
+		self.assertEqual([bool(r["balance"]) for r in rows], [True, False, True, True])
+		self.assertEqual([r.get("balanceDeduplicated", False) for r in rows], [False, True, False, False])
+		self.assertEqual([r["spendingLimit"]["limit"] for r in rows], [10.0, 11.0, 12.0, 13.0])
+		self.assertNotIn("org-a", json.dumps(self.out))
+
+	def test_a_wait_on_one_endpoint_does_not_hold_the_other(self):
+		self.web[CREDITS] = (429, {}, {"Retry-After": "600"})
+		row = self.key(limit=50, usage=10)
+		self.assertEqual((row["status"], row["balanceStatus"]), ("partial", "rate_limited"))
+		self.assertEqual(row["retryAfterSeconds"], 600)
+		with self.later(pb.CACHE_TTL_S + 1):
+			self.fetch()
+			self.assertEqual([url for url, _ in self.asked], [KEY])
+		with self.later(601):
+			self.fetch()
+			self.assertEqual({url for url, _ in self.asked}, {KEY, CREDITS})
+
+
+class TestDeepSeekAndKimi(CreditCase):
+	def test_deepseek_currencies_stay_apart(self):
+		self.web[DEEPSEEK] = {
 			"balance_infos": [
 				{
 					"currency": "CNY",
 					"total_balance": "110.00",
-					"granted_balance": "10.00",
-					"topped_up_balance": "100.00",
+					"granted_balance": "10",
+					"topped_up_balance": "100",
 				},
-				{
-					"currency": "USD",
-					"total_balance": "0.0005",
-					"granted_balance": "0.00",
-					"topped_up_balance": "0.0005",
-				},
-			],
-		}
-		with patch.object(pb.link_fetch, "request_pinned", return_value=_json_resp(200, payload)):
-			res = pb.get_provider_balances()
-
-		row = res["providers"][0]
-		self.assertEqual(row["provider"], "deepseek")
-		self.assertEqual(len(row["balances"]), 2)
-		self.assertEqual(row["balance"]["currency"], "USD")
-		self.assertEqual(row["balance"]["remaining"], 0.0005)
-		cny = next(b for b in row["balances"] if b["currency"] == "CNY")
-		self.assertEqual(cny["remaining"], 110.0)
-		self.assertEqual(cny["granted"], 10.0)
-		self.assertEqual(cny["toppedUp"], 100.0)
-
-	def test_moonshot_trusted_hosts_only_and_negative_balance(self):
-		self.settings = _settings_doc(
-			models=[
-				_model_row(
-					provider="moonshot",
-					model="kimi-k3",
-					api_key="sk-kimi-cn",
-					base_url="https://api.moonshot.cn/v1",
-				),
-				_model_row(
-					provider="moonshot",
-					model="kimi-k3",
-					api_key="sk-kimi-evil",
-					base_url="https://evil.attacker.test/v1",
-				),
-			]
-		)
-		seen_urls = []
-
-		def _fake_req(url, **kw):
-			seen_urls.append(url)
-			if "moonshot.cn" in url:
-				return _json_resp(
-					200,
-					{
-						"code": 0,
-						"data": {"available_balance": 0, "voucher_balance": 0, "cash_balance": -1.25},
-					},
-				)
-			return _json_resp(
-				200,
-				{"code": 0, "data": {"available_balance": -0.5, "voucher_balance": 0, "cash_balance": -0.5}},
-			)
-
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
-
-		# Attacker base_url is ignored; Moonshot only ever calls official .cn or .ai endpoints.
-		self.assertEqual(
-			set(seen_urls),
-			{"https://api.moonshot.cn/v1/users/me/balance", "https://api.moonshot.ai/v1/users/me/balance"},
-		)
-		self.assertEqual(len(res["providers"]), 2)
-		cn_row = next(r for r in res["providers"] if r["balance"]["currency"] == "CNY")
-		ai_row = next(r for r in res["providers"] if r["balance"]["currency"] == "USD")
-		self.assertEqual(cn_row["balance"]["remaining"], 0.0)
-		self.assertEqual(ai_row["balance"]["remaining"], -0.5)
-
-	def test_rejects_malformed_boolean_nan_and_unsupported_providers_never_called(self):
-		self.settings = _settings_doc(
-			models=[
-				_model_row(provider="openai", model="gpt-5.5", api_key="sk-oa-1"),
-				_model_row(provider="anthropic", model="claude-sonnet-4-6", api_key="sk-ant-1"),
-				_model_row(provider="ollama", model="llama3", api_key="local"),
-				_model_row(provider="deepseek", model="deepseek-flash", api_key="sk-ds-bad"),
-			]
-		)
-		bad_payload = {
-			"balance_infos": [
+				{"currency": "USD", "total_balance": "2.50"},
+				{"currency": "XXX", "total_balance": "9"},
 				{"currency": "USD", "total_balance": True},
-				{"currency": "EUR", "total_balance": "NaN"},
-				{"currency": "GBP", "total_balance": "Infinity"},
-				{"currency": "JPY", "total_balance": "not-a-number"},
 			]
 		}
-		with patch.object(pb.link_fetch, "request_pinned", return_value=_json_resp(200, bad_payload)) as call:
-			res = pb.get_provider_balances()
-
-		# Only DeepSeek was called; OpenAI/Anthropic/Ollama never called.
-		call.assert_called_once()
-		self.assertEqual(res["providers"][0]["status"], "unavailable")
-		self.assertIsNone(res["providers"][0]["balance"])
-
-	def test_partial_outage_rate_limit_and_timeout_isolation(self):
-		self.settings = _settings_doc(
-			models=[
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-1"),
-				_model_row(provider="deepseek", model="deepseek-flash", api_key="sk-ds-429"),
-				_model_row(provider="moonshot", model="kimi-k3", api_key="sk-kimi-timeout"),
-			]
+		(row,) = self.fetch()
+		self.assertEqual(row["balance"]["remaining"], 2.5)
+		self.assertEqual(
+			[(b["currency"], b["remaining"]) for b in row["balances"]], [("USD", 2.5), ("CNY", 110.0)]
 		)
+		self.assertEqual((row["balances"][1]["granted"], row["balances"][1]["toppedUp"]), (10.0, 100.0))
 
-		def _fake_req(url, **kw):
-			if "openrouter.ai/api/v1/key" in url:
-				return _json_resp(200, {"data": {"limit": 50, "limit_remaining": 40, "usage": 10}})
-			if "openrouter.ai/api/v1/credits" in url:
-				return _json_resp(500, {"error": "server error"})
-			if "deepseek.com" in url:
-				return _json_resp(429, {"error": "rate limited"}, {"Retry-After": "45"})
-			raise link_fetch.LinkFetchError("timeout", kind=link_fetch.ERR_CONNECT_FAILED)
+	def test_answers_without_a_usable_amount(self):
+		self.settings = settings_doc(model(), model("moonshot"))
+		for ds, km in (
+			({}, {}),
+			(deepseek("NaN"), kimi("Infinity")),
+			({"balance_infos": "x"}, {"code": 0, "data": []}),
+			(deepseek(None), {"code": 5, "data": {"available_balance": 3}}),
+			([], "text"),
+		):
+			cache._new_generation()
+			self.web = {DEEPSEEK: ds, KIMI: km}
+			for row in self.fetch():
+				self.assertIsNone(row["balance"], row)
+				self.assertIn(row["status"], ("unavailable", "temporarily_unavailable"))
 
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
 
-		by_prov = {r["provider"]: r for r in res["providers"]}
-		self.assertEqual(by_prov["openrouter"]["status"], "partial")
-		self.assertEqual(by_prov["openrouter"]["spendingLimit"]["remaining"], 40.0)
-		self.assertEqual(by_prov["deepseek"]["status"], "rate_limited")
-		self.assertEqual(by_prov["moonshot"]["status"], "temporarily_unavailable")
-
-	def test_inflight_key_rotation_never_caches_or_returns_stale_key_balance(self):
-		self.settings = _settings_doc(
-			models=[_model_row(provider="deepseek", model="deepseek-flash", api_key="sk-ds-old")]
+class TestFailures(CreditCase):
+	def test_one_provider_failing_leaves_the_others(self):
+		self.settings = settings_doc(model(), model("moonshot"), model("openrouter"))
+		self.web = {
+			DEEPSEEK: (429, {}, {"retry-after": "45"}),
+			KIMI: ConnectionError("timeout"),
+			KEY: {"data": {"limit": 50, "limit_remaining": 40, "usage": 10}},
+			CREDITS: (500, {}),
+		}
+		rows = {r["provider"]: r for r in self.fetch()}
+		self.assertEqual(
+			{p: (r["status"], r["retryAfterSeconds"]) for p, r in rows.items()},
+			{
+				"deepseek": ("rate_limited", 45),
+				"moonshot": ("temporarily_unavailable", pb.FAILED_TTL_S),
+				"openrouter": ("partial", pb.FAILED_TTL_S),
+			},
 		)
+		self.assertEqual(rows["openrouter"]["spendingLimit"]["remaining"], 40.0)
 
-		def _mutating_req(url, **kw):
-			self.settings = _settings_doc(
-				models=[_model_row(provider="deepseek", model="deepseek-flash", api_key="sk-ds-new")]
-			)
-			return _json_resp(200, {"balance_infos": [{"currency": "USD", "total_balance": "99.00"}]})
+	def test_the_users_retry_asks_only_what_failed(self):
+		self.settings = settings_doc(model(), model("moonshot"))
+		self.web = {DEEPSEEK: (500, {}), KIMI: (429, {}, {"Retry-After": "900"})}
+		self.fetch()
+		with self.later(cache.RETRY_GAP_S + 1):
+			self.read()
+			self.assertFalse(self.out["refreshing"])
+			self.read(retry=True)
+			self.assertTrue(self.out["refreshing"])
+			self.web[DEEPSEEK] = deepseek()
+			self.assertEqual(self.fetch()[0]["status"], "available")
+		self.assertEqual([url for url, _ in self.asked], [DEEPSEEK])
 
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_mutating_req):
-			res1 = pb.get_provider_balances()
-		self.assertEqual(res1["providers"], [])
+	def test_retry_after_stays_within_limits(self):
+		now = 1_800_000_000
+		for text, seconds in (
+			("30", 30),
+			("0", 5),
+			("-1", 5),
+			("99999", 3600),
+			("inf", 3600),
+			("nan", pb.FAILED_TTL_S),
+			("soon", pb.FAILED_TTL_S),
+			("", pb.FAILED_TTL_S),
+			("Fri, 15 Jan 2027 08:01:40 GMT", 100),
+		):
+			self.assertEqual(pb._retry_after({"Retry-After": text}, now), seconds, text)
+		self.assertEqual(pb._retry_after({}, now), pb.FAILED_TTL_S)
 
-		with patch.object(
-			pb.link_fetch,
-			"request_pinned",
-			return_value=_json_resp(200, {"balance_infos": [{"currency": "USD", "total_balance": "12.00"}]}),
-		) as call2:
-			res2 = pb.get_provider_balances()
-		call2.assert_called_once()
-		self.assertEqual(res2["providers"][0]["balance"]["remaining"], 12.0)
-
-	def test_cache_bypass_lock_errors_and_redis_outage(self):
-		self.settings = _settings_doc(
-			models=[_model_row(provider="deepseek", model="deepseek-flash", api_key="sk-ds-1")]
-		)
-		broken_cache = SimpleNamespace(
-			get_value=lambda *a, **kw: (_ for _ in ()).throw(ConnectionError("redis down")),
-			set_value=lambda *a, **kw: (_ for _ in ()).throw(ConnectionError("redis down")),
-		)
+	def test_a_crash_is_logged_without_the_key_and_waits(self):
+		self.web[DEEPSEEK] = deepseek()
+		self.fetch()
 		with (
-			patch.object(pb.frappe, "cache", broken_cache),
-			patch.object(
-				pb.link_fetch,
-				"request_pinned",
-				return_value=_json_resp(
-					200, {"balance_infos": [{"currency": "USD", "total_balance": "8.20"}]}
-				),
-			),
+			self.later(pb.CACHE_TTL_S + 1),
+			patch.object(pb, "_row", side_effect=RuntimeError("bug")),
+			patch("frappe.log_error") as log_error,
 		):
-			res = pb.get_provider_balances()
-		self.assertEqual(res["providers"][0]["balance"]["remaining"], 8.2)
+			rows = self.fetch()
+			self.assertEqual(rows[0]["balance"]["remaining"], 12.5)
+			self.assertFalse(self.out["refreshing"])
+		log_error.assert_called_once()
+		self.assertNotIn("sk-one", repr(log_error.call_args))
 
-		@contextmanager
-		def _unacquired(*a, **kw):
-			yield False
-
+	def test_a_cache_outage_shows_nothing_and_raises_nothing(self):
+		self.web[DEEPSEEK] = deepseek()
 		with (
-			patch.object(pb, "_fetch_lock", side_effect=_unacquired),
-			patch.object(pb.link_fetch, "request_pinned") as call,
+			patch.object(frappe.cache, "get_value", side_effect=ConnectionError),
+			patch.object(frappe.cache, "set_value", side_effect=ConnectionError),
 		):
-			res_locked = pb.get_provider_balances()
-		call.assert_not_called()
-		self.assertEqual(res_locked["providers"], [])
-
-	def test_legacy_direct_api_key_mode_supported(self):
-		self.settings = _settings_doc(
-			models=[],
-			llm_auth_mode="api_key",
-			llm_provider="deepseek",
-			llm_model="deepseek-flash",
-			llm_api_key="sk-ds-legacy",
-		)
-		with patch.object(
-			pb.link_fetch,
-			"request_pinned",
-			return_value=_json_resp(200, {"balance_infos": [{"currency": "USD", "total_balance": "5.00"}]}),
-		):
-			res = pb.get_provider_balances()
-		self.assertEqual(len(res["providers"]), 1)
-		self.assertEqual(res["providers"][0]["balance"]["remaining"], 5.0)
-
-	def test_cache_invalidation_tenant_isolation_and_request_local_bypass(self):
-		emulated = _MemCache(emulate_request_cache=True)
-		self.settings = _settings_doc(
-			models=[_model_row(provider="deepseek", model="deepseek-flash", api_key="sk-ds-iso")]
-		)
-		orig_site = getattr(frappe.local, "site", None)
-		try:
-			with patch.object(pb.frappe, "cache", emulated):
-				frappe.local.site = "tenant-one.test"
-				with patch.object(
-					pb.link_fetch,
-					"request_pinned",
-					return_value=_json_resp(
-						200, {"balance_infos": [{"currency": "USD", "total_balance": "11.00"}]}
-					),
-				) as c1:
-					r1 = pb.get_provider_balances()
-					r1_cached = pb.get_provider_balances()
-				c1.assert_called_once()
-				self.assertEqual(r1["providers"][0]["balance"]["remaining"], 11.0)
-				self.assertEqual(r1_cached["providers"][0]["balance"]["remaining"], 11.0)
-
-				# Different tenant never sees tenant-one's cached balance.
-				frappe.local.site = "tenant-two.test"
-				with patch.object(
-					pb.link_fetch,
-					"request_pinned",
-					return_value=_json_resp(
-						200, {"balance_infos": [{"currency": "USD", "total_balance": "22.00"}]}
-					),
-				) as c2:
-					r2 = pb.get_provider_balances()
-				c2.assert_called_once()
-				self.assertEqual(r2["providers"][0]["balance"]["remaining"], 22.0)
-
-				# Simulate worker-2 rotating generation directly in shared store (bypassing request_local).
-				frappe.local.site = "tenant-one.test"
-				gen_key = pb._generation_key("tenant-one.test")
-				self.assertIsNone(emulated.get_value(gen_key))
-				emulated.store[emulated._ns(gen_key)] = "worker2-gen"
-				with patch.object(
-					pb.link_fetch,
-					"request_pinned",
-					return_value=_json_resp(
-						200, {"balance_infos": [{"currency": "USD", "total_balance": "33.00"}]}
-					),
-				) as c3:
-					r3 = pb.get_provider_balances()
-				c3.assert_called_once()
-				self.assertEqual(r3["providers"][0]["balance"]["remaining"], 33.0)
-		finally:
-			frappe.local.site = orig_site
-
-	def test_openrouter_401_and_zero_balance_and_moonshot_bad_code(self):
-		self.settings = _settings_doc(
-			models=[
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-bad"),
-				_model_row(provider="deepseek", model="deepseek-flash", api_key="sk-ds-zero"),
-				_model_row(provider="moonshot", model="kimi-k3", api_key="sk-kimi-err"),
-			]
-		)
-
-		def _fake_req(url, **kw):
-			if "openrouter.ai" in url:
-				return _json_resp(401, {"error": "invalid api key"})
-			if "deepseek.com" in url:
-				return _json_resp(
-					200,
-					{"is_available": False, "balance_infos": [{"currency": "USD", "total_balance": "0.00"}]},
-				)
-			return _json_resp(200, {"code": 401, "data": {"available_balance": 99}})
-
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
-		by_prov = {r["provider"]: r for r in res["providers"]}
-		self.assertEqual(by_prov["openrouter"]["status"], "not_authorized")
-		self.assertIsNone(by_prov["openrouter"]["balance"])
-		self.assertEqual(by_prov["deepseek"]["balance"]["remaining"], 0.0)
-		self.assertFalse(by_prov["deepseek"]["isAvailable"])
-		self.assertEqual(by_prov["moonshot"]["status"], "unavailable")
-
-	def test_openrouter_missing_or_invalid_limit_never_reported_as_unlimited(self):
-		self.settings = _settings_doc(
-			models=[
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-empty"),
-				_model_row(provider="openrouter", model="anthropic/claude-sonnet-4-6", api_key="sk-or-bad"),
-			]
-		)
-
-		def _fake_req(url, **kw):
-			secret = (kw.get("headers") or {}).get("Authorization", "")
-			if url.endswith("/api/v1/credits"):
-				return _json_resp(403, {"error": "management key required"})
-			if "sk-or-empty" in secret:
-				return _json_resp(200, {"data": {}})
-			return _json_resp(200, {"data": {"limit": "invalid", "usage": 12.5}})
-
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
-
-		empty_row, bad_row = res["providers"]
-		self.assertIsNone(empty_row["spendingLimit"])
-		self.assertEqual(empty_row["status"], "unavailable")
-
-		self.assertIsNotNone(bad_row["spendingLimit"])
-		self.assertFalse(bad_row["spendingLimit"]["unlimited"])
-		self.assertIsNone(bad_row["spendingLimit"]["limit"])
-		self.assertIsNone(bad_row["spendingLimit"]["remaining"])
-		self.assertEqual(bad_row["spendingLimit"]["used"], 12.5)
-
-	def test_openrouter_monthly_limit_does_not_substitute_lifetime_usage(self):
-		self.settings = _settings_doc(
-			models=[_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-monthly")]
-		)
-
-		def _fake_req(url, **kw):
-			if url.endswith("/api/v1/key"):
-				return _json_resp(
-					200,
-					{
-						"data": {
-							"name": "Monthly Capped Key",
-							"limit": 100.0,
-							"limit_reset": "monthly",
-							"usage": 430.0,
-							# usage_monthly and limit_remaining intentionally absent
-						}
-					},
-				)
-			return _json_resp(403, {"error": "management key required"})
-
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
-
-		sl = res["providers"][0]["spendingLimit"]
-		self.assertFalse(sl["unlimited"])
-		self.assertEqual(sl["limit"], 100.0)
-		self.assertEqual(sl["period"], "monthly")
-		self.assertIsNone(sl["used"])
-		self.assertIsNone(sl["remaining"])
-
-	def test_openrouter_credits_429_retry_delay_independent_of_key_cache(self):
-		self.settings = _settings_doc(
-			models=[_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-rl")]
-		)
-		clock = {"t": 1000.0}
-		calls: list[str] = []
-		cred_responses = [
-			_json_resp(429, {"error": "rate limited"}, {"Retry-After": "600"}),
-			_json_resp(200, {"data": {"total_credits": 50.0, "total_usage": 37.55}}),
-		]
-
-		def _fake_req(url, **kw):
-			calls.append(url)
-			if url.endswith("/api/v1/key"):
-				return _json_resp(
-					200,
-					{
-						"data": {
-							"name": "Key A",
-							"limit": 100.0,
-							"limit_remaining": 65.0,
-							"limit_reset": "monthly",
-							"usage_monthly": 35.0,
-						}
-					},
-				)
-			return cred_responses.pop(0)
-
-		with (
-			patch.object(pb.time, "time", side_effect=lambda: clock["t"]),
-			patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req),
-		):
-			# Initial fetch: /key -> 200, /credits -> 429 Retry-After: 600.
-			r1 = pb.get_provider_balances()
-			self.assertEqual(
-				calls, ["https://openrouter.ai/api/v1/key", "https://openrouter.ai/api/v1/credits"]
-			)
-			self.assertEqual(r1["providers"][0]["status"], "partial")
-			self.assertEqual(r1["providers"][0]["balanceStatus"], "rate_limited")
-			self.assertEqual(r1["providers"][0]["spendingLimit"]["remaining"], 65.0)
-
-			# At t=1250 (after /key 180s TTL, STILL within /credits 600s cooldown):
-			# only /key is refreshed; /credits must NOT be called!
-			clock["t"] = 1250.0
-			calls.clear()
-			r2 = pb.get_provider_balances()
-			self.assertEqual(calls, ["https://openrouter.ai/api/v1/key"])
-			self.assertEqual(r2["providers"][0]["status"], "partial")
-			self.assertEqual(r2["providers"][0]["balanceStatus"], "rate_limited")
-			self.assertEqual(r2["providers"][0]["spendingLimit"]["remaining"], 65.0)
-
-			# At t=1650 (past 600s Retry-After AND /key 180s TTL): both refresh and credits recover.
-			clock["t"] = 1650.0
-			calls.clear()
-			r3 = pb.get_provider_balances()
-			self.assertEqual(
-				calls, ["https://openrouter.ai/api/v1/key", "https://openrouter.ai/api/v1/credits"]
-			)
-			self.assertEqual(r3["providers"][0]["status"], "available")
-			self.assertEqual(r3["providers"][0]["balance"]["remaining"], 12.45)
-			self.assertEqual(r3["providers"][0]["spendingLimit"]["remaining"], 65.0)
-
-	def test_multiple_keys_sharing_verified_billing_account_deduplicate_balance_only(self):
-		self.settings = _settings_doc(
-			models=[
-				_model_row(provider="openrouter", model="anthropic/claude-sonnet-4-6", api_key="sk-or-prod"),
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-dev"),
-			]
-		)
-
-		def _fake_req(url, **kw):
-			secret = (kw.get("headers") or {}).get("Authorization", "")
-			if url.endswith("/api/v1/credits"):
-				return _json_resp(200, {"data": {"total_credits": 100.0, "total_usage": 87.55}})
-			if "sk-or-prod" in secret:
-				return _json_resp(
-					200,
-					{
-						"data": {
-							"name": "Prod Key",
-							"organization_id": "org-shared-123",
-							"limit": 100.0,
-							"limit_remaining": 65.0,
-							"limit_reset": "monthly",
-							"usage_monthly": 35.0,
-						}
-					},
-				)
-			return _json_resp(
-				200,
-				{
-					"data": {
-						"name": "Dev Key",
-						"organization_id": "org-shared-123",
-						"limit": 20.0,
-						"limit_remaining": 18.0,
-						"limit_reset": "monthly",
-						"usage_monthly": 2.0,
-					}
-				},
-			)
-
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
-
-		self.assertEqual(len(res["providers"]), 2)
-		prod, dev = res["providers"]
-		self.assertEqual(prod["accountLabel"], "Prod Key")
-		self.assertEqual(prod["balance"]["remaining"], 12.45)
-		self.assertEqual(prod["spendingLimit"]["remaining"], 65.0)
-		self.assertFalse(prod.get("balanceDeduplicated", False))
-
-		# Shared account balance is NOT duplicated on Dev Key, while Dev Key's own spending limit stays separate.
-		self.assertEqual(dev["accountLabel"], "Dev Key")
-		self.assertIsNone(dev["balance"])
-		self.assertEqual(dev["balances"], [])
-		self.assertTrue(dev["balanceDeduplicated"])
-		self.assertEqual(dev["sharedAccountId"], prod["accountId"])
-		self.assertEqual(dev["spendingLimit"]["limit"], 20.0)
-		self.assertEqual(dev["spendingLimit"]["remaining"], 18.0)
-
-	def test_same_creator_owner_or_user_id_never_deduplicates_independent_accounts(self):
-		# Same creator_id, owner_id, and user_id across two keys with distinct balances ($10 vs $20)
-		# must NEVER discard Account B's balance.
-		self.settings = _settings_doc(
-			models=[
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-acct-a"),
-				_model_row(
-					provider="openrouter", model="anthropic/claude-sonnet-4-6", api_key="sk-or-acct-b"
-				),
-			]
-		)
-
-		def _fake_req(url, **kw):
-			secret = (kw.get("headers") or {}).get("Authorization", "")
-			is_a = "sk-or-acct-a" in secret
-			if url.endswith("/api/v1/key"):
-				return _json_resp(
-					200,
-					{
-						"data": {
-							"name": "Account A" if is_a else "Account B",
-							"creator_id": "user-same-1",
-							"owner_id": "owner-same-1",
-							"user_id": "uid-same-1",
-							"limit": 50.0,
-							"limit_remaining": 40.0 if is_a else 30.0,
-						}
-					},
-				)
-			return _json_resp(
-				200,
-				{"data": {"total_credits": 10.0 if is_a else 20.0, "total_usage": 0.0}},
-			)
-
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
-
-		self.assertEqual(len(res["providers"]), 2)
-		row_a, row_b = res["providers"]
-		self.assertEqual(row_a["balance"]["remaining"], 10.0)
-		self.assertEqual(row_b["balance"]["remaining"], 20.0)
-		self.assertFalse(row_a.get("balanceDeduplicated", False))
-		self.assertFalse(row_b.get("balanceDeduplicated", False))
-		self.assertFalse(row_a["billingIdentityVerified"])
-		self.assertFalse(row_b["billingIdentityVerified"])
-
-	def test_two_independent_organizations_managed_by_one_user_stay_separate(self):
-		self.settings = _settings_doc(
-			models=[
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-org-1"),
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-org-2"),
-			]
-		)
-
-		def _fake_req(url, **kw):
-			secret = (kw.get("headers") or {}).get("Authorization", "")
-			is_1 = "sk-or-org-1" in secret
-			if url.endswith("/api/v1/key"):
-				return _json_resp(
-					200,
-					{
-						"data": {
-							"name": "Org 1 Key" if is_1 else "Org 2 Key",
-							"user_id": "manager-user-1",
-							"organization_id": "org-alpha" if is_1 else "org-beta",
-							"limit": 100.0,
-							"limit_remaining": 90.0 if is_1 else 80.0,
-						}
-					},
-				)
-			return _json_resp(200, {"data": {"total_credits": 10.0 if is_1 else 25.0, "total_usage": 0.0}})
-
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
-
-		self.assertEqual(len(res["providers"]), 2)
-		self.assertEqual(res["providers"][0]["balance"]["remaining"], 10.0)
-		self.assertEqual(res["providers"][1]["balance"]["remaining"], 25.0)
-		self.assertFalse(res["providers"][1].get("balanceDeduplicated", False))
-		self.assertTrue(res["providers"][0]["billingIdentityVerified"])
-		self.assertTrue(res["providers"][1]["billingIdentityVerified"])
-
-	def test_account_ref_alone_not_treated_as_verified_billing_account_and_regional_accounts_separate(self):
-		row1 = _model_row(
-			provider="moonshot",
-			model="kimi-k3",
-			api_key="sk-kimi-us",
-			base_url="https://api.moonshot.ai/v1",
-		)
-		row1.account_ref = "shared-label-ref"
-		row2 = _model_row(
-			provider="moonshot",
-			model="kimi-k3",
-			api_key="sk-kimi-cn",
-			base_url="https://api.moonshot.cn/v1",
-		)
-		row2.account_ref = "shared-label-ref"
-		row3 = _model_row(
-			provider="moonshot",
-			model="kimi-k3",
-			api_key="sk-kimi-us-2",
-			base_url="https://api.moonshot.ai/v1",
-		)
-		row3.account_ref = "shared-label-ref"
-		self.settings = _settings_doc(models=[row1, row2, row3])
-
-		def _fake_req(url, **kw):
-			secret = (kw.get("headers") or {}).get("Authorization", "")
-			if "moonshot.cn" in url:
-				return _json_resp(200, {"code": 0, "data": {"available_balance": 50.0, "user_id": "u1"}})
-			if "sk-kimi-us-2" in secret:
-				return _json_resp(200, {"code": 0, "data": {"available_balance": 30.0, "user_id": "u1"}})
-			return _json_resp(200, {"code": 0, "data": {"available_balance": 15.0, "user_id": "u1"}})
-
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res = pb.get_provider_balances()
-
-		self.assertEqual(len(res["providers"]), 3)
-		self.assertEqual([r["balance"]["remaining"] for r in res["providers"]], [15.0, 50.0, 30.0])
-		self.assertEqual([r["balance"]["currency"] for r in res["providers"]], ["USD", "CNY", "USD"])
-		self.assertTrue(all(not r.get("balanceDeduplicated", False) for r in res["providers"]))
-		self.assertTrue(all(not r["billingIdentityVerified"] for r in res["providers"]))
-
-	def test_billing_account_id_wins_over_organization_id_and_account_replacement_rotates_opaque_id(self):
-		# Even inside one organization_id, explicit distinct billing_account_ids stay separate,
-		# and replacing an API key produces a new stable opaque accountId.
-		self.settings = _settings_doc(
-			models=[
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-1"),
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-2"),
-			]
-		)
-
-		def _fake_req(url, **kw):
-			secret = (kw.get("headers") or {}).get("Authorization", "")
-			is_1 = "sk-or-1" in secret or "sk-or-replaced" in secret
-			if url.endswith("/api/v1/key"):
-				return _json_resp(
-					200,
-					{
-						"data": {
-							"name": "Key 1" if is_1 else "Key 2",
-							"organization_id": "org-shared",
-							"billing_account_id": "bill-A" if is_1 else "bill-B",
-							"limit": 100.0,
-							"limit_remaining": 90.0,
-						}
-					},
-				)
-			return _json_resp(200, {"data": {"total_credits": 10.0 if is_1 else 20.0, "total_usage": 0.0}})
-
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res1 = pb.get_provider_balances()
-
-		self.assertEqual(len(res1["providers"]), 2)
-		self.assertEqual(res1["providers"][0]["balance"]["remaining"], 10.0)
-		self.assertEqual(res1["providers"][1]["balance"]["remaining"], 20.0)
-		old_id_1 = res1["providers"][0]["accountId"]
-		self.assertNotIn("sk-or-1", old_id_1)
-		self.assertNotIn("bill-A", old_id_1)
-
-		# Replace first key -> opaque accountId changes even though ordinal position is still 0
-		self.settings = _settings_doc(
-			models=[
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-replaced"),
-				_model_row(provider="openrouter", model="openai/gpt-5.5", api_key="sk-or-2"),
-			]
-		)
-		with patch.object(pb.link_fetch, "request_pinned", side_effect=_fake_req):
-			res2 = pb.get_provider_balances()
-
-		new_id_1 = res2["providers"][0]["accountId"]
-		self.assertNotEqual(old_id_1, new_id_1)
-		self.assertEqual(res2["providers"][1]["accountId"], res1["providers"][1]["accountId"])
+			self.assertEqual(self.fetch(), [])

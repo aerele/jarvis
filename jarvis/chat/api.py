@@ -3903,28 +3903,26 @@ def get_usage_dashboard(period: str = "30d", scope: str = "me") -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def get_subscription_usage() -> dict:
-	"""Plan limits (5-hour, weekly, and supported extended windows) of the
-	workspace's Claude / ChatGPT subscriptions, from the cache. ``refreshing`` is true
-	while a job reads newer ones: ask again shortly. ``{"providers": []}`` whenever they
-	cannot be read. Every Jarvis user may see them: the limits are shared, so they tell a
-	member why replies are slowing or stopping."""
+def get_subscription_usage(retry: bool = False) -> dict:
+	"""Plan limits (5-hour and weekly) of the workspace's Claude / ChatGPT subscriptions,
+	from the cache. ``refreshing`` is true while a job reads newer ones: ask again shortly.
+	``retry`` is the user's own Retry after a failure. Every Jarvis user may see the limits:
+	they are shared, so they tell a member why replies are slowing or stopping."""
 	require_jarvis_access()
 	from jarvis.chat.subscription_usage import read_plan_usage
 
-	return read_plan_usage()
+	return read_plan_usage(retry=bool(retry))
 
 
 @frappe.whitelist(methods=["POST"])
-def get_provider_balances() -> dict:
-	"""Authorized live API credit balances and key spending limits for supported
-	providers configured in Jarvis Settings. Ordinary members receive an empty
-	list with ``authorized: False``; never exposes raw credentials or platform
-	keys."""
+def get_provider_balances(retry: bool = False) -> dict:
+	"""API credit and key spending limits of the workspace's own API keys, from the cache;
+	``refreshing`` and ``retry`` as above. Members get an empty list with
+	``authorized: False``. Never returns a key or anything about platform keys."""
 	require_jarvis_access()
-	from jarvis.chat.provider_balances import get_provider_balances as _get_balances
+	from jarvis.chat.provider_balances import read_provider_balances
 
-	return _get_balances(user=frappe.session.user)
+	return read_provider_balances(frappe.session.user, retry=bool(retry))
 
 
 @frappe.whitelist(methods=["POST"])
