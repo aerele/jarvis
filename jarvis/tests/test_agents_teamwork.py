@@ -947,6 +947,26 @@ class TestQuickAsk(TeamCase):
 		)
 		self.assertEqual(admission.routine_slots_held(), held, "the model slot is given back")
 
+	def test_every_gate_runs_before_the_quick_call(self):
+		"""The break: the quick call moved above a gate, so an agent the asker may not ask (or one
+		whose budget is used up) still answers from its brief and notes."""
+		self.agents()
+		other = self.make_agent(
+			OTHER,
+			agent_name="Not yours",
+			visibility="Shared",
+			access=[{"principal_type": "User", "principal": OWNER}],
+		)
+		with self.subTest(case="budget used up"), patch.object(door, "_max_runs", return_value=0):
+			self.assertRaises(PermissionDeniedError, self.ask)
+		with self.subTest(case="another owner's agent"):
+			self.assertRaises(PermissionDeniedError, self.ask, other.name)
+		with self.subTest(case="can be asked off"):
+			frappe.db.set_value(DOCTYPE, self.mate.name, "can_be_asked", 0)
+			self.assertRaises(PermissionDeniedError, self.ask)
+		self.assertEqual(self.model_calls, [])
+		self.assertFalse(frappe.db.exists(ASK, {"asker_agent": self.asker.name}))
+
 	def test_the_quick_call_has_no_tools_a_closed_answer_shape_and_fits_the_hold(self):
 		"""The break: a tool (any act) slipping into the call, an open schema, or a call allowed to
 		run past the hold budget."""

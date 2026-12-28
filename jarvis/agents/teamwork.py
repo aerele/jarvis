@@ -521,18 +521,25 @@ def _quick_call(scope, row, text: str, deadline: float) -> str | None:
 		status, raw = llm_task_client._call_route(plugin_routes.LLM_TASK_PATH, {"args": args}, left)
 	except llm_task_client.LLMTaskError:
 		return None
-	if status != 200:
+	if status in (401, 403, 404):
 		return None
 	try:
 		payload = json.loads(raw.decode("utf-8")) if raw else {}
 	except (UnicodeDecodeError, ValueError):
 		payload = None
-	result = payload.get("result") if isinstance(payload, dict) else None
-	details = result.get("details") if isinstance(result, dict) else None
-	details = details if isinstance(details, dict) else None
-	_count_quick(scope.user, args, details, raw)
-	if not details or not payload.get("ok"):
+	# Counted as ``think._ask`` counts: whenever the model may have answered, also badly.
+	if not isinstance(payload, dict):
+		_count_quick(scope.user, args, None, raw)
 		return None
+	if status != 200 or not payload.get("ok"):
+		error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+		message = str(error.get("message") or "").lower()
+		if "schema" in message or "json" in message:
+			_count_quick(scope.user, args, None, raw)
+		return None
+	result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+	details = result.get("details") if isinstance(result.get("details"), dict) else {}
+	_count_quick(scope.user, args, details, raw)
 	reply = details.get("json")
 	if isinstance(reply, str):
 		try:
@@ -617,11 +624,14 @@ def _answered_quick(scope, row, text: str, answer: str) -> dict | None:
 			}
 		)
 		ask.insert(ignore_permissions=True)  # system record of the person's own ask; no role writes it
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the answer is final; the chat lines read it next
 	except Exception:
-		frappe.db.rollback(save_point=savepoint)
+		try:
+			frappe.db.rollback(save_point=savepoint)
+		except Exception:
+			frappe.db.rollback()  # the commit itself failed: the savepoint went with it
 		frappe.log_error(title="Agent ask quick answer not recorded")
 		return None
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the answer is final; the chat lines read it next
 	post(ask.name, "asked")
 	post(ask.name, "answer")
 	return {"answered_by": row.agent_name, "answer": answer, "note": QUICK_NOTE.format(row.agent_name)}
