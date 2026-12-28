@@ -101,4 +101,13 @@ def _queued(older_than: int) -> list[str]:
 		"creation": ("<", add_to_date(now_datetime(), minutes=-older_than)),
 	}
 	# A background job: no user is asking, so permissions do not apply.
-	return frappe.get_all(MESSAGE_DT, filters=filters, pluck="name", order_by="creation asc", limit=_BATCH)
+	fields = ["name", "idempotency_key", "creation", "modified"]
+	rows = frappe.get_all(MESSAGE_DT, filters=filters, fields=fields, order_by="creation asc", limit=_BATCH)
+	return [row.name for row in rows if not _still_waits_for_its_job(row)]
+
+
+def _still_waits_for_its_job(row) -> bool:
+	"""An assistant answer is sent by a queued job, on the workers that run chat. Asking admin
+	about its key before that job ran would close the key, and the answer could never go out.
+	The job stamps the row when it starts. After 10 minutes the row counts as lost anyway."""
+	return row.idempotency_key.startswith(assistant_reply.ANSWER_KEY) and row.modified == row.creation

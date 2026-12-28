@@ -6,7 +6,7 @@ reading admin's record. Nothing ever sends a second time.
 """
 
 import frappe
-from frappe.utils import cint
+from frappe.utils import cint, now_datetime
 
 from jarvis.exceptions import AdminValidationError, JarvisError
 from jarvis.whatsapp import client, send, sync
@@ -17,7 +17,7 @@ MESSAGE_DT = "Jarvis WhatsApp Message"
 USER_DT = "Jarvis WhatsApp User"
 PA = "Jarvis Pending Action"
 _PREFIX = "wa-reply-"
-_ANSWER = "wa-answer-"
+_ANSWER = ANSWER_KEY = "wa-answer-"
 _NOT_ALLOWED = "NotAllowedSender"
 _REASONS = {
 	"OutsideWindow": "WhatsApp allows a free reply only within 24 hours of the person's last message.",
@@ -165,9 +165,15 @@ def _save(key: str, to: str, owner: str, doctype: str | None, name: str | None) 
 
 
 def _deliver(message: str, text: str, buttons: list[dict] | None) -> None:
-	row = frappe.db.get_value(MESSAGE_DT, message, ["idempotency_key", "to_number", "sent_by"], as_dict=True)
+	fields = ["idempotency_key", "to_number", "sent_by", "status"]
+	row = frappe.db.get_value(MESSAGE_DT, message, fields, as_dict=True)
+	if row.status != "Queued":
+		return  # this job waited so long that the recheck closed the row, and told the user
 	if not still_theirs(row.to_number, row.sent_by):
 		return fail(message, "NumberRemoved")
+	with committed():
+		# The recheck asks admin about a row only after its send has started (``recheck._queued``).
+		frappe.db.set_value(MESSAGE_DT, message, "modified", now_datetime(), update_modified=False)
 	try:
 		answer = client.send_text(
 			idempotency_key=row.idempotency_key, to=row.to_number, text=text, buttons=buttons
