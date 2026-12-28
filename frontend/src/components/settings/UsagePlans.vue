@@ -44,7 +44,7 @@
 					v-if="p.updatedAt && !sharedUpdatedLabel"
 					:datetime="p.updatedAt"
 					class="mt-1 block text-xs text-ink-gray-6"
-					>Updated {{ timeAgo(p.updatedAt) }}</time
+					>Updated {{ timeAgoUtc(p.updatedAt) }}</time
 				>
 				<div
 					v-for="w in normalizeSubscriptionWindows(p)"
@@ -100,7 +100,7 @@
 import { computed } from "vue";
 import ProviderLogo from "@/components/ProviderLogo.vue";
 import UsageLimitBar from "@/components/settings/UsageLimitBar.vue";
-import { timeAgo } from "@/utils/datetime";
+import { timeAgoUtc } from "@/utils/datetime";
 import {
 	formatCapacityPct,
 	normalizeProviderKey,
@@ -121,7 +121,7 @@ const sharedUpdatedAt = computed(() => {
 });
 
 const sharedUpdatedLabel = computed(() =>
-	sharedUpdatedAt.value ? timeAgo(sharedUpdatedAt.value) : ""
+	sharedUpdatedAt.value ? timeAgoUtc(sharedUpdatedAt.value) : ""
 );
 
 // With several accounts the limits are those of the one in use.
