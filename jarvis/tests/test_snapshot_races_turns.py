@@ -362,13 +362,14 @@ class TestPrepareStoreDispatchPayloadRace(_RaceCase):
 
 
 class TestPrepareExhaustedReplay(_RaceCase):
-	def test_attach_placeholder_exhausted_replay_discards_and_skips(self):
+	def test_attach_placeholder_exhausted_replay_ends_the_turn_without_an_orphan(self):
 		"""When attach_placeholder's CAS keeps losing to a write conflict across
 		EVERY replay attempt (patched to always raise the real exception class, not
-		a synthetic stand-in), run_prepare must still resolve to the existing
-		lost-branch shape - never raise out - and must not leave an orphan
-		placeholder behind from any attempt (each attempt discards its own before
-		the next one creates a fresh one)."""
+		a synthetic stand-in), run_prepare must not raise out and must not leave an
+		orphan placeholder behind from any attempt. Nobody else moved the turn, so it
+		is still ``preparing`` under this prepare: it ends with an error and frees its
+		chat slot, where it used to return ``attach_lost`` and hold the slot until the
+		watchdog."""
 
 		def always_conflict(*_a, **_k):
 			raise frappe.QueryDeadlockError("exhausted-replay test: synthetic persistent conflict")
@@ -382,7 +383,8 @@ class TestPrepareExhaustedReplay(_RaceCase):
 		with as_job(), patch.object(ts, "attach_placeholder", always_conflict):
 			result = prepare.run_prepare(rid, relay_target_id=self._target)
 
-		self.assertEqual(result, {"ok": True, "skipped": "attach_lost"})
+		self.assertEqual(result, {"ok": False, "reason": "prepare_crashed"})
+		self.assertEqual(frappe.db.get_value(TURN, rid, ["state", "reserved"]), ("errored", 0))
 		self.assertEqual(frappe.db.count(MSG, {"conversation": conv, "role": "assistant"}), 0)
 
 
