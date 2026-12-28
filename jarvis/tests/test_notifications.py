@@ -41,7 +41,7 @@ class NoticeCase(PendingActionTestMixin, FrappeTestCase):
 		frappe.clear_cache(user=NO_ACCESS)
 		self.requests = []
 		# A test frappe runs queued jobs at once; hold the board's own, for a test to run.
-		self.jobs = []
+		self.jobs, self.job_ids = [], []
 		enqueue = patch.object(frappe, "enqueue", side_effect=self._enqueue)
 		enqueue.start()
 		self.addCleanup(enqueue.stop)
@@ -60,6 +60,8 @@ class NoticeCase(PendingActionTestMixin, FrappeTestCase):
 		if str(method).startswith("jarvis.notifications."):
 			kwargs.pop("queue")
 			kwargs.pop("enqueue_after_commit")
+			self.job_ids.append(kwargs.pop("job_id"))
+			self.assertTrue(kwargs.pop("deduplicate"))
 			self.jobs.append((method, kwargs))
 
 	def _wipe(self):
@@ -417,6 +419,27 @@ class TestDelivery(NoticeCase):
 			frappe.db.commit()
 			enqueue.assert_called_once()
 			self.assertEqual(enqueue.call_args.kwargs["item_name"], name)
+
+	def test_a_burst_of_changes_queues_one_job_unless_one_is_running(self):
+		first, second = self.held(), self.held()
+		self.job_ids.clear()
+		for name in (first, first, second):
+			trigger.request_sync(PA, name)
+		self.assertEqual(self.job_ids[0], self.job_ids[1])
+		self.assertNotEqual(self.job_ids[0], self.job_ids[2])
+
+		# A running job may have read the item already: the new change needs its own.
+		running = {self.job_ids[0]}
+
+		def status(job_id):
+			return "started" if job_id in running else None
+
+		with patch("frappe.utils.background_jobs.get_job_status", side_effect=status):
+			for _ in range(2):
+				self.job_ids.clear()
+				trigger.request_sync(PA, first)
+				self.assertNotIn(self.job_ids[0], running)
+				running.add(self.job_ids[0])
 
 	def test_a_queue_failure_never_reaches_the_caller(self):
 		name = self.held()

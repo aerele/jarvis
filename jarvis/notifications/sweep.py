@@ -5,13 +5,16 @@ no pop-up."""
 from __future__ import annotations
 
 import frappe
-from frappe.utils import now_datetime
+from frappe.utils import add_days, now_datetime
 
 from jarvis.notifications import channels, sync, trigger
 
 # Items created before the first enabled run are never raised by the sweep.
 SINCE = "jarvis_approval_notices_since"
 BATCH = 200
+# An item with no notice after this many days has nobody to tell: stop checking it. One
+# that has a notice is checked for as long as it waits.
+RAISE_DAYS = 30
 
 
 def run() -> None:
@@ -24,6 +27,8 @@ def run() -> None:
 	if not since:
 		since = str(now_datetime())
 		frappe.db.set_default(SINCE, since)
+		# Saved before the items: a broken one rolls back, and a start date lost with it
+		# would move to the next run and skip everything created in between.
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- a failed item rolls back; the cutoff must stay
 	notified = channels.notified_items()
 	for key, items in (("notified", notified), ("waiting", _open_items(since) - notified)):
@@ -47,6 +52,8 @@ def _sync_one(doctype: str, name: str) -> None:
 def _open_items(since: str) -> set[tuple[str, str]]:
 	"""A superset: ``sync`` decides what is really waiting."""
 	from jarvis.chat.approvals_api import FILE_BOX_WIKI_SOURCE
+
+	since = max(since, str(add_days(now_datetime(), -RAISE_DAYS)))
 
 	def names(doctype, **filters):
 		filters["creation"] = [">=", since]

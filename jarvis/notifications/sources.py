@@ -26,6 +26,7 @@ MANAGER = "notify_manager_items"
 def _users_with_roles(*roles: str) -> set[str]:
 	"""Candidates only; ``may_answer`` decides. Administrator holds every role, so it
 	is left out here and reaches an item only by owning it or being named on it."""
+	# Skips permissions: a system job, and it only decides who to check.
 	users = frappe.get_all("Has Role", filters={"role": ["in", roles], "parenttype": "User"}, pluck="parent")
 	return set(users) - {"Administrator"}
 
@@ -375,9 +376,10 @@ def resolve(doctype: str, name: str) -> tuple[Source, object] | None:
 		if row.kind == _store.SHEET:
 			return Sheet(), row
 		return None
-	if doctype == AR and frappe.db.exists(AR, name):
-		doc = frappe.get_doc(AR, name)
-		return _request_source(doc), doc
+	if doctype == AR:
+		# Skips permissions: a system job, and ``may_answer`` checks each person's access.
+		row = frappe.db.get_value(AR, name, "*", as_dict=True)
+		return (_request_source(row), row) if row else None
 	return None
 
 

@@ -14,6 +14,8 @@ from jarvis.notifications.trigger import log as _log
 
 
 def _commit() -> None:
+	"""Each person's notice is saved on its own. Without it, the rollback after the next
+	person's failure would undo it, and its live event would announce a missing row."""
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- one person's notice, durable before its event
 
 
@@ -79,7 +81,8 @@ def sync(item_doctype: str, item_name: str, toast: bool = True) -> None:
 	for user in sorted(recipients - have):
 		_for_one_user(_notify, user, item_doctype, item_name, source, doc, toast)
 
-	# Answered while we were writing: the job that answer queued may have run first.
+	# Answered while we were writing: the job that answer queued may have run first. The
+	# commit ends our snapshot, or the read below would still see the item as waiting.
 	_commit()
 	read = _read(item_doctype, item_name)
 	if read and not read[2]:
