@@ -1,7 +1,9 @@
-"""What a chat started from WhatsApp may do: read a few things, and propose ONE draft.
+"""What a chat started from WhatsApp may do: read what the user may read, and propose changes.
 
-Called at the top of ``api._run_tool``, before every way a write can run without a card
-(auto mode, "confirm all", an armed macro). The list says what is allowed, so a tool added
+It is Jarvis on another channel, with one rule on top: nothing is written or sent before the
+user approves its card, whatever else would skip one (auto mode, "confirm all", an armed macro).
+Called at the top of ``api._run_tool``. A sales draft gets its own card, with the WhatsApp reply
+on it. Every other change takes the ordinary card of a chat. READS is a list, so a tool added
 later is refused until someone adds it here.
 """
 
@@ -23,36 +25,65 @@ DRAFTS = ("Sales Invoice", "Sales Order", "Quotation")
 PROPOSE = "create_doc"
 READS = frozenset(
 	{
-		"get_schema",
+		"compute",
+		"describe_customizations",
+		"find_skills",
+		"get_balance_on",
+		"get_comments",
+		"get_conversation_history",
+		"get_creation_context",
+		"get_customer_outstanding",
 		"get_doc",
+		"get_employee_shift",
+		"get_exchange_rate",
+		"get_file_pages",
+		"get_fiscal_year",
+		"get_gstr1_summary",
+		"get_holidays_for_employee",
+		"get_itemised_tax_breakup",
+		"get_leave_balance_on",
+		"get_leave_details",
+		"get_leaves_for_period",
+		"get_linked_docs",
 		"get_list",
 		"get_my_access",
-		"get_creation_context",
-		"resolve_links",
-		"get_stock_balance",
-		"get_customer_outstanding",
+		"get_naming_series_preview",
 		"get_party_dashboard_info",
-		"get_exchange_rate",
-		"get_fiscal_year",
-		"get_conversation_history",
-		"find_skills",
+		"get_report_filters",
+		"get_schema",
 		"get_skill",
+		"get_stock_balance",
+		"get_submitted_linked_docs",
+		"get_valuation_rate",
+		"get_workflow_transitions",
+		"list_app_modules",
+		"list_connector_actions",
+		"preview_landed_cost_voucher",
+		"query",
+		"query_file",
+		"query_report",
+		"read_app_source",
+		"read_file",
 		"read_wiki",
+		"recall",
+		"resolve_links",
+		"run_report",
+		"scan_barcode",
+		"summarize_dataset",
+		"validate_script",
 	}
 )
-_LIMIT = (
-	"This chat came from WhatsApp. It can only propose one draft Sales Invoice, Sales Order or "
-	"Quotation with create_doc. Nothing was done. Tell the user to do anything else in another chat."
-)
+_NOT_YOURS = "This chat belongs to someone else. Nothing was done."
+_LIMIT = "Propose one Sales Invoice, Sales Order or Quotation, with values. Nothing was done."
 # The model previews before it creates. Told only "not allowed", it gives up on the whole request.
 _NO_PREVIEW = (
 	"No preview is needed in this chat. Call create_doc now with the same doctype and values: it runs "
 	"the same check, saves nothing, and puts the draft on the Approval Board."
 )
 _OFF = (
-	"{0} is off in a chat from WhatsApp and did nothing, but the request can go on. Look records up with get_list or "
-	"get_doc, then propose the one draft Sales Invoice, Sales Order or Quotation with create_doc. Tell "
-	"the user to use another chat only for work that is not such a draft."
+	"{0} is off in a chat from WhatsApp and did nothing, but the request can go on. Look records up with "
+	"the read tools, and propose a change with its own tool, such as create_doc or update_doc: the user "
+	"approves it before it runs. If only {0} can do it, tell the user to ask in another Jarvis chat."
 )
 _WAITS = (
 	"This request already has a draft on the Approval Board. Nothing more was added. "
@@ -67,19 +98,27 @@ INBOUND_DT = "Jarvis WhatsApp Inbound"
 
 
 def refusal(tool: str) -> dict | None:
-	"""The refusal for a tool this chat may not use."""
-	if tool == PROPOSE or tool in READS:
+	"""The refusal for a tool this chat may not use. A write that never asks for approval
+	(an export, a saved memory) is one: here nothing may be written without it."""
+	from jarvis.api import _GATED_WRITES
+
+	if tool in READS or tool in _GATED_WRITES:
 		return None
 	return _error("PermissionDeniedError", _NO_PREVIEW if tool == "preview_doc" else _OFF.format(tool))
+
+
+def write(tool: str, args, conversation: str) -> dict | None:
+	"""The answer to a write, or None to let the ordinary card take it."""
+	if frappe.session.user != frappe.db.get_value(chat.CONV, conversation, "owner"):
+		return _error("PermissionDeniedError", _NOT_YOURS)
+	return propose(args, conversation) if tool == PROPOSE and _is_sales_draft(args) else None
 
 
 def propose(args, conversation: str) -> dict:
 	"""Check the draft in a trial run and put it on the board. Saves nothing in ERP."""
 	from jarvis import api
 
-	owner = frappe.db.get_value(chat.CONV, conversation, "owner")
-	if frappe.session.user != owner:
-		return _error("PermissionDeniedError", _LIMIT)
+	owner = frappe.session.user
 	try:
 		call = _one_draft(args)
 		number = _reply_number(conversation, owner)
@@ -96,6 +135,10 @@ def propose(args, conversation: str) -> dict:
 		"ok": True,
 		"data": {"status": "pending_confirmation", "held_for": "approval_board", "note": _HELD},
 	}
+
+
+def _is_sales_draft(args) -> bool:
+	return isinstance(args, dict) and args.get("doctype") in DRAFTS and args.get("docs") is None
 
 
 def _one_draft(proposal) -> dict:
