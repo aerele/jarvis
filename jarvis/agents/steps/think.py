@@ -226,8 +226,9 @@ def shape(schema) -> str:
 	return " or ".join(kind) if isinstance(kind, list) else str(kind or "value")
 
 
-def _model_override(agent: str) -> dict | None:
-	"""The agent's own model when the pool offers it, else None: the workspace's main model."""
+def _model_override(agent: str, timeout_s: float | None = None) -> dict | None:
+	"""The agent's own model when the pool offers it, else None: the workspace's main model.
+	``timeout_s`` bounds the pool read for a caller that holds a web worker."""
 	from jarvis.chat import user_agents
 	from jarvis.triggers import llm_task_client
 
@@ -236,7 +237,7 @@ def _model_override(agent: str) -> dict | None:
 		return None
 	provider, _, model = ref.partition("/")
 	try:
-		pool = llm_task_client.pool_model_refs()
+		pool = llm_task_client.pool_model_refs(timeout_s)
 	except llm_task_client.LLMTaskError:
 		pool = []
 	wanted = {"provider": provider, "model": model}

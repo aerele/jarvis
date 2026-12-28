@@ -337,12 +337,14 @@ _FAILOVER_CODES = frozenset({"subscription-expired", "authentication", "billing"
 _MAX_ATTEMPTS = 3
 
 
-def pool_model_refs() -> list[dict]:
+def pool_model_refs(read_timeout_s: float | None = None) -> list[dict]:
 	"""The tenant gateway's chat models as ``[{"provider", "model"}, ...]``, primary first and
 	then the fallbacks: the order its own chat failover uses, with the provider-qualified ids
-	only the gateway can mint. Raises ``LLMTaskNotAvailableError`` when the plugin predates the
-	route, ``LLMTaskError`` on any other failure."""
-	status, raw = _call_route(plugin_routes.LLM_TASK_MODELS_PATH, {}, _CONNECT_TIMEOUT_S + _TIMEOUT_BUFFER_S)
+	only the gateway can mint. ``read_timeout_s`` is for a caller with less time than the
+	default. Raises ``LLMTaskNotAvailableError`` when the plugin predates the route,
+	``LLMTaskError`` on any other failure."""
+	timeout = _CONNECT_TIMEOUT_S + _TIMEOUT_BUFFER_S if read_timeout_s is None else read_timeout_s
+	status, raw = _call_route(plugin_routes.LLM_TASK_MODELS_PATH, {}, timeout)
 	if status == 404:
 		raise LLMTaskNotAvailableError(_gateway_error_message(status, raw))
 	if status in (401, 403):
