@@ -1112,7 +1112,8 @@ def prune_turn_usage() -> int:
 
 	``frappe.db.delete``, not ``delete_doc``: that one adds a permanent "Deleted"
 	Comment and queues a cleanup job for every row. These rows have no delete
-	hooks, children or files. Best-effort; never raises out of the scheduler."""
+	hooks, children or files. Best-effort; never raises out of the scheduler: a failed
+	batch rolls back, is recorded in the Error Log and is tried again the next day."""
 	cutoff = frappe.utils.add_days(frappe.utils.today(), -TURN_USAGE_RETENTION_DAYS)
 	deadline = time.monotonic() + TURN_USAGE_PRUNE_MAX_SECONDS
 	deleted = 0
@@ -1132,8 +1133,11 @@ def prune_turn_usage() -> int:
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- batch repair: free locks per batch
 			deleted += len(names)
 	except Exception:
+		trace = frappe.get_traceback()
 		frappe.db.rollback()
-		frappe.logger("jarvis.usage").warning("turn usage prune stopped early", exc_info=True)
+		# An Error Log row, not a logger warning: the job still ends as Complete, and a
+		# warning is below the production log level, so a nightly failure would be unseen.
+		frappe.log_error(title="usage.prune_turn_usage", message=trace)
 	return deleted
 
 
