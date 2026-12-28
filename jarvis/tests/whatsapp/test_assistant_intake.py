@@ -217,18 +217,24 @@ class TestFollowUp(IntakeCase):
 		return wamid
 
 	def test_the_next_request_goes_on_in_the_same_chat(self):
+		frappe.db.set_value(INBOUND_DT, self.first, "received_at", add_to_date(now_datetime(), hours=-5))
 		self.store("Priya, and chairs?")
 		intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self._asked()), ([self.conv], 2))
 
-	def test_after_an_hour_a_new_chat_starts(self):
-		frappe.db.set_value(INBOUND_DT, self.first, "received_at", add_to_date(now_datetime(), minutes=-61))
+	def test_a_new_chat_starts_after_six_hours(self):
+		frappe.db.set_value(
+			INBOUND_DT,
+			self.first,
+			"received_at",
+			add_to_date(now_datetime(), minutes=-(intake.CONTINUE_MIN + 1)),
+		)
 		self.store("Priya, and chairs?")
 		intake.handle_sender(NUMBER)
 		self.assertEqual((len(self.chats()), self._asked()), (2, 1))
 
 	def test_a_reply_to_our_message_needs_no_name(self):
-		frappe.db.set_value(INBOUND_DT, self.first, "received_at", add_to_date(now_datetime(), hours=-5))
+		frappe.db.set_value(INBOUND_DT, self.first, "received_at", add_to_date(now_datetime(), hours=-9))
 		self.store("and chairs?", reply_to=self._answered())
 		intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self._asked()), ([self.conv], 2))
