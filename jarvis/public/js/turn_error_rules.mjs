@@ -302,7 +302,7 @@ export default [
   },
   {
     "code": "subscription-expired",
-    "pattern": "refresh_token_(reused|expired|invalidated|revoked)|auth_unavailable[\\s\\S]{0,600}unauthori[sz]ed|please run /login|\\bnot logged in\\b|failed to authenticate:\\s*oauth session expired and could not be refreshed|oauth token refresh failed|access token could not be refreshed|authentication session could not be refreshed automatically|(providers=(codex|xai|kimi)|\\b(codex|kimi|xai)\\b|claude code)[\\s\\S]{0,400}(invalid_grant|oauth token has expired|token expired)|(invalid_grant|oauth token has expired|token expired)[\\s\\S]{0,400}(providers=(codex|xai|kimi)|\\b(codex|kimi|xai)\\b|claude code)",
+    "pattern": "refresh_token_(reused|expired|invalidated|revoked)|auth_unavailable[\\s\\S]{0,600}unauthori[sz]ed|please run /login|a runtime is not available for [^\\n|]{1,120}?: sign-in needed|claude code is signed out|\\bnot logged in\\b|failed to authenticate:\\s*oauth session expired and could not be refreshed|oauth token refresh failed|access token could not be refreshed|authentication session could not be refreshed automatically|(providers=(codex|xai|kimi)|\\b(codex|kimi|xai)\\b|claude code)[\\s\\S]{0,400}(invalid_grant|oauth token has expired|token expired)|(invalid_grant|oauth token has expired|token expired)[\\s\\S]{0,400}(providers=(codex|xai|kimi)|\\b(codex|kimi|xai)\\b|claude code)",
     "headline": "{provider} sign-in expired",
     "row": "T1-06",
     "title": "{provider} sign-in expired",
@@ -334,7 +334,7 @@ export default [
         "claude": "anthropic",
         "anthropic": "anthropic"
       },
-      "signal": "refresh_token_(?:reused|expired|invalidated|revoked)|auth_unavailable[\\s\\S]{0,600}unauthori[sz]ed|please run /login|\\bnot logged in\\b|failed to authenticate:\\s*oauth session expired and could not be refreshed|oauth token refresh failed|access token could not be refreshed|authentication session could not be refreshed automatically|invalid_grant|oauth token has expired|token expired",
+      "signal": "refresh_token_(?:reused|expired|invalidated|revoked)|auth_unavailable[\\s\\S]{0,600}unauthori[sz]ed|please run /login|a runtime is not available for [^\\n|]{1,120}?: sign-in needed|claude code is signed out|\\bnot logged in\\b|failed to authenticate:\\s*oauth session expired and could not be refreshed|oauth token refresh failed|access token could not be refreshed|authentication session could not be refreshed automatically|invalid_grant|oauth token has expired|token expired",
       "mentions": {
         "openai": "\\b(?:codex|openai|chatgpt)\\b",
         "anthropic": "\\b(?:claude code|anthropic|claude)\\b",
