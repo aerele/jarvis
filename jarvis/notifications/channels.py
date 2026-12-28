@@ -96,14 +96,12 @@ def remove_bell(user: str, doctype: str, name: str) -> bool:
 	return unread
 
 
-def show_in_app(user: str, doctype: str, name: str, title: str, link: str, *, toast: bool) -> None:
+def show_in_app(user: str, name: str, title: str, link: str, *, toast: bool) -> None:
 	# No conversation id: a shared chat would replace the whole payload.
 	events.publish_to_user(
 		user,
 		{
 			"kind": "notice:new",
-			"notice": notice_name(doctype, name, user),
-			"item_doctype": doctype,
 			"item_name": name,
 			"title": title[:140],
 			"link": link,
@@ -118,7 +116,6 @@ def close_in_app(user: str, doctype: str, name: str, *, was_unread: bool) -> Non
 		{
 			"kind": "notice:closed",
 			"notice": notice_name(doctype, name, user),
-			"item_doctype": doctype,
 			"item_name": name,
 			"was_unread": was_unread,
 		},

@@ -658,8 +658,6 @@ describe("approval notices (#3226)", () => {
 	let socket, detach;
 	const notice = (over = {}) => ({
 		kind: "notice:new",
-		notice: "jarvis-appr-1",
-		item_doctype: "Jarvis Approval Request",
 		item_name: "AR-1",
 		title: "Pick a warehouse",
 		link: "/jarvis/approvals/AR-1",

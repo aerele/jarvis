@@ -832,6 +832,39 @@ describe("ApprovalsBoard one inbox", () => {
 		expect(button(pane(w), "Approve")).toBeFalsy();
 	});
 
+	it("a linked wiki note that could not be loaded says so, and Try again opens it", async () => {
+		api.listWikiWriteProposals.mockImplementation(async (p) => {
+			if (p.name) throw new Error("down");
+			return { rows: state.wiki, total: state.wikiTotal };
+		});
+		const w = await board({ wiki: "AR-404" });
+		expect(pane(w).text()).not.toContain("isn't waiting for your review");
+		expect(pane(w).find('[role="alert"]').exists()).toBe(true);
+		api.listWikiWriteProposals.mockImplementation(async (p) => ({
+			rows: p.name ? [wikiRow({ name: p.name })] : state.wiki,
+			total: 2,
+		}));
+		await button(pane(w), "Try again").trigger("click");
+		await flushPromises();
+		expect(pane(w).text()).toContain("dropped by asha@example.com");
+	});
+
+	it("a wiki link opened on a loaded board waits for its note before judging it", async () => {
+		const w = await board();
+		let answer;
+		api.listWikiWriteProposals.mockImplementation((p) =>
+			p.name
+				? new Promise((resolve) => (answer = resolve))
+				: Promise.resolve({ rows: state.wiki, total: 2 })
+		);
+		route.query = { wiki: "AR-LATE" };
+		await flushPromises();
+		expect(pane(w).text()).not.toContain("isn't waiting for your review");
+		answer({ rows: [wikiRow({ name: "AR-LATE" })] });
+		await flushPromises();
+		expect(pane(w).text()).toContain("dropped by asha@example.com");
+	});
+
 	it("a ?held= chat card the rows place late still opens as a chat card", async () => {
 		state.lane = [heldRow("PA-1")];
 		const w = await board({ held: "PA-9" });
