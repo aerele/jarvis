@@ -92,7 +92,8 @@ class TestReads(AssistantCase):
 		self.assertIn(PHONE, frappe.as_json(self.tool(self._plain_chat(), "get_creation_context", args)))
 		guess = {"doctype": "Customer", "context": {"mobile_no": PHONE}}
 		# A filter on it would say whether the guess is right.
-		self.assertNotIn("matched on", self.tool(self.conv, "get_creation_context", guess)["data"]["match_note"])
+		note = self.tool(self.conv, "get_creation_context", guess)["data"]["match_note"]
+		self.assertNotIn("matched on", note)
 
 	def test_a_proposed_change_does_not_hand_the_record_to_the_model(self):
 		frappe.db.set_value("Customer", CUSTOMER, "mobile_no", PHONE)

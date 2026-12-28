@@ -61,7 +61,10 @@ class TestCard(DecideCase):
 	def test_what_the_total_holds_besides_the_lines_is_listed(self):
 		would = {
 			"currency": "INR",
-			"taxes": [{"description": "GST 18%", "tax_amount": 2160}, {"description": "Cess", "tax_amount": 0}],
+			"taxes": [
+				{"description": "GST 18%", "tax_amount": 2160},
+				{"description": "Cess", "tax_amount": 0},
+			],
 			"discount_amount": 100,
 			"rounding_adjustment": 0.4,
 			"grand_total": 14059.6,
