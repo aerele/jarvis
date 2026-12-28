@@ -208,6 +208,7 @@ class TestWhoAndWhat(IntakeCase):
 		with patch("frappe.enqueue") as enqueue:
 			sync.pull_if_connected()
 		self.assertEqual(enqueue.call_args.kwargs["number"], NUMBER)
+		self.assertEqual(enqueue.call_args.kwargs["queue"], "short")  # default can hold a person up
 
 	def test_one_job_per_sender_and_none_when_off(self):
 		self.store("one")
