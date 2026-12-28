@@ -8,15 +8,21 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.chat import approvals_api
-from jarvis.notifications import api, channels, sources, sync
+from jarvis.notifications import api, channels, sync
 from jarvis.tests._pending_action_helpers import OWNER, PA, SM_USER, as_user
-from jarvis.tests.test_notifications import AR, LOG, NoticeCase
+from jarvis.tests.test_holiday_touch_api import _boot
+from jarvis.tests.test_notifications import AR, LOG, NO_ACCESS, NoticeCase
 
 
 class TestNoticeApi(NoticeCase):
 	def setUp(self):
 		super().setUp()
-		frappe.db.delete(LOG, {"for_user": ["in", [OWNER, SM_USER]]})
+		self._clear_logs()
+		self.addCleanup(self._clear_logs)
+
+	def _clear_logs(self):
+		frappe.db.rollback()
+		frappe.db.delete(LOG, {"for_user": ["in", [OWNER, SM_USER, NO_ACCESS]]})
 		frappe.db.commit()
 
 	def bell(self, user, item, title="T"):
@@ -58,18 +64,48 @@ class TestNoticeApi(NoticeCase):
 		self.assertEqual(frappe.db.get_value(LOG, mine, "read"), 1)
 		self.assertEqual(frappe.db.get_value(LOG, theirs, "read"), 0)
 
+	def test_a_user_without_a_jarvis_role_is_refused(self):
+		notice = self.bell(NO_ACCESS, "a")
+		with as_user(NO_ACCESS):
+			self.assertRaises(frappe.PermissionError, api.list_notices)
+			self.assertRaises(frappe.PermissionError, api.mark_notices_read)
+			self.assertRaises(frappe.PermissionError, api.mark_notices_read, notice)
+		self.assertEqual(frappe.db.get_value(LOG, notice, "read"), 0)
+
+	def test_a_name_that_is_not_a_notice_never_means_all(self):
+		notice = self.bell(OWNER, "a")
+		for bad in ("", "a-share", [], {}, 0, ["like", "%"]):
+			with self.subTest(bad=bad), as_user(OWNER):
+				self.assertRaises(frappe.ValidationError, api.mark_notices_read, bad)
+		self.assertEqual(frappe.db.get_value(LOG, notice, "read"), 0)
+
+	def test_the_page_is_told_whether_notices_are_on(self):
+		for value, on in ((1, True), (0, False)):
+			with patch.dict(frappe.conf, {"jarvis_approval_notices_enabled": value}), as_user(OWNER):
+				self.assertIs(_boot(OWNER)["approval_notices_enabled"], on)
+
 	def test_reading_tells_the_callers_other_tabs(self):
 		first, second = self.bell(OWNER, "a"), self.bell(OWNER, "b")
 		frappe.db.commit()
-		with patch("jarvis.notifications.api.events.publish_to_user") as publish, as_user(OWNER):
+		self.published.reset_mock()
+		with as_user(OWNER):
 			api.mark_notices_read()
 			frappe.db.commit()
 			api.mark_notices_read()  # nothing left to read
 			frappe.db.commit()
-		publish.assert_called_once()
-		user, payload = publish.call_args.args
+		self.published.assert_called_once()
+		user, payload = self.published.call_args.args
 		self.assertEqual((user, payload["kind"]), (OWNER, "notice:read"))
 		self.assertEqual(set(payload["notices"]), {first, second})
+
+	def test_a_failed_event_does_not_fail_the_read(self):
+		notice = self.bell(OWNER, "a")
+		frappe.db.commit()
+		self.published.side_effect = RuntimeError("socket down")
+		with as_user(OWNER):
+			self.assertTrue(api.mark_notices_read(notice)["ok"])
+			frappe.db.commit()
+		self.assertEqual(frappe.db.get_value(LOG, notice, "read"), 1)
 
 	def test_the_list_is_capped_but_the_count_is_not(self):
 		for item in ("a", "b", "c"):
@@ -86,7 +122,7 @@ class TestNoticeApi(NoticeCase):
 	def test_events_name_the_notice_and_say_if_it_was_unread(self):
 		name = self.park(self.make_conv(), kind="file_box_held")
 		sync.sync(PA, name)
-		self.assertEqual(self.events("notice:new")[OWNER]["notice"], channels.notice_name(PA, name, OWNER))
+		self.assertEqual(self.events("notice:new")[OWNER]["item_name"], name)
 		with as_user(SM_USER):
 			api.mark_notices_read(channels.notice_name(PA, name, SM_USER))
 		self.set_col(name, status="Discarded")
@@ -98,8 +134,8 @@ class TestNoticeApi(NoticeCase):
 	def test_an_agent_made_file_box_question_pops_for_its_owner(self):
 		conv = self.make_conv()
 		frappe.db.set_value("Jarvis Conversation", conv, "file_box", 1)
-		source, doc = sources.resolve(AR, self.request(conversation=conv))
-		self.assertFalse(source.already_popped(doc, OWNER))
+		sync.sync(AR, self.request(conversation=conv))
+		self.assertTrue(self.events("notice:new")[OWNER]["toast"])
 
 	def test_one_wiki_note_can_be_asked_for_by_name(self):
 		from jarvis import api as dispatch

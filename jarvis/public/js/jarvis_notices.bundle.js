@@ -17,6 +17,7 @@ import { bellViews, onNotice } from "./shared/desk_notices.mjs";
 				onNotice(payload, bellViews(frappe, desktop));
 			} catch (e) {
 				// Frappe changed its bell: a reload still shows the true list.
+				console.warn("Jarvis: the desk bell was not updated", e);
 			}
 		});
 	});

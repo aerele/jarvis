@@ -136,6 +136,7 @@ def seal_if_stale(conversation: str, sheet):
 	if sheet.collecting_turn == held_sheets.live_turn(conversation):
 		return sheet
 	_seal_locked(sheet)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- its notify read opened a snapshot; lock on a fresh one
 	lock_conversation(conversation)
 	return held_sheets.live_sheet(conversation)
 

@@ -543,6 +543,25 @@ describe("approval notification switches (#3226)", () => {
 		expect(rows(w)).toHaveLength(0);
 	});
 
+	it("are not shown as on when loading failed; Retry brings the saved values", async () => {
+		window.approval_notices_enabled = true;
+		api.getMySettings.mockResolvedValue({ ok: false });
+		const w = await mountAs({ admin: false });
+		await flushPromises();
+		expect(rows(w)).toHaveLength(0);
+		expect(w.text()).toContain("Your choices could not be loaded.");
+		const retry = () => w.get(`[data-label="Retry"]`);
+		api.getMySettings.mockRejectedValueOnce(new Error("down"));
+		await retry().trigger("click");
+		await flushPromises();
+		expect(rows(w)).toHaveLength(0);
+		api.getMySettings.mockResolvedValue({ ok: true, data: { notify_my_chats: 0 } });
+		await retry().trigger("click");
+		await flushPromises();
+		expect(rows(w).map((r) => r.props("modelValue"))).toEqual([false, true, true, true]);
+		expect(w.text()).not.toContain("could not be loaded");
+	});
+
 	it("show what is saved, save one at a time, and go back when saving fails", async () => {
 		window.approval_notices_enabled = true;
 		api.getMySettings.mockResolvedValue({ ok: true, data: { notify_reviews: 0 } });

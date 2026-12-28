@@ -37,14 +37,44 @@
 							@click="readNotices()"
 						/>
 					</div>
+					<div
+						v-if="state === 'failed'"
+						role="alert"
+						class="flex items-center gap-2 px-3 py-2 text-p-sm text-ink-gray-6"
+						:class="
+							rows.length ? 'border-b' : 'flex-col justify-center py-8 text-center'
+						"
+					>
+						<FeatherIcon
+							v-if="!rows.length"
+							name="alert-triangle"
+							class="size-8 text-ink-gray-4"
+						/>
+						<span class="min-w-0 flex-1">{{
+							rows.length
+								? __("This list may be out of date.")
+								: __("Notifications could not be loaded.")
+						}}</span>
+						<Button
+							variant="subtle"
+							size="sm"
+							:label="__('Retry')"
+							:loading="reading"
+							@click="loadNotices()"
+						/>
+					</div>
 					<p
-						v-if="!rows.length"
+						v-else-if="!rows.length"
 						role="status"
 						class="px-3 py-8 text-center text-p-sm text-ink-gray-5"
 					>
-						{{ emptyText }}
+						{{
+							state === "loading"
+								? __("Loading…")
+								: __("Nothing is waiting for you.")
+						}}
 					</p>
-					<ul v-else class="min-h-0 flex-1 overflow-y-auto p-1">
+					<ul v-if="rows.length" class="min-h-0 flex-1 overflow-y-auto p-1">
 						<li v-for="row in rows" :key="row.name">
 							<button
 								class="jv-focus-ring flex w-full items-start gap-2 rounded px-2 py-2 text-left hover:bg-surface-gray-2"
@@ -90,7 +120,7 @@
 // A row leaves when the item is answered by anyone; reading it only clears the dot.
 import { computed, onMounted } from "vue";
 import { useRouter } from "vue-router";
-import { Badge, Button, Popover } from "frappe-ui";
+import { Badge, Button, FeatherIcon, Popover } from "frappe-ui";
 import { useShellStore } from "@/stores/shell";
 import { timeAgo } from "@/utils/datetime";
 import { __ } from "@/lib/i18n";
@@ -102,7 +132,7 @@ defineProps({ isCollapsed: { type: Boolean, default: false } });
 const store = useShellStore();
 const router = useRouter();
 const on = noticesOn();
-const { rows, unread, state } = useNotices();
+const { rows, unread, state, reading } = useNotices();
 // Not left to the socket: without one the bell still fills, and AppShell re-reads it.
 onMounted(loadNotices);
 
@@ -111,14 +141,6 @@ const bellLabel = computed(() =>
 	unread.value
 		? `${__("Notifications")}, ${countLabel.value} ${__("unread")}`
 		: __("Notifications")
-);
-const emptyText = computed(
-	() =>
-		({
-			loading: __("Loading…"),
-			failed: __("Notifications could not be loaded. Close this and try again."),
-			ready: __("Nothing is waiting for you."),
-		}[state.value])
 );
 
 function toggle(togglePopover, isOpen) {

@@ -55,7 +55,6 @@ from jarvis.chat.pending_actions._store import (
 	rowcount,
 	waiters,
 )
-from jarvis.notifications import trigger as notices
 from jarvis.tools import _write_risk
 
 HELD = "file_box_held"
@@ -816,8 +815,6 @@ def _notify(owner: str, conversation: str, title: str, name: str) -> None:
 		)
 	except Exception:
 		frappe.log_error(title="jarvis.pending_action.notify_failed", message=frappe.get_traceback())
-	# ``seal_if_stale`` locks and re-reads straight afterwards.
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- end the snapshot before that lock
 
 
 # --------------------------------------------------------------------------- #
