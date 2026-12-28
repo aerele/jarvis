@@ -22,6 +22,7 @@ GENERATION_KEY = "jarvis:usage-limits:generation"
 GENERATION_TTL_S = 7 * 86400
 # After a failed reading, the user's own Retry waits only this long.
 RETRY_GAP_S = 15
+RETRY_MARK_TTL_S = 300
 FAILURE_LOG_EVERY_S = 3600
 # Settings fields that change with the connection. None of them is a secret.
 _CONNECTION_FIELDS = ("modified", "llm_pool_synced_at", "llm_direct_synced_at", "last_sync_status")
@@ -99,8 +100,10 @@ def read_or_queue(key: str, job: str, *, retry: bool = False) -> tuple[dict, boo
 	reading = reading if isinstance(reading, dict) else {}
 	now = time.time()
 	due = reading.get("due_at", 0) <= now
-	if retry and reading.get("failed"):
-		due = due or now - reading["read_at"] >= RETRY_GAP_S
+	if retry and not due and reading.get("failed") and now - reading["read_at"] >= RETRY_GAP_S:
+		due = True
+		# Stays due until the job stores its answer, so the page's next reads still say so.
+		cache_set(key, {**reading, "due_at": now}, RETRY_MARK_TTL_S)
 	if due:
 		# One job per connection: a job still running for the old one does not block it.
 		frappe.enqueue(job, queue="short", job_id=key, deduplicate=True)
