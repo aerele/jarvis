@@ -3750,14 +3750,26 @@ def _adopt_unacked(ctx: PumpContext, r: dict) -> dict:
 	read from the transcript with the quiet-turn proof (``_missed_terminal_eligible``). A send
 	that never left ends there as an honest error.
 
-	Left alone when the transcript window has no lower bound although the chat has an older
-	reply: that proof could then take the older reply for this turn's answer."""
-	min_seq, _ = _recovery_window(r)
-	if not min_seq and _has_older_reply(r):
-		return r
+	Left alone (and logged, so a "still hangs" report can be traced) when:
+	- the stored payload has no session key: its transcript can never be read, and the quiet
+	  re-check would look at it without end;
+	- the transcript window has no lower bound although the chat has an older reply: that
+	  proof could then take the older reply for this turn's answer.
+
+	The recorded key is the one the send used, NOT proof of an ack, and ``first_event_at``
+	stays unset (``acked=False``): a send that never left must still read as never started."""
 	run_id, version = r["run_id"], int(r["version"])
-	key = r.get("gateway_run_id") or _gateway_key(run_id, _load_dispatch(_read_dispatch_row(run_id) or {}))
-	if not ts.mark_streaming(run_id, version, ctx.epoch, gateway_run_id=key):
+	dispatch = _load_dispatch(_read_dispatch_row(run_id) or {})
+	skip = None
+	if not dispatch.get("session_key"):
+		skip = "no_session_key"
+	elif not _recovery_window(r)[0] and _has_older_reply(r):
+		skip = "no_window_older_reply"
+	if skip:
+		_telemetry("adopt_unacked_skipped", target=ctx.relay_target_id, run_id=run_id, reason=skip)
+		return r
+	key = r.get("gateway_run_id") or _gateway_key(run_id, dispatch)
+	if not ts.mark_streaming(run_id, version, ctx.epoch, gateway_run_id=key, acked=False):
 		if _epoch_lost(ctx, run_id):
 			ts.lease_lost_exit(run_id)
 		return {**r, "version": _resync_version(run_id)}
@@ -3780,7 +3792,7 @@ def _reattach_or_recover(ctx: PumpContext, r: dict, active_keys) -> None:
 	re-attach the lane so the future-only broadcast resumes.
 
 	OARF-2: a `streaming` turn that ACTUALLY streamed frames (``last_event_seq > 0``)
-	is missed-terminal eligible. A QUIET turn (acked, no frame seen) is eligible only
+	is missed-terminal eligible. A QUIET turn (sent, no frame seen) is eligible only
 	once dispatched ``QUIET_RECOVERY_MIN_AGE_S`` ago (#2583), and it keeps its lane
 	attached while the tail is read. It is settled only on positive proof in the tail
 	that the run ended (``tail_proves_run_ended``); otherwise it keeps waiting and is
@@ -3823,16 +3835,18 @@ def _watch_young_quiet(ctx: PumpContext, r: dict) -> None:
 		ctx.quiet_waits[r["run_id"]] = (_monotonic() + QUIET_RECOVERY_MIN_AGE_S - age, 0)
 
 
-# A turn the gateway acked that showed no frame to any hop is "quiet". It is only missed-
-# terminal eligible once it is older than this, so a run the snapshot has not listed yet
-# (just acked) is never mistaken for a finished one.
+# A sent turn that showed no frame to any hop is "quiet": the gateway acked it, or a later
+# hop adopted it without one (``_adopt_unacked``). It is only missed-terminal eligible once
+# it is older than this, so a run the snapshot has not listed yet (just sent) is never
+# mistaken for a finished one.
 QUIET_RECOVERY_MIN_AGE_S = 30
 
 
 def _missed_terminal_eligible(r: dict) -> bool:
 	"""May this adopted ``streaming`` turn be settled from the durable tail when the
 	snapshot shows its session idle? Yes when it streamed frames (OARF-2). Also yes when
-	it is quiet: acked (``gateway_run_id``) but no frame seen, and dispatched at least
+	it is quiet: sent (``gateway_run_id``: from the ack, or the send key of an adopted
+	turn, so not proof of an ack) but no frame seen, and dispatched at least
 	``QUIET_RECOVERY_MIN_AGE_S`` ago. That is the turn dispatched in the last seconds of a
 	hop whose terminal landed in the gap before the successor connected (#2583): without
 	this it was re-attached to a run that had already finished and waited for the
@@ -3932,8 +3946,12 @@ def _recheck_quiet(ctx: PumpContext) -> None:
 			ctx.quiet_waits.pop(run_id, None)
 			continue
 		session_key = _load_dispatch(_read_dispatch_row(run_id) or {}).get("session_key")
+		if not session_key:
+			# Its transcript can never be read: looking again would never end.
+			ctx.quiet_waits.pop(run_id, None)
+			continue
 		keys = ctx.active_session_keys
-		if not session_key or keys is None or session_key in keys:
+		if keys is None or session_key in keys:
 			ctx.quiet_waits[run_id] = (now + QUIET_LOOK_S, rechecks)
 			continue
 		ctx.quiet_waits.pop(run_id, None)
