@@ -42,8 +42,9 @@ class TestUsageMigration(FrappeTestCase):
 		frappe.db.set_value(TURN_USAGE, doc.name, {**row, **values}, update_modified=False)
 
 	def _migrate(self) -> dict:
-		with patch.object(frappe, "reload_doc"):
+		with patch.object(frappe, "reload_doc"), patch.object(frappe.db, "commit") as commit:
 			backfill.execute()
+		commit.assert_not_called()  # a failed batch must roll back the earlier ones
 		rows = frappe.get_all(
 			TURN_USAGE, {"session_key": ["like", f"{KEY_PREFIX}%"]}, ["session_key", *COLUMNS]
 		)
