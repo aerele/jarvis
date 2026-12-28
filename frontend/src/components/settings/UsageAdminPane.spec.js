@@ -149,7 +149,10 @@ describe("UsageAdminPane, Sync from agent", () => {
 			"sync_failed",
 			"Usage figures were not updated. An error stopped the update. Try again. If it fails again, report the problem to support.",
 		],
-		["gateway_unreachable", "Usage figures were not updated. Wait a minute, then try again."],
+		[
+			"gateway_unreachable",
+			"Usage figures were not updated. The assistant could not be reached. Wait a minute, then try again.",
+		],
 	])("says what %s means instead of the code", async (reason, sentence) => {
 		api.adminSyncUsage.mockResolvedValueOnce({ ok: false, reason });
 		const w = await mountWith([weeklyUser()]);

@@ -269,6 +269,8 @@ const SYNC_REFUSALS = {
 		"Usage figures were not updated. This workspace has no assistant connected yet. Finish setup, then try again.",
 	sync_failed:
 		"Usage figures were not updated. An error stopped the update. Try again. If it fails again, report the problem to support.",
+	gateway_unreachable:
+		"Usage figures were not updated. The assistant could not be reached. Wait a minute, then try again.",
 };
 async function onSync() {
 	syncing.value = true;
@@ -278,9 +280,9 @@ async function onSync() {
 		if (res && res.ok === false) {
 			syncReason.value =
 				(Object.hasOwn(SYNC_REFUSALS, res.reason) && SYNC_REFUSALS[res.reason]) ||
-				(res.reason === "gateway_unreachable" || !res.reason
-					? "Usage figures were not updated. Wait a minute, then try again."
-					: escapeHtml(res.reason));
+				(res.reason
+					? escapeHtml(res.reason)
+					: "Usage figures were not updated. Wait a minute, then try again.");
 			return;
 		}
 		const d = (res && res.data) || {};
