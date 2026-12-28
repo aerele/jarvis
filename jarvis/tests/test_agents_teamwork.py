@@ -24,10 +24,11 @@ REAL_ENQUEUE = _chat_api._enqueue_turn  # before any test patches it
 ASK = "Jarvis Agent Ask"
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
-REAL_WAIT = teamwork.WAIT_SECONDS  # before TeamCase sets it to 0
+REAL_HOLD = teamwork.HOLD_SECONDS  # before TeamCase sets it to 0
 # The longest one ask may keep the web worker of its tool request, with room for the steps
-# before the wait (gates, the ask row, the queued turn).
-HOLD_BUDGET_SECONDS = 7
+# around the hold (gates, the ask row, the queued turn).
+HOLD_BUDGET_SECONDS = 10
+NEEDS_READ = {"answer": "", "needs_read": True}
 ONLY, ANY, NONE = (user_agents.TEAMMATES_ONLY, user_agents.TEAMMATES_ANY, user_agents.TEAMMATES_NONE)
 
 
@@ -38,7 +39,16 @@ class TeamCase(UserAgentCase):
 		frappe.db.rollback()
 		super().setUp()
 		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
-		self._start(patch.object(teamwork, "WAIT_SECONDS", 0))
+		self._start(patch.object(teamwork, "HOLD_SECONDS", 0))
+		# No test reaches a model: the quick call is off unless a test turns it on, and its HTTP
+		# door answers "needs a read" (the full turn) when it is on.
+		self._start(patch.dict(frappe.conf, {teamwork.QUICK_SWITCH: 0}))
+		self.model_calls = []
+		self.quick_reply = NEEDS_READ
+		self.pool = []  # the model list the fake agent server offers
+		self.route = self._start(
+			patch("jarvis.triggers.llm_task_client._call_route", side_effect=self._route)
+		)
 		self.deleted = []
 		self._start(
 			patch.object(
@@ -50,6 +60,23 @@ class TeamCase(UserAgentCase):
 		self.settle_with = self.answer  # None: the answer does not come in time
 		frappe.db.delete(ASK)
 		self.addCleanup(self._clean)
+
+	def _route(self, path, body, read_timeout):
+		"""The agent server's llm-task routes: the model list (empty), and the quick call, whose
+		reply is ``quick_reply`` (a dict is the model's JSON; a callable is called; an exception is
+		raised)."""
+		from jarvis.chat import plugin_routes
+
+		if path == plugin_routes.LLM_TASK_MODELS_PATH:
+			return 200, json.dumps({"ok": True, "models": self.pool}).encode()
+		self.model_calls.append({**body["args"], "read_timeout": read_timeout})
+		reply = self.quick_reply
+		if isinstance(reply, BaseException):
+			raise reply
+		if callable(reply):
+			return reply()
+		result = {"provider": "prov", "model": "m1", "json": reply}
+		return 200, json.dumps({"ok": True, "result": {"details": result}}).encode()
 
 	def _clean(self):
 		frappe.set_user("Administrator")
@@ -781,7 +808,7 @@ class TestAskWait(TeamCase):
 
 	def test_an_ask_with_no_answer_gives_the_web_worker_back_inside_the_hold_budget(self):
 		"""The break: a wait as long as the answer (it was 25 s) keeps one web worker per ask."""
-		self._start(patch.object(teamwork, "WAIT_SECONDS", REAL_WAIT))
+		self._start(patch.object(teamwork, "HOLD_SECONDS", REAL_HOLD))
 		self.agents()
 		self.settle_with = None
 		out, held = self.timed_ask()
@@ -790,7 +817,7 @@ class TestAskWait(TeamCase):
 		self.assertEqual(frappe.db.get_value(ASK, {"asked_agent": self.mate.name}, "waiter_gone"), 1)
 
 	def test_an_answer_from_another_connection_ends_the_wait_early_and_comes_back_once(self):
-		self._start(patch.object(teamwork, "WAIT_SECONDS", 6))
+		self._start(patch.object(teamwork, "HOLD_SECONDS", 6))
 		self.agents()
 		self.answer_later(1.0, "From the worker.")
 		out, held = self.timed_ask()
@@ -847,7 +874,7 @@ class TestAskWait(TeamCase):
 		"""The asker gives up and the answer lands in the same moment, on two connections: the
 		answer reaches the asking agent once (the tool result, or the note of a late answer) and the
 		person reads one answer line."""
-		self._start(patch.object(teamwork, "WAIT_SECONDS", 1))
+		self._start(patch.object(teamwork, "HOLD_SECONDS", 1))
 		self.agents()
 		for after in (0.9, 1.0, 1.1):
 			with self.subTest(after=after):
@@ -864,3 +891,164 @@ class TestAskWait(TeamCase):
 				self.assertEqual(self.answer_lines(ask), [f"Manufacturing answered: {text}"])
 				notes = frappe.db.get_value(CONV, self.asking_chat, "pending_agent_notes") or ""
 				self.assertNotEqual("answer" in out, text in notes, "inline or as a late note, exactly one")
+
+
+class TestQuickAsk(TeamCase):
+	"""The quick path (E1, option A): one tool-less model call inside the tool request, before the
+	full answering turn. The model is faked at its HTTP door (``llm_task_client._call_route``)."""
+
+	def setUp(self):
+		super().setUp()
+		self._start(patch.dict(frappe.conf, {teamwork.QUICK_SWITCH: 1}))
+		self._start(patch.object(teamwork, "HOLD_SECONDS", REAL_HOLD))
+		self.quick_reply = {"answer": "Plan Widget A a week ahead.", "needs_read": False}
+
+	def asks_line(self) -> list[str]:
+		return [m.content for m in self.lines(self.asking_chat)]
+
+	def share(self, row):
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, row.name)
+			doc.visibility = "Shared"
+			doc.set("access", [{"principal_type": "User", "principal": OTHER}])
+			doc.save()
+
+	def test_a_question_its_notes_answer_comes_back_inline_with_no_chat_and_one_count(self):
+		"""The break: a quick answer that starts a turn anyway, is not counted, hides from the person,
+		or reads as checked against records."""
+		from jarvis.chat import admission
+
+		self.agents()
+		held = admission.routine_slots_held()
+		out = self.ask(question="How early should we plan Widget A?")
+		self.assertEqual(out["answer"], "Plan Widget A a week ahead.")
+		self.assertEqual(out["answered_by"], "Manufacturing")
+		self.assertIn("not checked against records", out["note"])
+		self.enqueue.assert_not_called()
+		ask = frappe.db.get_value(
+			ASK, {"asked_agent": self.mate.name}, ["status", "asked_conversation", "answer"], as_dict=True
+		)
+		self.assertEqual((ask.status, ask.asked_conversation, ask.answer), ("Answered", None, out["answer"]))
+		self.assertEqual(door.runs_today(self.mate.name, OWNER), 1)
+		self.assertEqual(
+			self.asks_line(),
+			[
+				"Asking Manufacturing: How early should we plan Widget A?",
+				"Manufacturing answered from its notes: Plan Widget A a week ahead.",
+			],
+		)
+		self.assertEqual(admission.routine_slots_held(), held, "the model slot is given back")
+
+	def test_the_quick_call_has_no_tools_a_closed_answer_shape_and_fits_the_hold(self):
+		"""The break: a tool (any act) slipping into the call, an open schema, or a call allowed to
+		run past the hold budget."""
+		self.agents()
+		self.ask()
+		(call,) = self.model_calls
+		self.assertLessEqual(
+			set(call), {"prompt", "input", "schema", "maxTokens", "timeoutMs", "read_timeout"}
+		)
+		self.assertEqual(call["schema"]["additionalProperties"], False)
+		self.assertEqual(set(call["schema"]["properties"]), {"answer", "needs_read"})
+		self.assertLessEqual(call["read_timeout"], REAL_HOLD)
+		self.assertLessEqual(call["timeoutMs"], REAL_HOLD * 1000)
+
+	def test_anything_but_a_plain_answer_falls_back_to_the_full_turn_with_the_same_count(self):
+		"""The break: a quick path that says "needs a read" or fails and then gives no answer, raises
+		to the asking agent, or counts the ask twice (or not at all)."""
+		from jarvis.chat import admission
+		from jarvis.triggers.llm_task_client import LLMTaskError
+
+		self.agents()
+		replies = {
+			"needs a read": NEEDS_READ,
+			"an answer flagged as needing a read": {"answer": "320 in stock", "needs_read": True},
+			"an empty answer": {"answer": "  ", "needs_read": False},
+			"a time-out": LLMTaskError("llm-task request timed out"),
+			"an HTTP error": lambda: (500, b'{"ok": false}'),
+			"not JSON": lambda: (200, b"<html>"),
+			"a bad answer shape": {"answer": ["x"], "needs_read": False},
+		}
+		held = admission.routine_slots_held()
+		for count, (case, reply) in enumerate(replies.items(), start=1):
+			with self.subTest(case=case):
+				self.quick_reply = reply
+				self.enqueue.reset_mock()
+				out = self.ask()
+				self.assertEqual(out.get("answer"), self.answer)
+				self.enqueue.assert_called_once()
+				self.assertEqual(door.runs_today(self.mate.name, OWNER), count)
+				self.assertEqual(self.asks_line()[-1], f"Manufacturing answered: {self.answer}")
+		self.assertEqual(admission.routine_slots_held(), held)
+
+	def test_no_free_model_slot_or_the_switch_off_skips_the_quick_call(self):
+		"""The break: quick calls taking every model slot from typed chat, or a site that turned the
+		quick path off still calling the model."""
+		from jarvis.chat import admission
+
+		self.agents()
+		with patch.object(admission, "_try_routine_slot", return_value=False):
+			self.assertEqual(self.ask()["answer"], self.answer)
+		with patch.dict(frappe.conf, {teamwork.QUICK_SWITCH: 0}):
+			self.assertEqual(self.ask()["answer"], self.answer)
+		self.assertEqual(self.model_calls, [])
+		self.assertEqual(self.enqueue.call_count, 2)
+
+	def test_the_quick_call_sees_the_asked_agents_memory_of_this_person_only_and_only_when_on(self):
+		"""Memory scope: the asked agent's notes about the ASKING person, never another person's, never
+		the asking agent's, and none while the asked agent's memory is off."""
+		from jarvis.agents import memory
+
+		self.agents()
+		for row in (self.mate, self.asker):
+			self.share(row)
+		memory.write(self.mate.name, OWNER, "owner secret", memory.EMPTY_VERSION)
+		memory.write(self.mate.name, OTHER, "other fact", memory.EMPTY_VERSION)
+		memory.write(self.asker.name, OTHER, "asker note", memory.EMPTY_VERSION)
+		for enabled in (1, 0):
+			with self.subTest(memory_enabled=enabled):
+				frappe.db.set_value(DOCTYPE, self.mate.name, "memory_enabled", enabled)
+				self.model_calls.clear()
+				self.ask(user=OTHER)
+				sent = self.model_calls[0]["input"]
+				self.assertNotIn("owner secret", sent)
+				self.assertNotIn("asker note", sent)
+				self.assertEqual("other fact" in sent, bool(enabled))
+				self.assertIn("List overdue Sales Invoices", sent, "the asked agent's brief")
+
+	def test_the_quick_call_runs_on_the_asked_agents_own_model_when_the_pool_offers_it(self):
+		"""The break: every quick answer on the workspace's main model though the agent picked its own."""
+		self.agents()
+		frappe.db.set_value(DOCTYPE, self.mate.name, "model_ref", "prov/m2")
+		self.pool = [{"provider": "prov", "model": "m1"}, {"provider": "prov", "model": "m2"}]
+		self.ask()
+		self.assertEqual((self.model_calls[0]["provider"], self.model_calls[0]["model"]), ("prov", "m2"))
+
+	def test_the_quick_call_counts_toward_the_asking_persons_tokens_and_never_fails_the_ask(self):
+		"""The break: quick calls outside the person's token cap, or a counting error that loses the
+		answer."""
+		from jarvis.chat import usage
+
+		self.agents()
+		settings = usage.get_or_create_user_settings(OWNER).name
+		before = frappe.db.get_value("Jarvis User Settings", settings, "total_tokens") or 0
+		self.ask()
+		self.assertGreater(frappe.db.get_value("Jarvis User Settings", settings, "total_tokens"), before)
+		with patch.object(usage, "record_routine_usage", side_effect=RuntimeError("no")):
+			self.assertEqual(self.ask()["answer"], "Plan Widget A a week ahead.")
+
+	def test_a_slow_quick_call_leaves_the_full_turn_only_what_is_left_of_the_hold(self):
+		"""The break: the quick call and the wait for the full turn each taking a whole budget, so one
+		ask holds the web worker for both."""
+
+		def slow():
+			time.sleep(REAL_HOLD - 2)
+			return 200, json.dumps({"ok": True, "result": {"details": {"json": NEEDS_READ}}}).encode()
+
+		self.agents()
+		self.settle_with = None
+		self.quick_reply = slow
+		started = time.monotonic()
+		out = self.ask()
+		self.assertLess(time.monotonic() - started, HOLD_BUDGET_SECONDS)
+		self.assertIn("has not answered yet", out["note"])

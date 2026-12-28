@@ -45,7 +45,8 @@ TURN = "Jarvis Chat Turn"
 # worker for this long, no longer (it was 25 s, as long as most answers). A full answering turn
 # takes 7 to 30 s (9 asks measured, 2026-12-17 to 12-23), so most answers arrive by the pending
 # path: a line in the asking chat and a note the asking agent reads on its next turn.
-WAIT_SECONDS = 5
+HOLD_SECONDS = 8
+QUICK_SWITCH = "jarvis_ask_quick_path"
 POLL_SECONDS = 0.5
 # Past this an ask with no answer is closed as failed (``sweep``).
 EXPIRE_MINUTES = 15
@@ -408,7 +409,7 @@ def _wait(ask: str, name: str) -> dict:
 	the ask under its row lock. Still asking: mark that the asker stopped waiting, in the same
 	locked step the answer's hook reads, so the answer is posted into the chat or returned here,
 	never lost and never both."""
-	deadline = time.monotonic() + WAIT_SECONDS
+	deadline = time.monotonic() + HOLD_SECONDS
 	key = frappe.cache.make_key(DONE_KEY.format(ask))
 	while time.monotonic() < deadline and not frappe.cache.get(key):
 		time.sleep(POLL_SECONDS)
