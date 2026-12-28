@@ -457,7 +457,7 @@ describe("UsagePane, usage analytics dashboard", () => {
 	])("says plan limits are not available when %s, and keeps the history", async (_, arrange) => {
 		arrange();
 		api.getUsageDashboard.mockResolvedValue(subscriptionOnlyResp());
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		expect(w.find('[data-testid="plan-limits-error"]').exists()).toBe(true);
 		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(0);
 		expect(w.get('[aria-label="Usage summary"]').text()).toContain("5.19m");
@@ -465,14 +465,14 @@ describe("UsagePane, usage analytics dashboard", () => {
 
 	it("has no plan limit message for a plan whose limits Jarvis cannot read", async () => {
 		api.getUsageDashboard.mockResolvedValue(subscriptionOnlyResp("google"));
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		expect(w.find('[data-testid="plan-limits-note"]').exists()).toBe(false);
 	});
 
 	it("shows the real 5-hour and weekly limits of a connected subscription instead of the picker", async () => {
 		api.getUsageDashboard.mockResolvedValue(subscriptionOnlyResp());
 		api.getSubscriptionUsage.mockResolvedValue(planLimitsResp());
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 
 		const limits = w.findAll('[data-testid="plan-limit"]');
 		expect(limits).toHaveLength(2);
@@ -498,7 +498,7 @@ describe("UsagePane, usage analytics dashboard", () => {
 	it("hides plan limits quietly when they cannot be read in API-key dashboard", async () => {
 		api.getUsageDashboard.mockResolvedValue(sampleDashboardResp());
 		api.getSubscriptionUsage.mockRejectedValue(new Error("upstream 401"));
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 
 		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(0);
 		expect(w.text()).not.toContain("upstream 401");
@@ -804,7 +804,7 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 	it("failed dashboard preserves independent subscription limits", async () => {
 		api.getUsageDashboard.mockRejectedValue(new Error("analytics down"));
 		api.getSubscriptionUsage.mockResolvedValue(planLimitsResp());
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 
 		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(2);
 		expect(w.text()).toContain("58% remaining");
@@ -896,6 +896,7 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 
 		const show = ref(true);
 		const Other = defineComponent({ name: "Other", render: () => h("div", "other") });
+		window.is_system_manager = true;
 		const w = mountTracked({
 			render: () => h(KeepAlive, null, [show.value ? h(UsagePane) : h(Other)]),
 		});
@@ -951,7 +952,7 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 			.mockResolvedValueOnce(initial)
 			.mockReturnValueOnce(replacement.promise);
 
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(2);
 		expect(w.text()).toContain("Claude");
 
@@ -988,7 +989,7 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 			.mockReturnValueOnce(first.promise)
 			.mockReturnValueOnce(second.promise);
 
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		// Config changes while first request is still in flight
 		shellStore.current.llmConfigVersion += 1;
 		await flushPromises();
@@ -1023,7 +1024,7 @@ describe("UsagePane Phase 1: races, error states, and data integrity", () => {
 			.mockResolvedValueOnce(initial)
 			.mockReturnValueOnce(refreshDeferred.promise);
 
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		// Expired five_hour was stripped, valid weekly kept
 		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(1);
 		expect(w.text()).toContain("Weekly limit");
@@ -1310,7 +1311,7 @@ describe("UsagePane Phase 2: universal providers, API credits, capacity & auto r
 			],
 		});
 
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		expect(w.text()).toContain("1 of 2 accounts");
 		const limits = w.findAll('[data-testid="plan-limit"]');
 		expect(limits).toHaveLength(2);
@@ -1363,7 +1364,7 @@ describe("UsagePane Phase 2: universal providers, API credits, capacity & auto r
 					],
 				});
 
-			const w = await mountAs();
+			const w = await mountAs({ isSM: true });
 			expect(api.getSubscriptionUsage).toHaveBeenCalledTimes(1);
 			expect(w.text()).toContain("10% remaining");
 
@@ -1558,6 +1559,7 @@ describe("UsagePane Phase 2: universal providers, API credits, capacity & auto r
 
 			const show = ref(true);
 			const Other = defineComponent({ name: "Other", render: () => h("div", "other") });
+			window.is_system_manager = true;
 			const w = mountTracked({
 				render: () => h(KeepAlive, null, [show.value ? h(UsagePane) : h(Other)]),
 			});
@@ -1714,7 +1716,7 @@ describe("UsagePane Phase 2.1: subscription freshness & failed balance recovery"
 				})
 				.mockRejectedValueOnce(new Error("gateway down"));
 
-			const w = await mountAs();
+			const w = await mountAs({ isSM: true });
 			expect(w.text()).toContain("60% remaining");
 
 			// Hide tab past the 5-hour reset -> no background polling while hidden
@@ -2145,7 +2147,7 @@ describe("Usage history and current capacity", () => {
 		api.getUsage.mockResolvedValue({
 			measured: { monthly_token_limit: 10000, period_tokens: 3000, limit_period: "Daily" },
 		});
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		const summary = w.get('[aria-label="Usage summary"]');
 		expect(summary.findAll("dt").length).toBeGreaterThanOrEqual(1);
 		const limit = w.get('[data-testid="configured-limit"]');
@@ -2171,7 +2173,7 @@ describe("Usage capacity accessibility", () => {
 				updatedAt,
 			})),
 		});
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		const rows = w.findAll('[data-testid="subscription-provider"]');
 		expect(rows).toHaveLength(2);
 		for (const [i, row] of rows.entries()) {
@@ -2248,7 +2250,7 @@ describe("Usage section separation & provider rules", () => {
 			subscription: sectionSlice("", "", 0, 0),
 			apiKey: sectionSlice("", "", 0, 0),
 		});
-		const both = await mountAs();
+		const both = await mountAs({ isSM: true });
 		expect(both.text()).toContain("No subscription usage in this period yet.");
 		await tab(both, "api_key").trigger("click");
 		expect(both.text()).toContain("No API-key usage in this period yet.");
@@ -2259,7 +2261,7 @@ describe("Usage section separation & provider rules", () => {
 			subscriptionProviders: [],
 			subscription: sectionSlice("", "", 0, 0),
 		});
-		const one = await mountAs();
+		const one = await mountAs({ isSM: true });
 		expect(one.find('[data-testid="usage-section-toggle"]').exists()).toBe(false);
 		expect(one.find('[data-testid="unknown-auth-note"]').exists()).toBe(false);
 		expect(one.get('[aria-label="Usage summary"]').text()).toContain("1m");
@@ -2400,7 +2402,7 @@ describe("Plan limits read in the background", () => {
 	it("asks again until the first reading arrives, without a wrong message meanwhile", async () => {
 		api.getUsageDashboard.mockResolvedValue(connected());
 		api.getSubscriptionUsage.mockResolvedValueOnce({ providers: [], refreshing: true });
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		expect(w.get('[data-testid="plan-limits-note"]').text()).toBe("Checking plan limits…");
 
 		api.getSubscriptionUsage.mockResolvedValue({ ...planLimitsResp(), refreshing: false });
@@ -2414,7 +2416,7 @@ describe("Plan limits read in the background", () => {
 	it("stops asking after four more tries and then says so", async () => {
 		api.getUsageDashboard.mockResolvedValue(connected());
 		api.getSubscriptionUsage.mockResolvedValue({ providers: [], refreshing: true });
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		await pass(10 * 60_000);
 		expect(api.getSubscriptionUsage).toHaveBeenCalledTimes(5);
 		expect(w.find('[data-testid="plan-limits-note"]').exists()).toBe(false);
@@ -2426,7 +2428,7 @@ describe("Plan limits read in the background", () => {
 	it("only a click asks the provider again right after a failure", async () => {
 		api.getUsageDashboard.mockResolvedValue(connected());
 		api.getSubscriptionUsage.mockResolvedValue({ providers: [], refreshing: false });
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		expect(api.getSubscriptionUsage).toHaveBeenLastCalledWith({ retry: false });
 
 		api.getSubscriptionUsage.mockResolvedValueOnce({ providers: [], refreshing: true });
@@ -2446,7 +2448,7 @@ describe("Plan limits read in the background", () => {
 	it("keeps the bars on screen while a newer reading is on its way", async () => {
 		api.getUsageDashboard.mockResolvedValue(connected());
 		api.getSubscriptionUsage.mockResolvedValueOnce({ ...planLimitsResp(), refreshing: false });
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		api.getSubscriptionUsage.mockResolvedValueOnce({ providers: [], refreshing: true });
 		await w.get('button[aria-label="Refresh usage"]').trigger("click");
 		await flushPromises();
@@ -2463,7 +2465,7 @@ describe("Plan limits read in the background", () => {
 		api.getUsageDashboard.mockResolvedValue(connected());
 		api.getSubscriptionUsage.mockResolvedValueOnce({ ...planLimitsResp(), refreshing: true });
 		api.getSubscriptionUsage.mockRejectedValue(new Error("offline"));
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		await pass(2_000);
 		expect(api.getSubscriptionUsage).toHaveBeenCalledTimes(2);
 		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(2);
@@ -2473,7 +2475,7 @@ describe("Plan limits read in the background", () => {
 	it("stops asking when the page is left", async () => {
 		api.getUsageDashboard.mockResolvedValue(connected());
 		api.getSubscriptionUsage.mockResolvedValue({ providers: [], refreshing: true });
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		w.unmount();
 		await pass(60_000);
 		expect(api.getSubscriptionUsage).toHaveBeenCalledTimes(1);
@@ -2508,7 +2510,7 @@ describe("each part of the page says when it is still loading", () => {
 		const limits = createDeferred();
 		api.getUsageDashboard.mockReturnValue(history.promise);
 		api.getSubscriptionUsage.mockReturnValue(limits.promise);
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		expect(announced(w)).toEqual(["Loading your usage…"]);
 
 		history.resolve({ ...sampleDashboardResp(), subscriptionProviders: ["anthropic"] });
@@ -2526,7 +2528,7 @@ describe("each part of the page says when it is still loading", () => {
 	it("plan limits that arrive before the history show straight away", async () => {
 		api.getUsageDashboard.mockReturnValue(createDeferred().promise);
 		api.getSubscriptionUsage.mockResolvedValue({ ...planLimitsResp(), refreshing: false });
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		expect(w.findAll('[data-testid="plan-limit"]').length).toBeGreaterThan(0);
 		expect(note(w, "usage-loading").exists()).toBe(true);
 	});
@@ -2537,7 +2539,7 @@ describe("each part of the page says when it is still loading", () => {
 			subscriptionProviders: ["anthropic"],
 		});
 		api.getSubscriptionUsage.mockRejectedValue(new Error("down"));
-		const w = await mountAs();
+		const w = await mountAs({ isSM: true });
 		expect(note(w, "plan-limits-error").text()).toContain("Plan limits are not available");
 		expect(note(w, "plan-limits-error").find('button[aria-label="Retry"]').exists()).toBe(
 			true
@@ -2583,6 +2585,22 @@ describe("each part of the page says when it is still loading", () => {
 		expect(api.getProviderBalances).toHaveBeenLastCalledWith({ retry: true });
 		expect(note(w, "api-credit-error").exists()).toBe(false);
 		expect(w.findAll('[data-testid="api-credit-row"]')).toHaveLength(1);
+	});
+
+	it("a member sees their own usage and nothing about the plan", async () => {
+		api.getUsageDashboard.mockResolvedValue({
+			...sampleDashboardResp(),
+			subscription: { totals: { turns: 2 } },
+			apiKey: { totals: { turns: 3 } },
+		});
+		const w = await mountAs();
+		await w.get('button[aria-label="Refresh usage"]').trigger("click");
+		await flushPromises();
+		expect(api.getSubscriptionUsage).not.toHaveBeenCalled();
+		expect(note(w, "plan-limits-note").exists()).toBe(false);
+		expect(note(w, "plan-limits-error").exists()).toBe(false);
+		expect(note(w, "usage-section-toggle").exists()).toBe(false);
+		expect(w.find('[aria-label="Usage summary"]').exists()).toBe(true);
 	});
 
 	it("API credit: a member is never told it is being checked", async () => {
