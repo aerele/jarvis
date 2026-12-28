@@ -19,11 +19,21 @@ REFUSED = (
 )
 _FLAG = "jarvis_whatsapp_private"
 PAY_MODULE = "Payroll"
+# Pay that HRMS keeps outside the Payroll module. A final settlement is pay from top to bottom.
+PAY_DOCTYPES = frozenset({"Full and Final Statement", "Full and Final Outstanding Statement"})
+PAY_FIELDS = {
+	"Employee Grade": frozenset({"default_base_pay"}),
+	"Job Offer": frozenset({"base", "variable", "gross"}),
+	"Job Applicant": frozenset({"lower_range", "upper_range"}),
+	"Job Requisition": frozenset({"expected_compensation"}),
+	"Leave Encashment": frozenset({"encashment_amount", "paid_amount"}),
+}
 _NO_VALUE = frozenset({"Check", "Link", "Dynamic Link", "Select", "Table", "Table MultiSelect", "Button"})
 # Account.account_number is a ledger code, so a bare "account_number" is not one of these.
 _FIELD = re.compile(
-	r"(?:^|_)(?:mobile|phone|telephone|cell_number|fax|whatsapp_(?:no|number|user)|iban|ifsc|swift|micr"
-	r"|aadhaar|aadhar|passport_(?:no|number)|provident_fund_account|uan|pan_number|ctc"
+	r"(?:^|_)(?:(?:mobile|phone)(?:no|\d+)?|telephone|cell_number|contact_(?:no|number)|fax"
+	r"|whatsapp_(?:no|number|user)|iban|ifsc|swift|micr|aadhaar|aadhar|passport_(?:no|number)"
+	r"|licen[cs]e_(?:no|number)|provident_fund_account|uan|pan|ctc"
 	r"|(?:ac|acc|account|card)_no|(?:bank|party)_account_number)(?:_|$)|^(?:from|to)_number$"
 )
 _MONEY = r"(?<![₹$€£])(?<![₹$€£] )(?<!Rs )(?<!Rs\. )(?<!Rs\.)(?<!INR )(?<!INR)"
@@ -33,7 +43,14 @@ _NUMBERS = re.compile(
 	"|".join(
 		(
 			r"(?<![\w+])\+\d(?:[ ().-]{0,2}\d){7,14}(?!\d)",  # +91 98765 43210
-			_START + r"(?:0|91[ -]?)?[6-9]\d{4}[ -]\d{5}" + _END,  # 98765 43210
+			_START + r"(?:0|91[ -]?)?[6-9]\d{4}[ .-]\d{5}" + _END,  # 98765 43210
+			_START + r"\d{3}[ .-]\d{3}[ .-]\d{4}" + _END,  # 987-654-3210
+			_START + r"\d{4}[ -]\d{3}[ -]\d{3}" + _END,  # 9876 543 210
+			_START + r"0\d{2,4}[ -]\d{6,8}" + _END,  # 080-41234567
+			_START + r"0\d{2,4}[ -]\d{3,4}[ -]\d{4}" + _END,  # 044 2812 3456
+			r"(?<!\w)\(0\d{2,4}\) ?\d{3,4}[ -]?\d{4}(?!\d)",  # (080) 4123 4567
+			_START + r"[6-9]\d{9}(?:/[6-9]\d{9})+(?![\w-])",  # 9876543210/9876543211
+			r"(?<![A-Za-z0-9])[A-Z]{5}\d{4}[A-Z](?![A-Za-z0-9])",  # a PAN
 			_START + r"\d{4}(?:[ -]\d{4}){2,4}" + _END,  # a card, or an identity number
 			_START + r"\d{9,18}" + _END,  # a phone or bank account written as one number
 			r"(?<!\w)[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?!\w)(?<=\d)",  # IBAN
@@ -66,17 +83,19 @@ def is_on() -> bool:
 
 
 def hides_doctype(doctype: str) -> bool:
-	return is_on() and _module("DocType", doctype.strip()) == PAY_MODULE
+	name = doctype.strip()
+	return is_on() and (name in PAY_DOCTYPES or _module("DocType", name) == PAY_MODULE)
 
 
 def hidden_fields(meta) -> set[str]:
 	if not is_on():
 		return set()
-	return {
+	named = {
 		df.fieldname
 		for df in getattr(meta, "fields", None) or ()
 		if df.fieldname and _is_private(df.fieldname, df.fieldtype, df.options)
 	}
+	return named | PAY_FIELDS.get(getattr(meta, "name", None), frozenset())
 
 
 def for_report(run):

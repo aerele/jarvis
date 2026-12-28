@@ -81,6 +81,9 @@ def for_phone(content: str) -> str:
 	text = _BULLET.sub(r"\1- ", text)
 	text = "".join(c for c in text if c in "\n\t" or card.shows(c))
 	text = re.sub(r"\n{3,}", "\n\n", text).strip()
+	# Before the cut: a hidden number takes more room than the number, and WhatsApp refuses a
+	# text over its limit. A cut could also leave half a number, which nothing would hide.
+	text = privacy.mask(text)
 	if len(text) > card.MAX_REPLY:
 		text = text[: card.MAX_REPLY - len(_MORE)].rstrip() + _MORE
 	return text
