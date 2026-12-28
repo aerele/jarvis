@@ -169,6 +169,19 @@ class TestOneDraftPerRequest(AssistantCase):
 		self.assertEqual(frappe.db.get_value(PA, self.first, "status"), "Superseded")
 		self.assertEqual(self.cards(self.conv, "Pending"), [second])
 
+	def test_a_turn_no_person_started_never_replaces_a_waiting_card(self):
+		"""After an approval Jarvis goes on by itself. The user may be reading the other card."""
+		went_on = self.say(self.conv, "[System] Applied", origin="continuation")
+		reply = self.say(self.conv, "", role="assistant", streaming=1)
+		self.turn(self.conv, went_on, reply, state="streaming")
+		for later in (None, "and one more thing"):
+			if later:  # still not what this turn was started for
+				self.say(self.conv, later)
+			with self.subTest(later):
+				out = self.tool(self.conv, "create_doc", draft_args("Quotation"))
+				self.assertEqual(out["error"]["code"], "ConfirmationPendingError")
+				self.assertEqual(self.cards(self.conv, "Pending"), [self.first])
+
 	def test_the_user_can_ask_for_a_change(self):
 		self.say(self.conv, "make it a quotation")
 		second = self.propose(self.conv, draft_args("Quotation"))
