@@ -6,34 +6,97 @@ from jarvis._redis_lock import claim
 from jarvis.chat import filebox_cards
 from jarvis.chat.live_draft import ACTION_RE
 from jarvis.chat.pending_actions._store import DISCARDED, EXECUTED, EXECUTING, PENDING, WHATSAPP
-from jarvis.whatsapp.assistant import chat
+from jarvis.whatsapp.assistant import answer, card, chat
 
 _SENT = "The draft is waiting for you on the Approval Board."
 _WORKING = "Sending this draft to the Approval Board."
 _UNREADABLE = "The draft could not be read. Say what to change, and Jarvis will try again."
 _ONCE_S = 86400  # one turn can end through two paths
+_PA = "Jarvis Pending Action"
+_NOT_ENDED = ("queued", "preparing", "ready", "dispatching", "streaming")
 
 
 def on_turn_end(conversation: str | None) -> None:
 	"""Safe to run twice for one turn. A no-op read for every other chat."""
 	if not chat.is_assistant_chat(conversation):
 		return
-	reply = _last_reply(conversation)
+	asked = _asked(conversation)
+	reply = _last_message(conversation, role="assistant", seq=(">", asked.seq if asked else 0))
 	done = bool(reply and reply.content and not (reply.error or reply.stopped))
 	if done:
 		_card_to_board(conversation, reply.name, reply.content)
-	if not _has_card(conversation, (PENDING, EXECUTING, EXECUTED, DISCARDED)):
-		_say_waiting(conversation, done)
+	if asked and _came_from_whatsapp(conversation, asked):
+		_tell(conversation, asked, reply.name if done else None)
 
 
-def _last_reply(conversation: str):
+def _asked(conversation: str):
+	"""The user message of the turn that ended. A later one may already wait in the queue."""
+	name = frappe.db.sql(
+		"SELECT m.name FROM `tabJarvis Chat Message` m WHERE m.conversation=%(c)s AND m.role='user'"
+		" AND NOT EXISTS (SELECT 1 FROM `tabJarvis Chat Turn` t WHERE t.seed_message=m.name"
+		" AND t.state IN %(open)s) ORDER BY m.seq DESC LIMIT 1",
+		{"c": conversation, "open": _NOT_ENDED},
+	)
+	return _last_message(conversation, name=name[0][0]) if name else None
+
+
+def _last_message(conversation: str, **filters):
 	return frappe.db.get_value(
 		chat.MSG,
-		{"conversation": conversation, "role": "assistant"},
-		["name", "content", "error", "stopped"],
+		{"conversation": conversation, **filters},
+		["name", "content", "error", "stopped", "origin", "creation", "seq"],
 		order_by="seq desc",
 		as_dict=True,
 	)
+
+
+def _came_from_whatsapp(conversation: str, asked) -> bool:
+	"""Someone who types in the app reads the answer there. The turn after an approval goes
+	where the request came from."""
+	if asked.origin == "continuation":
+		asked = _last_message(conversation, role="user", origin=("!=", "continuation"))
+	return bool(asked and asked.origin == chat.ORIGIN)
+
+
+def _tell(conversation: str, asked, reply: str | None) -> None:
+	waiting = _card_of(conversation, asked)
+	if waiting and waiting.status != PENDING:
+		return  # decided before the turn ended: the decision has its own message
+	sent = answer.send(conversation, asked.name, waiting.name if waiting else reply)
+	if waiting and waiting.kind == WHATSAPP:
+		return  # the gate rang when it was parked
+	if sent and reply and not waiting:
+		return
+	if not claim(f"whatsapp_waiting:{asked.name}", _ONCE_S):
+		return
+	_ring(conversation, waiting, reply)
+
+
+def _card_of(conversation: str, asked):
+	"""The newest card this turn put up, unless it came to nothing."""
+	return frappe.db.get_value(
+		_PA,
+		{
+			"conversation": conversation,
+			"creation": (">=", asked.creation),
+			"status": ("in", (PENDING, EXECUTING, EXECUTED, DISCARDED)),
+		},
+		["name", "kind", "status", "summary"],
+		order_by="creation desc",
+		as_dict=True,
+	)
+
+
+def _ring(conversation: str, waiting, reply: str | None) -> None:
+	subject = "Your WhatsApp request is waiting"
+	if waiting:
+		subject = f"Approval needed: {card.one_line(waiting.summary)}"
+		text = "A WhatsApp request is ready. Check it on the Approval Board."
+	elif reply:
+		text = "Jarvis answered, but could not send the answer on WhatsApp. Open the chat to read it."
+	else:
+		text = "Jarvis could not finish it. Open the chat to try again. Nothing was saved or sent."
+	chat.notify(frappe.db.get_value(chat.CONV, conversation, "owner"), subject, text, conversation)
 
 
 def _card_to_board(conversation: str, message: str, content: str) -> None:
@@ -72,23 +135,4 @@ def _propose(conversation: str, block: str) -> str:
 
 def _has_card(conversation: str, statuses: tuple) -> bool:
 	filters = {"conversation": conversation, "kind": WHATSAPP, "status": ("in", statuses)}
-	return bool(frappe.db.exists("Jarvis Pending Action", filters))
-
-
-def _say_waiting(conversation: str, done: bool) -> None:
-	"""Only for the turn the WhatsApp message started: later, the user is in the chat."""
-	asked = frappe.db.get_value(
-		chat.MSG,
-		{"conversation": conversation, "role": "user"},
-		["name", "origin"],
-		order_by="seq desc",
-		as_dict=True,
-	)
-	if not asked or asked.origin != chat.ORIGIN or not claim(f"whatsapp_waiting:{asked.name}", _ONCE_S):
-		return
-	owner = frappe.db.get_value(chat.CONV, conversation, "owner")
-	if done:
-		text = "Jarvis needs an answer from you before it can prepare the draft."
-	else:
-		text = "Jarvis could not finish it. Open the chat to try again. Nothing was saved or sent."
-	chat.notify(owner, "Your WhatsApp request is waiting", text, conversation)
+	return bool(frappe.db.exists(_PA, filters))
