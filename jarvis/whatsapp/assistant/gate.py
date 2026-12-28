@@ -137,8 +137,8 @@ def propose(args, conversation: str) -> dict:
 	}
 
 
-def _is_sales_draft(args) -> bool:
-	return isinstance(args, dict) and args.get("doctype") in DRAFTS and args.get("docs") is None
+def _is_sales_draft(proposal) -> bool:
+	return isinstance(proposal, dict) and proposal.get("doctype") in DRAFTS and proposal.get("docs") is None
 
 
 def _one_draft(proposal) -> dict:
