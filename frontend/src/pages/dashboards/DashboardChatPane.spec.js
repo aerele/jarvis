@@ -302,7 +302,8 @@ describe("DashboardChatPane failed-turn card names the exact cause", () => {
 		);
 		expect(note.text()).toContain("AI provider side · not Jarvis");
 		expect(note.text()).toContain("Claude and gpt-5.6-terra are unavailable");
-		expect(note.text()).toContain("gpt-5.6-terra, claude-opus-5");
+		// Not our fault, so no reference line: the title and reason already name both models.
+		expect(note.find(".jv-errcard-foot").exists()).toBe(false);
 		expect(note.text()).toContain("Claude: sign-in expired. gpt-5.6-terra: usage limit");
 		expect(note.text()).toContain("Ask your workspace admin to reconnect Claude.");
 		expect(note.findAll("button").some((b) => b.text() === "Details")).toBe(false);

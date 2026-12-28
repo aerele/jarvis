@@ -58,8 +58,37 @@ describe("TurnErrorCard", () => {
 			props: { card: { ...card, quote, models: ["gpt-5.6-sol", "gpt-5.6-terra"] } },
 		});
 		expect(w.text()).not.toContain(quote);
-		expect(w.find(".jv-errcard-foot").text()).toBe("gpt-5.6-sol, gpt-5.6-terra");
-		expect(w.text().match(/gpt-5\.6-terra/g)).toHaveLength(1);
+	});
+
+	test("the reference line shows only on a Jarvis side card, where support needs it", () => {
+		const props = { card, runRef: "p14onvale7" };
+		expect(mount(TurnErrorCard, { props }).find(".jv-errcard-foot").exists()).toBe(false);
+		const ours = { ...card, side: { key: "jarvis", label: "Jarvis side" } };
+		const foot = mount(TurnErrorCard, { props: { ...props, card: ours } }).find(
+			".jv-errcard-foot"
+		);
+		expect(foot.text()).toBe("Ref p14onvale7 · gpt-5.6-terra");
+	});
+
+	test("with the backup model button, steps the card already says are not repeated", () => {
+		const limit = {
+			...card,
+			reason: "Your ChatGPT Plus plan is used up until 7:40 AM.",
+			steps: ["Try again after 7:40 AM.", "Add a backup model to avoid this."],
+		};
+		const shown = (c, offered) =>
+			mount(TurnErrorCard, { props: { card: c, ...offered } }).find(".jv-errcard-steps");
+		expect(shown(limit, { canAddModel: true }).exists()).toBe(false);
+		expect(shown(limit, {}).text()).toBe(limit.steps.join(" "));
+		const noTime = {
+			...limit,
+			reason: "Your ChatGPT limit is reached.",
+			steps: [
+				"Check the reset time in your ChatGPT account.",
+				"Add a backup model to avoid this.",
+			],
+		};
+		expect(shown(noTime, { canAddModel: true }).text()).toBe(noTime.steps[0]);
 	});
 
 	test("shows the admin message box only when there is a message to pass on", () => {

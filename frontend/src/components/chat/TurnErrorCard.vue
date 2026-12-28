@@ -84,7 +84,7 @@
 					{{ __("Report error") }}
 				</Button>
 			</div>
-			<div v-if="runRef || models" class="jv-errcard-foot">
+			<div v-if="showRef" class="jv-errcard-foot">
 				<span v-if="runRef" class="jv-errcard-ref">{{ __("Ref") }} {{ runRef }}</span>
 				<span v-if="runRef && models" aria-hidden="true"> · </span>
 				<span v-if="models">{{ models }}</span>
@@ -117,8 +117,27 @@ const props = defineProps({
 const emit = defineEmits(["retry", "reconnect", "add-model", "report"]);
 
 const tone = computed(() => (props.card.tone === "wait" ? "wait" : "fix"));
-const steps = computed(() => (props.card.steps || []).join(" "));
 const models = computed(() => (props.card.models || []).join(", "));
+// The reference is for support, so it shows only where the user is sent to support: a fault on
+// our side. On a provider's or the ERP's side it is one more line the user cannot use.
+const showRef = computed(
+	() => props.card.side?.key === "jarvis" && !!(props.runRef || models.value)
+);
+
+// With the "Add a backup model" button on the card, a step that names the button, or a
+// "Try again after <time>" whose time the reason already gives, says the same thing twice.
+const steps = computed(() => {
+	const all = props.card.steps || [];
+	if (!props.canAddModel) return all.join(" ");
+	const reason = props.card.reason || "";
+	return all
+		.filter((step) => {
+			if (/\bbackup model\b/i.test(step)) return false;
+			const time = /^Try again after (.+)\.$/.exec(step)?.[1];
+			return !(time && reason.includes(time));
+		})
+		.join(" ");
+});
 
 const passOnEl = ref(null);
 const copied = ref(false);
