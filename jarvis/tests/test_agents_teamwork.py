@@ -1065,21 +1065,20 @@ class TestQuickAsk(TeamCase):
 		with patch.object(usage, "record_routine_usage", side_effect=RuntimeError("no")):
 			self.assertEqual(self.ask()["answer"], "Plan Widget A a week ahead.")
 
-	def test_a_slow_quick_call_leaves_the_full_turn_only_what_is_left_of_the_hold(self):
-		"""The break: the quick call and the wait for the full turn each taking a whole budget, so one
-		ask holds the web worker for both."""
-
-		def slow():
-			time.sleep(REAL_HOLD - 2)
-			return 200, json.dumps({"ok": True, "result": {"details": {"json": NEEDS_READ}}}).encode()
-
+	def test_after_a_quick_call_that_ran_the_full_turn_gets_no_wait(self):
+		"""The break: the tool request sleeping out the rest of the hold after the quick call said
+		"needs a read". A full turn takes 7 s at best and at most 4 s are left, so that wait can
+		never bring an answer back: it only keeps the web worker. Also the break of each step
+		taking a whole budget of its own."""
+		self._start(patch.object(teamwork, "HOLD_SECONDS", REAL_HOLD))
 		self.agents()
 		self.settle_with = None
-		self.quick_reply = slow
 		started = time.monotonic()
 		out = self.ask()
-		self.assertLess(time.monotonic() - started, HOLD_BUDGET_SECONDS)
+		self.assertLess(time.monotonic() - started, 3)
 		self.assertIn("has not answered yet", out["note"])
+		self.assertEqual(len(self.model_calls), 1)
+		self.assertEqual(frappe.db.get_value(ASK, {"asked_agent": self.mate.name}, "waiter_gone"), 1)
 
 	def test_a_quick_ask_with_no_chat_passes_the_sweep_and_goes_with_the_agent(self):
 		"""The break: the sweep failing an answered quick ask (or posting "could not answer" for it),
