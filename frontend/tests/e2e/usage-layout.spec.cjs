@@ -382,29 +382,28 @@ for (const theme of ["light", "dark"]) {
     await reset.scrollIntoViewIfNeeded();
     await expect(reset).toBeInViewport();
 
-    // The report opens from the keyboard and its long table scrolls inside the popup.
+    // The report opens from the keyboard and its table never scrolls sideways.
     await users
       .getByRole("button", { name: /^Open usage report for Alexandria/ })
       .press("Enter");
     const report = page.getByTestId("user-usage-report-dialog");
     await expect(report.getByTestId("plain-row")).toHaveCount(20);
-    for (const width of [320, 1440]) {
+    for (const width of [320, 390, 767, 768, 1440]) {
       await page.setViewportSize({ width, height: 840 });
       await expect
         .poll(() => report.evaluate((el) => el.scrollWidth - el.clientWidth), {
           message: `Report overflow at ${width}px`,
         })
         .toBeLessThanOrEqual(1);
-      if (width === 1440) {
-        const list = report.locator(".overflow-x-auto").first();
-        const hidden = await list.evaluate(
-          (el) => el.scrollWidth - el.clientWidth
-        );
-        expect(
-          hidden,
-          "Every report column is visible on a desktop"
-        ).toBeLessThanOrEqual(1);
-      }
+      const list = report.locator(".overflow-x-auto").first();
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollWidth - el.clientWidth), {
+          message: `Every report column is visible at ${width}px`,
+        })
+        .toBeLessThanOrEqual(1);
+      const row = report.getByTestId("plain-row").first();
+      for (const text of [/302\.5k/, /US\$0\.28/, /2026-12-01/])
+        await expect(row.getByText(text)).toBeInViewport();
       await test.info().attach(`report-${theme}-${width}`, {
         body: await page.screenshot({ animations: "disabled" }),
         contentType: "image/png",

@@ -131,8 +131,8 @@
 						</div>
 
 						<ListView
-							class="!w-full !min-w-[36rem] tabular-nums"
-							:columns="columns"
+							class="!w-full tabular-nums md:!min-w-[36rem]"
+							:columns="narrow ? NARROW_COLUMNS : columns"
 							:rows="rows"
 							row-key="key"
 							:options="LIST_OPTIONS"
@@ -147,7 +147,14 @@
 										{{ row.model }}
 									</div>
 									<div class="truncate text-xs text-ink-gray-5">
-										{{ row.provider }}
+										<template v-if="narrow">{{ row.date }} · </template
+										>{{ row.provider }}
+									</div>
+								</div>
+								<div v-else-if="narrow" class="min-w-0 text-right">
+									<div class="truncate text-sm">{{ row.tokens }}</div>
+									<div class="truncate text-xs text-ink-gray-5">
+										{{ row.narrowNote }}
 									</div>
 								</div>
 								<div
@@ -214,6 +221,7 @@ import { computed, ref, watch } from "vue";
 import { Badge, Button, Dialog, FeatherIcon, ListHeader, ListView, Select } from "frappe-ui";
 import PlainRows from "@/components/list/PlainRows.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
+import { useNarrow } from "@/composables/useNarrow";
 import { fmtTokens, limitWindow } from "@/lib/tokens.js";
 import { errMessage } from "@/lib/errors";
 import { modelDisplayLabel } from "@/utils/usageModel";
@@ -301,6 +309,13 @@ const columns = computed(() => [
 		? [{ label: "Reported cost", key: "cost", width: "minmax(7rem, 1fr)", align: "right" }]
 		: []),
 ]);
+// On a phone the columns become two: the day goes under the model, the replies and the
+// cost under the tokens. 767px is where the popup gets too narrow for all of them.
+const narrow = useNarrow(767);
+const NARROW_COLUMNS = [
+	{ label: "Model", key: "model", width: "minmax(0, 1fr)" },
+	{ label: "Tokens", key: "tokens", width: "minmax(0, 1fr)", align: "right" },
+];
 const rows = computed(() =>
 	dailyModels.value.map((r) => ({
 		key: `${r.date}:${r.provider}:${r.model}`,
@@ -312,6 +327,12 @@ const rows = computed(() =>
 		cost: hasUsdAmount(r.providerReportedCostUsd)
 			? usageExactCost(r.providerReportedCostUsd)
 			: "—",
+		narrowNote: [
+			`${usageNumber(r.turns)} ${Number(r.turns) === 1 ? "reply" : "replies"}`,
+			hasUsdAmount(r.providerReportedCostUsd) && usageExactCost(r.providerReportedCostUsd),
+		]
+			.filter(Boolean)
+			.join(" · "),
 	}))
 );
 
