@@ -1,0 +1,114 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "Prompt",
+ "creation": "2026-12-19 00:00:00.000000",
+ "description": "One agent write tool call and how it ended (running, done or failed), so the plugin can ask for the outcome of a call it stopped waiting for. Written only by jarvis.chat.tool_write_ledger; rows older than 7 days are deleted daily.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "conversation",
+  "tool_call_id",
+  "tool",
+  "args_hash",
+  "status",
+  "rolled_back",
+  "committed_mid_run",
+  "started_at",
+  "ended_at",
+  "result_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "conversation",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Conversation",
+   "options": "Jarvis Conversation",
+   "reqd": 1
+  },
+  {
+   "fieldname": "tool_call_id",
+   "fieldtype": "Data",
+   "label": "Tool Call ID",
+   "length": 512,
+   "reqd": 1
+  },
+  {
+   "fieldname": "tool",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Tool",
+   "length": 140
+  },
+  {
+   "description": "SHA-256 of the call's arguments. A stored result is replayed only for the same tool and the same arguments.",
+   "fieldname": "args_hash",
+   "fieldtype": "Data",
+   "label": "Args Hash",
+   "length": 64,
+   "read_only": 1
+  },
+  {
+   "default": "running",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Status",
+   "options": "running\ndone\nfailed",
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "description": "Set with failed: the site rolled the call back, so nothing it did was saved.",
+   "fieldname": "rolled_back",
+   "fieldtype": "Check",
+   "label": "Rolled Back"
+  },
+  {
+   "default": "0",
+   "description": "The call committed part of its work while it ran, so a rollback can no longer undo it and nobody may declare it failed while it runs.",
+   "fieldname": "committed_mid_run",
+   "fieldtype": "Check",
+   "label": "Committed Mid Run"
+  },
+  {
+   "fieldname": "started_at",
+   "fieldtype": "Datetime",
+   "label": "Started At"
+  },
+  {
+   "fieldname": "ended_at",
+   "fieldtype": "Datetime",
+   "label": "Ended At"
+  },
+  {
+   "description": "The call_tool envelope the call ended with, or a small stand-in when it is larger than 256 KiB.",
+   "fieldname": "result_json",
+   "fieldtype": "Long Text",
+   "label": "Result JSON"
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "issingle": 0,
+ "istable": 0,
+ "links": [],
+ "modified": "2026-12-22 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Tool Write",
+ "naming_rule": "Set by user",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "role": "System Manager"
+  }
+ ],
+ "read_only": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}
