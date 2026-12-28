@@ -381,6 +381,14 @@ class TestAskAgent(TeamCase):
 		self.assertFalse(frappe.db.exists(ASK, {"asked_agent": self.mate.name}))
 		self.assertEqual(door.runs_today(self.mate.name, OWNER), 0)
 
+	def test_the_answering_turn_waits_in_the_background_line_behind_typed_chat(self):
+		"""The break: an agent's ask jumping ahead of a person's typed message (E3). The answering
+		turn is still the one turn that chat may take."""
+		self.agents()
+		self.ask()
+		kwargs = self.enqueue.call_args.kwargs
+		self.assertEqual((kwargs["interactive"], kwargs["answering"]), (False, True))
+
 	def test_a_routine_run_cannot_ask(self):
 		self.agents()
 		with patch.dict(
