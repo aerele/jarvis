@@ -186,13 +186,14 @@ body {
 	z-index: 60;
 }
 
-/* Nested usage dialogs stack cleanly above SettingsDialog (60) and below PopoverContent (120) / ConfirmDialog (200). */
-.dialog-overlay[data-dialog^="Usage report ·"] {
+/* A dialog opened from the settings dialog (60) stacks above it, below PopoverContent (120) and
+   ConfirmDialog (200). frappe-ui's Dialog passes no class or attribute on to its overlay, so the
+   level is read from the dialog's own content: put data-dialog-level on the body's root. */
+.dialog-overlay:has([data-dialog-level="2"]) {
 	z-index: 70;
 }
 
-.dialog-overlay[data-dialog^="Token limit ·"],
-.dialog-overlay[data-dialog^="Monthly limit ·"] {
+.dialog-overlay:has([data-dialog-level="3"]) {
 	z-index: 80;
 }
 

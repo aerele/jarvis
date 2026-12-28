@@ -2,7 +2,8 @@
 	<!-- Rows with no click of their own. frappe-ui's ListRow always wraps its cells in a
 	     <button> (or an <a> with a row route), which nests the cells' own links and buttons
 	     inside another control. Here the row is a plain div, so a link or button inside a
-	     cell is the only control. Same grid and spacing as ListRow. -->
+	     cell is the only control. Same grid and spacing as ListRow. With `stacked`, a narrow
+	     screen shows the cells under each other instead of a table that runs off the screen. -->
 	<div
 		v-for="(row, r) in list.rows"
 		:key="row[list.rowKey]"
@@ -11,6 +12,7 @@
 	>
 		<div
 			class="grid items-center gap-4 px-2"
+			:class="{ 'max-lg:!h-auto max-lg:!grid-cols-1 max-lg:gap-2 max-lg:py-3': stacked }"
 			:style="{
 				height: rowHeight,
 				gridTemplateColumns: getGridTemplateColumns(list.columns),
@@ -49,6 +51,8 @@
 <script setup>
 import { computed, inject } from "vue";
 import { ListRowItem } from "frappe-ui";
+
+defineProps({ stacked: { type: Boolean, default: false } });
 
 // frappe-ui's ListView/utils.js is not exported by the package, so the two helpers are copied.
 const alignmentMap = {

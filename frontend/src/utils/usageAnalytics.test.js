@@ -8,7 +8,6 @@ import {
 	isValidDashboardPayload,
 	normalizeProviderKey,
 	normalizeSubscriptionWindows,
-	planLimitPct,
 	planLimitRemainingPct,
 	planLimitReset,
 	usageBucket,
@@ -19,6 +18,7 @@ import {
 	usageNumber,
 	usageProviderName,
 	usageProviders,
+	usageSeriesColors,
 	usageSeries,
 	USAGE_TOTAL_SERIES,
 	USAGE_PERIODS,
@@ -94,14 +94,6 @@ test("the longest period is 90 days", () => {
 	);
 });
 
-test("planLimitPct rounds and clamps to 0..100", () => {
-	assert.equal(planLimitPct(42.4), 42);
-	assert.equal(planLimitPct(140), 100);
-	assert.equal(planLimitPct(-2), 0);
-	assert.equal(planLimitPct("x"), 0);
-	assert.equal(planLimitPct(null), 0);
-});
-
 test("planLimitReset shows a time today, a weekday this week, else a date", () => {
 	const now = new Date("2026-12-18T09:00:00Z");
 	assert.equal(planLimitReset("2026-12-18T15:10:00Z", now, "en-US").includes(":10"), true);
@@ -116,7 +108,6 @@ test("formatters never emit NaN, Infinity, undefined, or null for bad inputs", (
 		assert.equal(usageNumber(bad), "—");
 		assert.equal(usageCompact(bad), "—");
 		assert.equal(usageCost(bad), "Unavailable");
-		assert.equal(planLimitPct(bad), 0);
 	}
 	assert.equal(usageCost(0), "US$0.00");
 });
@@ -163,50 +154,45 @@ test("usageCurrencyAmount handles USD, non-USD currencies, negative, zero, and b
 	assert.equal(usageCurrencyAmount(true, "USD"), "Unavailable");
 });
 
-test("normalizeSubscriptionWindows handles legacy dicts and extended normalizedWindows", () => {
-	const legacy = normalizeSubscriptionWindows({
-		provider: "anthropic",
-		windows: { five_hour: { used_pct: 42 }, weekly: { used_pct: 18 } },
+test("normalizeSubscriptionWindows gives the 5-hour limit first and drops windows without a number", () => {
+	const both = normalizeSubscriptionWindows({
+		windows: { weekly: { used_pct: 99.6, remaining_pct: 0.4 }, five_hour: { used_pct: 42 } },
 	});
-	assert.equal(legacy.length, 2);
-	assert.equal(legacy[0].remainingPct, 58);
-	assert.equal(legacy[1].remainingPct, 82);
+	assert.deepEqual(
+		both.map((w) => [w.label, w.usedRaw, w.remainingPct, w.status]),
+		[
+			["5-hour limit", 42, 58, "normal"],
+			["Weekly limit", 99.6, 0.4, "critical"],
+		]
+	);
+	for (const used_pct of [null, false, "", undefined]) {
+		assert.deepEqual(normalizeSubscriptionWindows({ windows: { weekly: { used_pct } } }), []);
+	}
+	assert.equal(normalizeSubscriptionWindows({ windows: { weekly: { used_pct: 0 } } }).length, 1);
+	assert.deepEqual(normalizeSubscriptionWindows(null), []);
+});
 
-	const extended = normalizeSubscriptionWindows({
-		provider: "anthropic",
-		normalizedWindows: [
-			{
-				id: "seven_day_sonnet",
-				label: "Sonnet weekly limit",
-				usedPercent: 99.6,
-				remainingPercent: 0.4,
-				resetsAt: "2099-12-25T00:00:00Z",
-				durationSeconds: 604800,
-				scope: "model",
-				model: "sonnet",
-			},
-		],
-	});
-	assert.equal(extended[0].status, "critical");
-	assert.equal(extended[0].remainingPct, 0.4);
-	assert.equal(extended[0].label, "Sonnet weekly limit");
+test("every provider colour is easy to see on a dark background", () => {
+	const light = (hex) => {
+		const [r, g, b] = [1, 3, 5]
+			.map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+			.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+		return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+	};
+	const names =
+		"anthropic openai google xai deepseek moonshot mistral groq openrouter ollama vllm together openai_compat azure_openai aws_bedrock google_vertex fireworks cohere perplexity pool other".split(
+			" "
+		);
+	const dark = usageSeriesColors(names, true);
+	for (const name of names) {
+		const contrast = (light(dark(name)) + 0.05) / (light("#0F0F0F") + 0.05);
+		assert.ok(contrast >= 4.5, `${name}: ${contrast.toFixed(2)}`);
+	}
+	assert.equal(usageSeriesColors(["ollama"])("ollama"), "#475569");
 });
 
 test("isValidBalancePayload validates shape", () => {
 	assert.equal(isValidBalancePayload(null), false);
 	assert.equal(isValidBalancePayload({}), false);
 	assert.equal(isValidBalancePayload({ providers: [] }), true);
-});
-
-test("normalized subscription windows reject missing and boolean utilization while preserving zero", () => {
-	const windows = normalizeSubscriptionWindows({
-		normalizedWindows: [null, false, "", 0].map((usedPercent, i) => ({
-			id: String(i),
-			usedPercent,
-		})),
-	});
-	assert.deepEqual(
-		windows.map((w) => w.usedRaw),
-		[0]
-	);
 });

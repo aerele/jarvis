@@ -89,14 +89,6 @@ export function useProviderRefresh({
 			if (!prov || typeof prov !== "object") continue;
 			const ts = parseMs(prov.updatedAt);
 			if (ts !== null) stamps.push(ts);
-			const windows = Array.isArray(prov.normalizedWindows)
-				? prov.normalizedWindows
-				: Object.values(prov.windows || {});
-			for (const w of windows) {
-				if (!w || typeof w !== "object") continue;
-				const wts = parseMs(w.updatedAt);
-				if (wts !== null) stamps.push(wts);
-			}
 		}
 		if (stamps.length === 0) {
 			const fallback = parseMs(getSubscriptionReceivedAt?.());
@@ -108,7 +100,7 @@ export function useProviderRefresh({
 	function nearestSubscriptionDeadlineMs(nowMs = Date.now()) {
 		const providers = getProviders?.() || [];
 		if (!Array.isArray(providers) || providers.length === 0) return null;
-		const defaultMaxAge = effectiveSubscriptionMaxAgeMs();
+		const maxAge = effectiveSubscriptionMaxAgeMs();
 		const fallbackReceived = parseMs(getSubscriptionReceivedAt?.());
 		let nearest = null;
 
@@ -119,24 +111,11 @@ export function useProviderRefresh({
 
 		for (const prov of providers) {
 			if (!prov || typeof prov !== "object") continue;
-			const ttlSec = Number(prov.cacheTtlSeconds);
-			const rowMaxAge =
-				Number.isFinite(ttlSec) && ttlSec * 1000 >= MIN_RETRIGGER_GAP_MS
-					? ttlSec * 1000
-					: defaultMaxAge;
 			const provUpdatedTs = parseMs(prov.updatedAt) ?? fallbackReceived;
-			const provFreshUntil = parseMs(prov.freshUntil);
-
-			let rowFreshDeadline = null;
-			if (provFreshUntil !== null) {
-				rowFreshDeadline = provFreshUntil;
-			} else if (provUpdatedTs !== null) {
-				rowFreshDeadline = provUpdatedTs + rowMaxAge;
-			}
-			if (rowFreshDeadline !== null) {
-				const stamp = provUpdatedTs ?? 0;
-				if (lastAutoSubAt > 0 && stamp > 0 && stamp <= lastAutoSubStamp) {
-					rowFreshDeadline = Math.max(rowFreshDeadline, lastAutoSubAt + rowMaxAge);
+			if (provUpdatedTs !== null) {
+				let rowFreshDeadline = provUpdatedTs + maxAge;
+				if (lastAutoSubAt > 0 && provUpdatedTs <= lastAutoSubStamp) {
+					rowFreshDeadline = Math.max(rowFreshDeadline, lastAutoSubAt + maxAge);
 				} else if (rowFreshDeadline <= nowMs) {
 					rowFreshDeadline = Math.max(
 						nowMs + 1000,
@@ -146,35 +125,16 @@ export function useProviderRefresh({
 				consider(rowFreshDeadline);
 			}
 
-			const windows = Array.isArray(prov.normalizedWindows)
-				? prov.normalizedWindows
-				: Object.values(prov.windows || {});
+			const windows = Object.values(prov.windows || {});
 			for (const w of windows) {
 				if (!w || typeof w !== "object") continue;
-				const resetTs = parseMs(w.resetsAt || w.resets_at);
+				const resetTs = parseMs(w.resets_at);
 				if (resetTs !== null) {
 					if (resetTs > nowMs) {
 						consider(resetTs + RESET_BUFFER_MS);
 					} else {
 						consider(Math.max(nowMs + 1000, lastAutoSubAt + MIN_RETRIGGER_GAP_MS));
 					}
-				}
-				const wUpdated = parseMs(w.updatedAt);
-				const wFreshUntil = parseMs(w.freshUntil);
-				let wDeadline =
-					wFreshUntil !== null
-						? wFreshUntil
-						: wUpdated !== null
-						? wUpdated + rowMaxAge
-						: null;
-				if (wDeadline !== null) {
-					const stamp = wUpdated ?? provUpdatedTs ?? 0;
-					if (lastAutoSubAt > 0 && stamp > 0 && stamp <= lastAutoSubStamp) {
-						wDeadline = Math.max(wDeadline, lastAutoSubAt + rowMaxAge);
-					} else if (wDeadline <= nowMs) {
-						wDeadline = Math.max(nowMs + 1000, lastAutoSubAt + MIN_RETRIGGER_GAP_MS);
-					}
-					consider(wDeadline);
 				}
 			}
 		}
@@ -284,12 +244,10 @@ export function useProviderRefresh({
 	function hasExpiredWindow(nowMs = Date.now()) {
 		for (const prov of getProviders?.() || []) {
 			if (!prov || typeof prov !== "object") continue;
-			const windows = Array.isArray(prov.normalizedWindows)
-				? prov.normalizedWindows
-				: Object.values(prov.windows || {});
+			const windows = Object.values(prov.windows || {});
 			for (const w of windows) {
 				if (!w || typeof w !== "object") continue;
-				const ts = parseMs(w.resetsAt || w.resets_at);
+				const ts = parseMs(w.resets_at);
 				if (ts !== null && ts <= nowMs) return true;
 			}
 		}
@@ -299,19 +257,12 @@ export function useProviderRefresh({
 	function hasStaleSubscription(nowMs = Date.now()) {
 		const providers = getProviders?.() || [];
 		if (!Array.isArray(providers) || providers.length === 0) return false;
-		const defaultMaxAge = effectiveSubscriptionMaxAgeMs();
+		const maxAge = effectiveSubscriptionMaxAgeMs();
 		const fallbackReceived = parseMs(getSubscriptionReceivedAt?.());
 		for (const prov of providers) {
 			if (!prov || typeof prov !== "object") continue;
-			const ttlSec = Number(prov.cacheTtlSeconds);
-			const rowMaxAge =
-				Number.isFinite(ttlSec) && ttlSec * 1000 >= MIN_RETRIGGER_GAP_MS
-					? ttlSec * 1000
-					: defaultMaxAge;
-			const freshUntil = parseMs(prov.freshUntil);
-			if (freshUntil !== null && freshUntil <= nowMs) return true;
 			const ts = parseMs(prov.updatedAt) ?? fallbackReceived;
-			if (ts !== null && ts + rowMaxAge <= nowMs) return true;
+			if (ts !== null && ts + maxAge <= nowMs) return true;
 		}
 		return false;
 	}

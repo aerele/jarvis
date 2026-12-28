@@ -96,7 +96,7 @@ for (const theme of ["light", "dark"]) {
     page,
     baseURL,
   }) => {
-    test.setTimeout(90000);
+    test.setTimeout(150000);
     await page.setViewportSize({ width: 390, height: 840 });
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
@@ -147,18 +147,23 @@ for (const theme of ["light", "dark"]) {
           {
             provider: "anthropic",
             plan: "Max",
+            accountCountConfigured: 2,
             updatedAt,
             windows: {
               weekly: {
                 used_pct: 89,
+                remaining_pct: 11,
                 resets_at: new Date(Date.now() + 86400000).toISOString(),
               },
             },
           },
         ],
+        refreshing: false,
+        cacheTtlSeconds: 300,
       },
       get_provider_balances: {
         authorized: true,
+        refreshing: false,
         updatedAt,
         hasBalanceProviders: true,
         providers: [
@@ -289,7 +294,33 @@ for (const theme of ["light", "dark"]) {
       );
     }
 
-    // Users & limits: a long row scrolls inside the list, never the page around it.
+    // Limits that cannot be read: a message with a way to try again, then the limits.
+    const limits = responses.get_subscription_usage;
+    responses.get_subscription_usage = { providers: [], refreshing: false };
+    await page.getByRole("radio", { name: "Chat subscription" }).click();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const failed = page.getByTestId("plan-limits-error");
+    await expect(failed).toBeVisible({ timeout: 60000 });
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 840 });
+      await test.info().attach(`limits-failed-${theme}-${width}`, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+    }
+    responses.get_subscription_usage = limits;
+    await failed.getByRole("button", { name: "Retry" }).click();
+    await expect(page.getByTestId("plan-limit")).toContainText("11% remaining");
+    await expect(failed).toHaveCount(0);
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 840 });
+      await test.info().attach(`limits-${theme}-${width}`, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+    }
+
+    // Users & limits: a table on a desktop, stacked rows without room for one. Never wider than the page.
     await page.getByTestId("users-limits-button").click();
     const users = page.getByTestId("users-usage-section");
     await expect(users.getByTestId("plain-row")).toHaveCount(2);
@@ -299,8 +330,25 @@ for (const theme of ["light", "dark"]) {
     const pane = users.locator(
       'xpath=ancestor::*[contains(@class,"jv-scroll-overlay")][1]'
     );
-    for (const width of [320, 768, 1440]) {
+    for (const width of [320, 390, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 840 });
+      if (width < 1024) {
+        const list = users.locator(".overflow-x-auto").first();
+        expect(
+          await list.evaluate((el) => el.scrollWidth - el.clientWidth),
+          `Nothing to scroll sideways at ${width}px`
+        ).toBeLessThanOrEqual(1);
+        for (const name of [
+          /^Edit token limit for Alexandria/,
+          /^Reset tokens for Alexandria/,
+        ])
+          await expect(
+            users.getByRole("button", { name }).first()
+          ).toBeInViewport({ ratio: 1 });
+        await expect(
+          users.getByText("Over limit", { exact: true })
+        ).toBeInViewport({ ratio: 1 });
+      }
       await expect
         .poll(() => pane.evaluate((el) => el.scrollWidth - el.clientWidth), {
           message: `Users list overflow at ${width}px`,
@@ -315,7 +363,7 @@ for (const theme of ["light", "dark"]) {
         })
       );
       expect(clipped, `Cut-off text in a user row at ${width}px`).toBe(false);
-      if (width === 1440) {
+      if (width >= 1024) {
         const list = users.locator(".overflow-x-auto").first();
         const hidden = await list.evaluate(
           (el) => el.scrollWidth - el.clientWidth
@@ -362,6 +410,23 @@ for (const theme of ["light", "dark"]) {
         contentType: "image/png",
       });
     }
+
+    // A dialog opened from the report is on top of it, and the report on top of the settings.
+    const zIndex = (inside) =>
+      inside.evaluate((el) =>
+        Number(getComputedStyle(el.closest(".dialog-overlay")).zIndex)
+      );
+    await report
+      .getByRole("button", { name: /Edit.*limit/i })
+      .first()
+      .click();
+    const editor = page.getByLabel("Quick cap presets");
+    await expect(editor).toBeVisible();
+    const [settingsZ, reportZ, editorZ] = await Promise.all(
+      [users, report, editor].map(zIndex)
+    );
+    expect(reportZ).toBeGreaterThan(settingsZ);
+    expect(editorZ).toBeGreaterThan(reportZ);
     expect(errors).toEqual([]);
   });
 }
