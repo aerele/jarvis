@@ -18,7 +18,7 @@ from jarvis.chat import approval_reviewers, approvals_api, chat_asks, held_sheet
 from jarvis.chat.pending_actions import _store
 from jarvis.intake import review
 from jarvis.notifications import channels, sweep, trigger
-from jarvis.tests._pending_action_helpers import CONV, OWNER, PA, SM_USER, as_user
+from jarvis.tests._pending_action_helpers import CONV, OTHER, OWNER, PA, SM_USER, as_user
 from jarvis.tests.test_notifications import AR, LOG, NoticeCase
 from jarvis.tests.test_wiki_write_review import _ARGS, _funnel
 
@@ -238,6 +238,19 @@ class TestSweep(WiredCase):
 		self.assertEqual(channels.notified_users(PA, new) & {OWNER, SM_USER}, {OWNER, SM_USER})
 		self.assertEqual(channels.notified_users(PA, old), set())
 		self.assertFalse(any(event["toast"] for event in self.events("notice:new").values()))
+
+	def test_an_old_item_nobody_was_told_about_is_not_checked_forever(self):
+		self.since(days=-90)
+		old, recent, told = self.held(), self.held(), self.held()
+		channels.add_bell(OTHER, PA, told, "Told", "/jarvis/approvals")
+		self.jobs.clear()
+		for name, days in ((old, -31), (recent, -29), (told, -60)):
+			self.set_col(name, creation=frappe.utils.add_to_date(None, days=days))
+		frappe.db.commit()
+		with patch.object(sweep, "_sync_one") as check:
+			sweep.run()
+		checked = {call.args[1] for call in check.call_args_list}
+		self.assertEqual(checked & {old, recent, told}, {recent, told})
 
 	def test_it_bells_an_old_chat_card_and_closes_what_was_missed(self):
 		self.since(hours=-1)
