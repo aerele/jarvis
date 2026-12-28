@@ -15,7 +15,7 @@ from frappe.utils import add_to_date, cint, now_datetime
 
 from jarvis._redis_lock import redis_lock
 from jarvis.whatsapp import queue, senders, sync
-from jarvis.whatsapp.assistant import chat, names, prompt, reply
+from jarvis.whatsapp.assistant import chat, names, prompt, reply, taps
 from jarvis.whatsapp.db import committed
 
 INBOUND_DT = "Jarvis WhatsApp Inbound"
@@ -35,6 +35,7 @@ _TEXT_ONLY = "Jarvis can only read text messages from WhatsApp for now. Send it 
 
 def queue_waiting() -> None:
 	"""One job per sender with New messages, unless one still waits to start."""
+	taps.queue_waiting()
 	for number in _waiting_senders():
 		method = "jarvis.whatsapp.assistant.intake.handle_sender"
 		# short, as chat: every cron job of the bench runs on default, and a person waits here.
@@ -49,7 +50,7 @@ def handle_sender(number: str) -> None:
 			return  # the next minute takes these messages
 		_settle(number)
 		rows = _new_rows(number)
-		user = _usable_user(number)
+		user = usable_user(number)
 		if not user:
 			return _ignore(rows)
 		_ignore([r for r in rows if r.user != user])  # the number was linked to someone else
@@ -209,9 +210,7 @@ def _settle(number: str) -> None:
 
 def _wait_quiet(number: str, deadline: float) -> None:
 	while time.monotonic() < deadline:
-		last = frappe.db.get_value(
-			INBOUND_DT, {"whatsapp_user": number, "state": "New"}, "creation", order_by="creation desc"
-		)
+		last = frappe.db.get_value(INBOUND_DT, _waiting(number), "creation", order_by="creation desc")
 		quiet = (now_datetime() - last).total_seconds() if last else SETTLE_S
 		if quiet >= SETTLE_S:
 			return
@@ -220,9 +219,13 @@ def _wait_quiet(number: str, deadline: float) -> None:
 
 
 def _newest_name(number: str) -> str | None:
-	return frappe.db.get_value(
-		INBOUND_DT, {"whatsapp_user": number, "state": "New"}, "name", order_by="creation desc"
-	)
+	return frappe.db.get_value(INBOUND_DT, _waiting(number), "name", order_by="creation desc")
+
+
+def _waiting(number: str | None = None) -> dict:
+	"""New messages. A tapped button is not one: ``taps`` has those."""
+	filters = {"state": "New", "message_type": ("!=", taps.TYPE)}
+	return {**filters, "whatsapp_user": number} if number else filters
 
 
 def _mark(number: str) -> str:
@@ -236,13 +239,13 @@ def _lock_name(number: str) -> str:
 def _waiting_senders() -> list[str]:
 	if not (chat.flag_ready() and cint(frappe.db.get_single_value(SETTINGS_DT, "assistant_enabled"))):
 		return []
-	return frappe.get_all(INBOUND_DT, filters={"state": "New"}, pluck="whatsapp_user", distinct=True)
+	return frappe.get_all(INBOUND_DT, filters=_waiting(), pluck="whatsapp_user", distinct=True)
 
 
 def _new_rows(number: str) -> list:
 	rows = frappe.get_all(
 		INBOUND_DT,
-		filters={"whatsapp_user": number, "state": "New"},
+		filters=_waiting(number),
 		fields=["name", "user", "text", "message_type", "forwarded", "received_at", "reply_to"],
 		order_by="received_at asc, creation asc",
 		limit=_MAX_ROWS,
@@ -270,7 +273,7 @@ def _talked_at(number: str, rows: list) -> list:
 	return frappe.get_all(INBOUND_DT, filters=asked, pluck="received_at") + reply.sent_since(number, since)
 
 
-def _usable_user(number: str) -> str | None:
+def usable_user(number: str) -> str | None:
 	"""The linked user when everything still allows a run, checked now, not when stored."""
 	row = frappe.db.get_value(USER_DT, number, ["user", "enabled", "verified"], as_dict=True)
 	if not (row and cint(row.enabled) and cint(row.verified)):

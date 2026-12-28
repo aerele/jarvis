@@ -69,6 +69,9 @@ def _assistant_enabled() -> bool:
 
 
 def _insert(wamid: str, sender: frappe._dict, item: dict) -> str:
+	from jarvis.whatsapp.assistant import taps
+
+	button = str(item.get("button_id") or "")
 	doc = frappe.get_doc(
 		{
 			"doctype": INBOUND_DT,
@@ -77,8 +80,8 @@ def _insert(wamid: str, sender: frappe._dict, item: dict) -> str:
 			"whatsapp_user": sender.name,
 			"user": sender.user,
 			"received_at": local_time(item.get("timestamp")),
-			"message_type": str(item.get("type") or ""),
-			"text": str(item.get("text") or ""),
+			"message_type": taps.TYPE if button else str(item.get("type") or ""),
+			"text": button or str(item.get("text") or ""),
 			"forwarded": 1 if item.get("forwarded") else 0,
 			"reply_to": str(item.get("reply_to") or ""),
 			"state": "New",

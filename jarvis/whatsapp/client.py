@@ -62,6 +62,9 @@ def set_allowed_senders(numbers: list[str]) -> dict:
 	return _call("set_allowed_senders", timeout_s=_LIST_TIMEOUT_S, numbers=numbers)
 
 
-def send_text(*, idempotency_key: str, to: str, text: str) -> dict:
-	"""Free text. Meta allows it only within 24 hours of that person's last message."""
-	return _call("send_text", idempotency_key=idempotency_key, to=to, text=text)
+def send_text(*, idempotency_key: str, to: str, text: str, buttons: list[dict] | None = None) -> dict:
+	"""Free text. Meta allows it only within 24 hours of that person's last message.
+
+	``buttons``: ``{"id", "title"}`` each. An admin that does not know them sends the text alone."""
+	extra = {"buttons": buttons} if buttons else {}
+	return _call("send_text", idempotency_key=idempotency_key, to=to, text=text, **extra)

@@ -21,10 +21,12 @@
 				{{ info.assistant_name || "The assistant" }} is an AI, not a person. It is Jarvis
 				on WhatsApp: it works with your permissions and answers from
 				{{ info.business_number || "your company's business number" }}. Any change or send
-				waits for your approval on the Approval Board.
+				waits for your approval. You can approve a new draft with the button under its
+				message, and everything else here in Jarvis.
 			</p>
 			<p class="mt-2 max-w-lg text-p-sm text-ink-gray-6">
 				Messages you send to that number are stored in Jarvis, and AI reads your requests.
+				Phone numbers, bank details and salaries are never shown on WhatsApp.
 			</p>
 
 			<div

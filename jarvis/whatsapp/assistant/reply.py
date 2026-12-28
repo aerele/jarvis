@@ -75,10 +75,10 @@ def sent_since(number: str, since) -> list:
 	return [r.creation for r in rows if (r.idempotency_key or "").startswith((_ANSWER, _PREFIX))]
 
 
-def deliver(message: str, text: str) -> None:
+def deliver(message: str, text: str, buttons: list[dict] | None = None) -> None:
 	"""Send it once. Never raises: the draft is already saved."""
 	try:
-		_deliver(message, text)
+		_deliver(message, text, buttons)
 	except Exception:
 		# The reply may be out. The row stays Queued and the recheck settles it.
 		frappe.db.rollback()
@@ -164,12 +164,14 @@ def _save(key: str, to: str, owner: str, doctype: str | None, name: str | None) 
 	return doc.insert(ignore_permissions=True).name
 
 
-def _deliver(message: str, text: str) -> None:
+def _deliver(message: str, text: str, buttons: list[dict] | None) -> None:
 	row = frappe.db.get_value(MESSAGE_DT, message, ["idempotency_key", "to_number", "sent_by"], as_dict=True)
 	if not still_theirs(row.to_number, row.sent_by):
 		return fail(message, "NumberRemoved")
 	try:
-		answer = client.send_text(idempotency_key=row.idempotency_key, to=row.to_number, text=text)
+		answer = client.send_text(
+			idempotency_key=row.idempotency_key, to=row.to_number, text=text, buttons=buttons
+		)
 	except JarvisError as exc:
 		code = getattr(exc, "code", "") or type(exc).__name__
 		if not _refused(exc, code):
