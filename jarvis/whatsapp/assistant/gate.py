@@ -93,7 +93,7 @@ _HELD = (
 	"The draft waits on the Approval Board with a WhatsApp reply that Jarvis wrote. Nothing is "
 	"saved or sent until the user approves it there. Say so in one line and end your turn."
 )
-_HUMAN = ("human", "board_answer")
+_HUMAN = ("human", "board_answer", chat.ORIGIN)  # a WhatsApp request always holds the user's own words
 INBOUND_DT = "Jarvis WhatsApp Inbound"
 
 

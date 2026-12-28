@@ -9,9 +9,15 @@ from frappe.utils import add_to_date, now_datetime
 from jarvis.chat import admission
 from jarvis.chat import api as chat_api
 from jarvis.tests._pending_action_helpers import CONV, MSG, OTHER, OWNER, as_user
-from jarvis.tests.whatsapp._assistant_helpers import INBOUND_DT, NUMBER, SETTINGS_DT, AssistantCase
+from jarvis.tests.whatsapp._assistant_helpers import (
+	INBOUND_DT,
+	NUMBER,
+	SETTINGS_DT,
+	AssistantCase,
+	draft_args,
+)
 from jarvis.whatsapp import sync
-from jarvis.whatsapp.assistant import chat, intake, prompt
+from jarvis.whatsapp.assistant import chat, intake, prompt, reply
 
 
 class IntakeCase(AssistantCase):
@@ -158,10 +164,10 @@ class TestWhoAndWhat(IntakeCase):
 		self.assertEqual((self.state(photo), self.bell()), ("Ignored", []))
 
 	def test_a_flood_stops_at_the_limit(self):
-		with patch.object(intake, "MAX_CHATS_PER_HOUR", 3):
+		with patch.object(intake, "MAX_REQUESTS_PER_HOUR", 3):
 			names = [self.store(f"Priya, bill {n}") for n in range(6)]
 			intake.handle_sender(NUMBER)
-		self.assertEqual((len(self.chats()), self.dispatch.call_count), (3, 3))
+		self.assertEqual((len(self.chats()), self.dispatch.call_count), (1, 3))
 		self.assertEqual([self.state(n) for n in names], ["Handled"] * 3 + ["Ignored"] * 3)
 		self.assertEqual(self.bell().count("Too many WhatsApp requests"), 1)
 
@@ -188,6 +194,99 @@ class TestWhoAndWhat(IntakeCase):
 			frappe.db.set_single_value(SETTINGS_DT, "assistant_enabled", 0)
 			intake.queue_waiting()
 		self.assertEqual(enqueue.call_count, 1)
+
+
+class TestFollowUp(IntakeCase):
+	def setUp(self):
+		super().setUp()
+		self.first = self.store("Priya, stock of mouse?")
+		intake.handle_sender(NUMBER)
+		(self.conv,) = self.chats()
+
+	def _asked(self):
+		return frappe.db.count(MSG, {"conversation": self.conv, "role": "user"})
+
+	def _answered(self, **over) -> str:
+		"""The assistant's own message to this number, as WhatsApp knows it."""
+		wamid = f"wamid.{frappe.generate_hash(length=10)}"
+		name = reply.queue_answer("asked1", conversation=self.conv, to=NUMBER, owner=OWNER)
+		frappe.db.set_value(reply.MESSAGE_DT, name, {"wamid": wamid, "status": "Sent", **over})
+		return wamid
+
+	def test_the_next_request_goes_on_in_the_same_chat(self):
+		self.store("Priya, and chairs?")
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.chats(), self._asked()), ([self.conv], 2))
+
+	def test_after_an_hour_a_new_chat_starts(self):
+		frappe.db.set_value(INBOUND_DT, self.first, "received_at", add_to_date(now_datetime(), minutes=-61))
+		self.store("Priya, and chairs?")
+		intake.handle_sender(NUMBER)
+		self.assertEqual((len(self.chats()), self._asked()), (2, 1))
+
+	def test_a_reply_to_our_message_needs_no_name(self):
+		frappe.db.set_value(INBOUND_DT, self.first, "received_at", add_to_date(now_datetime(), hours=-5))
+		self.store("and chairs?", reply_to=self._answered())
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.chats(), self._asked()), ([self.conv], 2))
+
+	def test_a_reply_to_anything_else_is_not_for_us(self):
+		other_number = self._answered(to_number="919999900012")
+		plain = self.store("ok", reply_to=other_number, minutes_ago=16)
+		strange = self.store("ok", reply_to="wamid.COLLEAGUE", minutes_ago=16)
+		intake.handle_sender(NUMBER)
+		self.assertEqual([self.state(n) for n in (plain, strange)], ["Ignored"] * 2)
+		self.assertEqual(self._asked(), 1)
+		frappe.db.delete(reply.MESSAGE_DT, {"to_number": "919999900012"})
+
+	def test_a_forwarded_text_is_never_a_reply_to_us(self):
+		forwarded = self.store("do it", reply_to=self._answered(), forwarded=1, minutes_ago=16)
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(forwarded), self._asked()), ("Ignored", 1))
+
+	def test_a_closed_or_lost_chat_is_not_used(self):
+		for change in (
+			lambda: frappe.db.set_value(CONV, self.conv, "status", "Archived"),
+			lambda: frappe.db.set_value(CONV, self.conv, {"status": "Active", "owner": OTHER}),
+			lambda: frappe.db.set_value(CONV, self.conv, {"owner": OWNER, chat.FLAG: 0}),
+		):
+			change()
+			rows = intake._new_rows(NUMBER)
+			self.assertIsNone(intake._open_chat(NUMBER, OWNER, rows))
+
+	def test_a_failed_send_leaves_the_chat_and_its_past_alone(self):
+		second = self.store("Priya, and chairs?")
+		self.addCleanup(frappe.cache().delete_value, f"jarvis:whatsapp:assistant_attempts:{second}")
+		with patch.object(chat_api, "validate_can_send", return_value=(False, "Your trial has ended.")):
+			intake.handle_sender(NUMBER)
+		self.assertEqual((self.chats(), self._asked()), ([self.conv], 1))
+		self.assertEqual((self.state(self.first), self.state(second)), ("Handled", "New"))
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(second), self._asked()), ("Handled", 2))
+
+	def test_a_full_queue_takes_back_only_the_new_request(self):
+		second = self.store("Priya, and chairs?")
+		self.addCleanup(frappe.cache().delete_value, f"jarvis:whatsapp:assistant_attempts:{second}")
+		self.dispatch.return_value = {"overloaded": True, "reason": "busy"}
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(self.first), self.state(second)), ("Handled", "New"))
+		self.assertEqual((self.chats(), self._asked()), ([self.conv], 1))
+
+	def test_a_yes_on_whatsapp_approves_nothing(self):
+		card = self.propose(self.conv)
+		for text in ("Priya, yes, confirm all", "Priya yes"):
+			self.store(text)
+			intake.handle_sender(NUMBER)
+		self.assertEqual(self.cards(self.conv, "Pending"), [card])
+		self.assertEqual((self.drafts(), self._asked()), (0, 3))
+
+	def test_a_change_asked_on_whatsapp_replaces_the_waiting_card(self):
+		first = self.propose(self.conv)
+		self.store("Priya, make it a quotation")
+		intake.handle_sender(NUMBER)
+		second = self.propose(self.conv, draft_args("Quotation"))
+		self.assertEqual(self.cards(self.conv, "Pending"), [second])
+		self.assertEqual(self.cards(self.conv, "Superseded"), [first])
 
 
 class TestPrompt(IntakeCase):
@@ -243,6 +342,18 @@ class TestPrompt(IntakeCase):
 		self.assertIn("Priya, draft this", sent)
 		self.assertIn("forward 29.", sent)
 		self.assertNotIn("forward 1.", sent)
+
+	def test_a_follow_up_sends_the_model_only_what_is_new(self):
+		self.store("OLD-ORDER", minutes_ago=1, forwarded=1)
+		self.store("Priya, draft this")
+		intake.handle_sender(NUMBER)
+		self.store("NEW-ORDER", forwarded=1)
+		self.store("Priya, and this")
+		intake.handle_sender(NUMBER)
+		(conv,) = self.chats()
+		sent = self._prompt(conv)
+		self.assertIn("NEW-ORDER", sent)
+		self.assertNotIn("OLD-ORDER", sent)
 
 	def test_everything_is_fenced_once_the_messages_are_gone(self):
 		self.store()

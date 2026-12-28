@@ -18,7 +18,8 @@
     "forwarded",
     "reply_to",
     "state",
-    "conversation"
+    "conversation",
+    "request_message"
   ],
   "fields": [
     {
@@ -108,6 +109,13 @@
       "options": "Jarvis Conversation",
       "search_index": 1,
       "read_only": 1
+    },
+    {
+      "fieldname": "request_message",
+      "fieldtype": "Data",
+      "label": "Chat Message",
+      "read_only": 1,
+      "search_index": 1
     }
   ],
   "permissions": [
