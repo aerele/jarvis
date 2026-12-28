@@ -6,7 +6,6 @@ jobs it queued, as a worker would."""
 from __future__ import annotations
 
 import ast
-import json
 import pathlib
 import re
 from unittest.mock import patch
@@ -277,6 +276,8 @@ class TestEveryStatusWriteTellsTheNotices(WiredCase):
 		("chat/held_sheet_seal.py", "close_ended"): "sheet questions have no notice of their own",
 		("chat/pending_actions/_sheet.py", "_write_answers"): "sheet questions, as above",
 	}
+	# A call, not a mention in a comment.
+	TELLS = re.compile(r"^[^#\n]*\bnotices\.(approval_changed|action_changed|request_sync)\(", re.M)
 	# The status must be in the SET part: many writes only filter on it.
 	WRITE = re.compile(
 		r"update `tab(jarvis approval request|\{approval\}|\{ar\})` set "
@@ -303,7 +304,7 @@ class TestEveryStatusWriteTellsTheNotices(WiredCase):
 				flat = re.sub(r'"\s*\n\s*f?"', "", text).lower()
 				flat = re.sub(r'"""\s*', "", re.sub(r"[ \t\n]+", " ", flat))
 				if self.WRITE.search(flat):
-					found[(relative, node.name)] = "notices." in text
+					found[(relative, node.name)] = bool(self.TELLS.search(text))
 		silent = {key for key, tells in found.items() if not tells}
 		self.assertEqual(silent - set(self.EXEMPT), set(), "a status write that tells no notice")
 		self.assertEqual(set(self.EXEMPT) - set(found), set(), "stale exemption")

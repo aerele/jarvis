@@ -10,7 +10,7 @@ import frappe
 
 from jarvis.chat import collaboration as c
 from jarvis.chat.collaboration_bindings import insert_message
-from jarvis.notifications import channels, sync
+from jarvis.notifications import channels, sweep, sync, trigger
 from jarvis.tests._collaboration_committed import CommittedCollaborationCase
 from jarvis.tests._share_helpers import OWNER, RECIPIENT, as_user
 
@@ -90,6 +90,38 @@ class TestSharedChatNotices(CommittedCollaborationCase):
 		self.assertEqual(self.link(PA, name), f"/jarvis/shared/{self.conversation}")
 		self.revoke()
 		self.assertEqual(self.sync(PA, name), set())
+
+	def test_losing_chat_access_takes_the_notice_without_waiting_for_the_sweep(self):
+		from jarvis.chat import collaboration_access, sharing
+		from jarvis.chat.collaboration_asks import materialize
+
+		def to_view_only():
+			with as_user(OWNER):
+				collaboration_access.set_access(self.conversation, RECIPIENT, "View")
+
+		def removed():
+			with as_user(OWNER):
+				sharing._revoke_share(self.share)
+
+		reply = insert_message(self.bound, {"role": "assistant", "content": ASK, "streaming": 0})
+		frappe.db.set_value(
+			"Jarvis Chat Turn", self.turn.name, {"state": "finalizing", "assistant_message": reply.name}
+		)
+		frappe.db.commit()
+		name = materialize(self.turn.name)
+		before = frappe.db.get_value(c.SHARE, self.share, ["access_mode", "access_revision"], as_dict=True)
+		for lose_access in (to_view_only, removed):
+			with self.subTest(lose_access.__name__):
+				frappe.db.set_value(c.SHARE, self.share, dict(before))
+				frappe.db.commit()
+				self.assertEqual(self.sync(AR, name), {RECIPIENT})
+				with patch.object(frappe, "enqueue") as enqueue:
+					lose_access()
+					frappe.db.commit()
+				jobs = [call for call in enqueue.call_args_list if call.args[0] == trigger._RESYNC_USER]
+				self.assertEqual([call.kwargs["user"] for call in jobs], [RECIPIENT])
+				sweep.resync_user(RECIPIENT)
+				self.assertEqual(channels.notified_users(AR, name), set())
 
 	def test_the_board_actions_keep_a_shared_notice_current(self):
 		from jarvis.chat.collaboration_api import answer_question

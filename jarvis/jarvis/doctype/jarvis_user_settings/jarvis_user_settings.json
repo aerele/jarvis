@@ -139,7 +139,7 @@
     {
       "fieldname": "approval_notices_section",
       "fieldtype": "Section Break",
-      "label": "Approval Notices"
+      "label": "Approval Notifications"
     },
     {
       "default": "1",
@@ -150,7 +150,7 @@
     },
     {
       "default": "1",
-      "description": "Tell this user when a record or question from a document they dropped is waiting.",
+      "description": "Tell this user when a record or question is waiting from a document they added, or from an upload rule they own.",
       "fieldname": "notify_my_documents",
       "fieldtype": "Check",
       "label": "My documents"

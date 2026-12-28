@@ -9,6 +9,7 @@ from frappe.utils import cint
 
 from jarvis.chat import collaboration as c
 from jarvis.chat import sharing, txn
+from jarvis.notifications import trigger as notices
 from jarvis.permissions import JARVIS_ACCESS_ROLES, refuse_in_tool_dispatch, require_jarvis_access
 
 
@@ -150,6 +151,7 @@ def _set_access(conversation: str, user: str, mode: str) -> dict:
 	# writes, including generic REST and Administrator saves.
 	frappe.db.set_value(c.SHARE, row.name, {"access_mode": mode, "access_revision": revision})
 	sharing._invalidate_change(conversation)
+	notices.user_changed(user)
 	owner = doc.owner
 
 	def committed():

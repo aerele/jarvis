@@ -10,7 +10,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat import approval_reviewers, user_settings_api
-from jarvis.notifications import channels, sources, sync
+from jarvis.notifications import channels, sources, sweep, sync, trigger
 from jarvis.tests._pending_action_helpers import (
 	CONV,
 	OTHER,
@@ -51,6 +51,7 @@ class NoticeCase(PendingActionTestMixin, FrappeTestCase):
 		publish = patch(PUBLISH)
 		self.published = publish.start()
 		self.addCleanup(publish.stop)
+		frappe.cache.delete_keys("jarvis_notice_error")
 		self._wipe()
 		self.addCleanup(self._wipe)
 		frappe.db.commit()
@@ -227,6 +228,12 @@ class TestRequestNotices(NoticeCase):
 			self.assertEqual(self.notice(name, NO_ACCESS).link, f"/app/jarvis-approval-request/{name}")
 		self.assertEqual(self.notice(name, SM_USER).link, f"/jarvis/approvals/{name}")
 
+	def test_intake_rule_owned_by_administrator_does_not_bell_administrator(self):
+		name = self.request(source="Intake")
+		with patch("jarvis.intake.review._trigger_owner", return_value="Administrator"):
+			self.assertEqual(self.sync(name), {SM_USER})
+			self.assertNotIn("Administrator", channels.notified_users(AR, name))
+
 	def test_count_plan_read_gate_applies(self):
 		name = self.request(conversation=self.make_conv(), agent="cycle-count-planner-operator")
 		with patch(
@@ -262,7 +269,7 @@ class TestDelivery(NoticeCase):
 		name = self.held()
 		with patch.dict(frappe.conf, {"jarvis_approval_notices_enabled": 0}):
 			with patch("frappe.enqueue") as enqueue:
-				sync.request_sync(PA, name)
+				trigger.request_sync(PA, name)
 			enqueue.assert_not_called()
 			self.assertEqual(self.sync(name, PA), set())
 
@@ -302,6 +309,38 @@ class TestDelivery(NoticeCase):
 		frappe.db.commit()
 		self.assertEqual(self.sync(name, PA), set())
 
+	def test_each_switch_governs_its_own_items_and_takes_back_their_bells(self):
+		held = self.held()
+		chat = self.request(conversation=self.make_conv(), source="Chat")
+		review = self.request(
+			source="Agent Review",
+			assessment_key=frappe.generate_hash(),
+			assessment_evidence=json.dumps({"reviewer": OTHER}),
+		)
+		for field, user, doctype, name in (
+			("notify_my_chats", OWNER, AR, chat),
+			("notify_my_documents", OWNER, PA, held),
+			("notify_reviews", OTHER, AR, review),
+			("notify_manager_items", SM_USER, PA, held),
+		):
+			with self.subTest(field=field):
+				self.assertIn(user, self.sync(name, doctype))
+				self.jobs.clear()
+				with as_user(user):
+					user_settings_api.update_my_settings(**{field: 0})
+				frappe.db.commit()
+				self.assertEqual([kwargs for _, kwargs in self.jobs], [{"user": user}])
+				sweep.resync_user(user)
+				self.assertNotIn(user, channels.notified_users(doctype, name))
+				with as_user(user):
+					user_settings_api.update_my_settings(**{field: 1})
+				frappe.db.commit()
+				self.assertIn(user, self.sync(name, doctype))
+
+	def test_a_settings_column_not_migrated_yet_reads_as_on(self):
+		with patch.object(frappe.db, "has_column", return_value=False):
+			self.assertTrue(channels.wants(OWNER, sources.MY_CHATS))
+
 	def test_preferences_default_on_and_are_saved(self):
 		with as_user(OWNER):
 			fresh = user_settings_api.get_my_settings()["data"]
@@ -329,6 +368,28 @@ class TestDelivery(NoticeCase):
 		with patch.object(sources, "may_answer", side_effect=RuntimeError("boom")):
 			self.assertEqual(self.sync(name, PA), {OWNER, SM_USER})
 
+	def test_a_card_whose_state_cannot_be_read_keeps_its_notice(self):
+		name = self.park(self.make_conv())
+		self.set_col(name, creation=frappe.utils.add_to_date(None, minutes=-11))
+		self.assertEqual(self.sync(name, PA), {OWNER})
+		fences = "jarvis.chat.agent_closure.expected_confirmation_fences"
+		with patch(fences, side_effect=RuntimeError("db away")):
+			self.assertEqual(self.sync(name, PA), {OWNER})
+		self.assertEqual(self.events("notice:closed"), {})
+
+	def test_a_repeated_failure_is_logged_once_and_names_the_item(self):
+		name = self.held()
+		with (
+			patch.object(sources, "may_answer", side_effect=RuntimeError("boom")),
+			patch("frappe.log_error") as log_error,
+		):
+			self.sync(name, PA)
+			first = log_error.call_count
+			self.sync(name, PA)
+		self.assertGreater(first, 0)
+		self.assertEqual(log_error.call_count, first)
+		self.assertTrue(all(name in call.kwargs["message"] for call in log_error.call_args_list))
+
 	def test_answered_while_notifying_ends_closed(self):
 		name = self.held()
 		real = channels.add_bell
@@ -344,14 +405,14 @@ class TestDelivery(NoticeCase):
 		name = self.held()
 		with patch("frappe.enqueue") as enqueue:
 			frappe.db.set_value(CONV, self.make_conv(), "title", "uncommitted")
-			sync.request_sync(PA, name)
+			trigger.request_sync(PA, name)
 			enqueue.assert_not_called()
 			frappe.db.rollback()
 			frappe.db.commit()
 			enqueue.assert_not_called()
 
 			frappe.db.sql(f"UPDATE `tab{PA}` SET summary='changed' WHERE name=%s", name)
-			sync.request_sync(PA, name)
+			trigger.request_sync(PA, name)
 			enqueue.assert_not_called()
 			frappe.db.commit()
 			enqueue.assert_called_once()
@@ -360,7 +421,11 @@ class TestDelivery(NoticeCase):
 	def test_a_queue_failure_never_reaches_the_caller(self):
 		name = self.held()
 		with patch("frappe.enqueue", side_effect=ConnectionError("redis down")):
-			sync.request_sync(PA, name)
+			trigger.request_sync(PA, name)
 			frappe.db.sql(f"UPDATE `tab{PA}` SET summary='changed' WHERE name=%s", name)
-			sync.request_sync(PA, name)
+			trigger.request_sync(PA, name)
 			frappe.db.commit()
+		self.assertEqual(channels.notified_users(PA, name), set())
+		self.jobs.clear()
+		trigger.request_sync(PA, name)  # the queue is back
+		self.assertEqual([kwargs["item_name"] for _, kwargs in self.jobs], [name])

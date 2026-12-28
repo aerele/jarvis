@@ -238,11 +238,18 @@ def answer(conversation: str, name: str, decision: str):
 def resolve_on_user_message(conversation: str, actor: str):
 	"""Server-only admission hook. Another actor's ordinary message answers none."""
 	frappe.db.get_value(c.CONVERSATION, conversation, "name", for_update=True)
-	# Read before the bulk update, which does not say which rows it took.
+	# Read before the bulk update, which does not say which rows it took. Skips
+	# permissions: the names only go to the notices.
 	answered = (
 		frappe.get_all(
 			APPROVAL,
-			filters={"conversation": conversation, "actor": actor, "status": "Pending", "source": "Chat"},
+			filters={
+				"conversation": conversation,
+				"actor": actor,
+				"status": "Pending",
+				"source": "Chat",
+				"collaboration_binding": ["is", "set"],
+			},
 			pluck="name",
 		)
 		if notices.enabled()
