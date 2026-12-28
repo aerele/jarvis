@@ -1443,11 +1443,9 @@ class JarvisSettings(Document):
 					# Mask in-memory so nothing downstream re-writes plaintext.
 					self.set("llm_api_key", "*" * 10)
 
-		from jarvis.chat.provider_balances import invalidate_provider_balance_cache
-		from jarvis.chat.subscription_usage import invalidate_plan_usage_cache
+		from jarvis.chat.usage_limits_cache import invalidate_usage_limits
 
-		frappe.db.after_commit.add(invalidate_plan_usage_cache)
-		frappe.db.after_commit.add(invalidate_provider_balance_cache)
+		invalidate_usage_limits()
 
 		# Step 4: Route to pool or single-model path. Keyed on pool_mode, NOT
 		# proxy_active: an agent-direct pool still has to be pushed as a whole
@@ -1859,11 +1857,9 @@ class JarvisSettings(Document):
 		action = self._classify_llm_change()
 		if action is None:
 			return
-		from jarvis.chat.provider_balances import invalidate_provider_balance_cache
-		from jarvis.chat.subscription_usage import invalidate_plan_usage_cache
+		from jarvis.chat.usage_limits_cache import invalidate_usage_limits
 
-		frappe.db.after_commit.add(invalidate_plan_usage_cache)
-		frappe.db.after_commit.add(invalidate_provider_balance_cache)
+		invalidate_usage_limits()
 		# Async path (2026-06-09): a container restart can take 30-60s on
 		# the admin side waiting for healthz to come back up. Blocking the
 		# save call for that long stalls the onboarding UI and feels

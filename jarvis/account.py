@@ -1817,10 +1817,8 @@ def _bust_chat_gate() -> None:
 	except Exception:
 		pass
 	try:
-		from jarvis.chat.provider_balances import invalidate_provider_balance_cache
-		from jarvis.chat.subscription_usage import invalidate_plan_usage_cache
+		from jarvis.chat.usage_limits_cache import invalidate_usage_limits
 
-		invalidate_plan_usage_cache()
-		invalidate_provider_balance_cache()
+		invalidate_usage_limits()
 	except Exception:
 		pass
