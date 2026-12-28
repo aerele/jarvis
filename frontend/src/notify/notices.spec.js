@@ -93,13 +93,15 @@ describe("the bell's state", () => {
 		expect(notices.useNotices().unread.value).toBe(1);
 	});
 
-	it("routes app links inside the app and refuses foreign ones", () => {
+	it("routes app links inside the app, and opens the board for any other", () => {
 		notices.openNoticeLink({ push }, "/jarvis/approvals?held=X");
 		expect(push).toHaveBeenCalledWith("/approvals?held=X");
 		push.mockClear();
-		for (const bad of ["https://evil.test", "//evil.test", "javascript:alert(1)", null])
+		for (const bad of ["https://evil.test", "//evil.test", "javascript:alert(1)", "", null]) {
+			push.mockClear();
 			notices.openNoticeLink({ push }, bad);
-		expect(push).not.toHaveBeenCalled();
+			expect(push.mock.calls).toEqual([["/approvals"]]);
+		}
 	});
 });
 

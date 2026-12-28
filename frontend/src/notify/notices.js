@@ -75,8 +75,8 @@ export function noticePath(link) {
 	const s = String(link || "");
 	return s.startsWith("/jarvis/") ? s.slice("/jarvis".length) : "";
 }
+// Any other link is not followed: the Approval Board opens, so the click is not lost.
 export function openNoticeLink(router, link) {
-	const path = noticePath(link);
-	if (path) router.push(path);
-	else if (String(link || "").startsWith("/app/")) window.location.assign(link);
+	if (String(link || "").startsWith("/app/")) window.location.assign(link);
+	else router.push(noticePath(link) || "/approvals");
 }

@@ -181,6 +181,41 @@ for (const view of [
   });
 }
 
+for (const view of [
+  { name: "desktop", width: 1280 },
+  { name: "phone-dark", width: 390, dark: true },
+]) {
+  test(`a pop-up opens from the keyboard (${view.name})`, async ({
+    page,
+    baseURL,
+  }, testInfo) => {
+    await page.setViewportSize({ width: view.width, height: 800 });
+    await openApp(page, baseURL, view);
+    await page.evaluate(async (title) => {
+      const { pushToast } = await import("/src/notify/globalNotifier.js");
+      window.opened = 0;
+      pushToast({
+        title: "Jarvis is waiting on you",
+        body: title,
+        waiting: true,
+        onClick: () => window.opened++,
+      });
+    }, TITLE);
+    const popUp = page.getByRole("button", { name: /waiting on you/ });
+    await onTop(page, popUp);
+    await popUp.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(popUp).toBeFocused();
+    await page.screenshot({
+      path: testInfo.outputPath(`pop-up-${view.name}.png`),
+    });
+    await page.keyboard.press("Enter");
+    await expect(popUp).toHaveCount(0);
+    expect(await page.evaluate(() => window.opened)).toBe(1);
+  });
+}
+
 test("no bell and no request while the site switch is off", async ({
   page,
   baseURL,
