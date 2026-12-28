@@ -82,7 +82,11 @@
 							:link="codeLink(info.business_number, code.value)"
 						/>
 						<span class="text-p-sm text-ink-gray-5" role="status">
-							Waiting for your message. This can take a minute.
+							{{
+								failed
+									? "Could not check for your message. Trying again."
+									: "Waiting for your message. This can take a minute."
+							}}
 						</span>
 					</div>
 				</div>
@@ -118,7 +122,7 @@ let watching = true;
 const shown = (n) => code.value?.number === n.number && n.state === "pending";
 
 function line(n) {
-	if (n.state === "verified") {
+	if (n.state === "verified" && info.value.business_number) {
 		const name = info.value.assistant_name;
 		return name
 			? `Write to ${info.value.business_number} and mention ${name} in your message.`
@@ -149,7 +153,8 @@ async function getCode(n) {
 	busy.value = n.number;
 	try {
 		const { code: value, valid_minutes } = await whatsappCreateCode(n.number);
-		code.value = { number: n.number, value, minutes: valid_minutes };
+		const until = Date.now() + valid_minutes * 60000;
+		code.value = { number: n.number, value, minutes: valid_minutes, until };
 		n.state = "pending";
 		watchForMessage();
 	} catch (e) {
@@ -160,7 +165,8 @@ async function getCode(n) {
 	}
 }
 
-// The site reads its messages once a minute. Ask until the code is used, expired or locked.
+// The site reads its messages once a minute. Ask until the code is used, expired or locked. The
+// code's own end stops it too, for when no answer comes at all.
 function watchForMessage() {
 	clearTimeout(timer);
 	timer = setTimeout(async () => {
@@ -168,7 +174,9 @@ function watchForMessage() {
 		await load();
 		if (!watching || !asked || asked !== code.value) return;
 		const row = numbers.value.find((n) => n.number === asked.number);
-		if (row && shown(row)) return watchForMessage();
+		const over = Date.now() >= asked.until;
+		if (row && shown(row) && !over) return watchForMessage();
+		if (row?.state === "pending") row.state = "expired";
 		code.value = null;
 		if (row?.state === "verified") toast.success("Your WhatsApp number is verified");
 	}, POLL_MS);
@@ -190,11 +198,17 @@ function stopWatching() {
 }
 
 onMounted(load);
+let hidden = false;
 // Settings keeps General alive in the background: do not poll there.
-onDeactivated(stopWatching);
+onDeactivated(() => {
+	hidden = true;
+	stopWatching();
+});
+// Also runs right after the first mount, which has loaded already.
 onActivated(() => {
 	watching = true;
 	if (code.value) watchForMessage();
+	else if (hidden) load();
 });
 onBeforeUnmount(stopWatching);
 </script>

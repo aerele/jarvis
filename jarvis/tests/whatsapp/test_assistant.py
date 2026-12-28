@@ -8,6 +8,7 @@ import frappe
 from frappe.utils import add_to_date, now_datetime
 
 from jarvis.exceptions import AdminAmbiguousError, AdminUnreachableError
+from jarvis.permissions import JARVIS_ACCESS_ROLES
 from jarvis.tests.whatsapp.test_inbound import (
 	BOSS,
 	INBOUND_DT,
@@ -59,7 +60,7 @@ class AssistantCase(InboundCase):
 				"senders_push_error": "",
 			},
 		)
-		for user in (RAVI, MEENA, BOSS):
+		for user in (RAVI, MEENA, BOSS, "wa-none@example.com"):
 			frappe.delete_doc("User", user, force=True, ignore_on_trash=True, delete_permanently=True)
 		frappe.db.commit()
 
@@ -169,6 +170,14 @@ class TestSenders(AssistantCase):
 		frappe.db.set_value("User", RAVI, "enabled", 0)
 		self.assertEqual(senders.allowed_numbers(), [])
 
+	def test_a_user_who_lost_jarvis_access_leaves_the_list(self):
+		make_sender(RAVI_NUMBER, RAVI)
+		user = frappe.get_doc("User", RAVI)
+		user.set("roles", [r for r in user.roles if r.role not in JARVIS_ACCESS_ROLES])
+		user.save(ignore_permissions=True)
+		self.assertFalse(senders.is_linkable(RAVI))
+		self.assertEqual(senders.allowed_numbers(), [])
+
 	def test_only_a_real_jarvis_user_can_be_linked(self):
 		make_user(MEENA, "Sales User")
 		frappe.db.commit()
@@ -268,6 +277,13 @@ class TestCode(AssistantCase):
 			with self.subTest(user), self.assertRaises(frappe.ValidationError):
 				self._as(user, assistant_api.create_code, RAVI_NUMBER)
 			self.assertEqual(self._as(user, assistant_api.my_numbers)["numbers"], [])
+
+	def test_a_user_without_jarvis_access_gets_nothing(self):
+		make_user("wa-none@example.com", "Sales User")
+		frappe.db.commit()  # the refused calls roll back
+		for fn, *args in ((assistant_api.my_numbers,), (assistant_api.create_code, RAVI_NUMBER)):
+			with self.subTest(fn.__name__), self.assertRaises(frappe.PermissionError):
+				self._as("wa-none@example.com", fn, *args)
 
 	def test_nothing_a_manager_reads_holds_the_code(self):
 		code = self._code()
@@ -403,6 +419,7 @@ class TestSettings(AssistantCase):
 			{"aliases": "Pri\n!!"},
 			{"aliases": "\n".join(f"Name{i}" for i in range(11))},
 			{"message_retention_days": -1},
+			{"message_retention_days": 0},
 			{"message_retention_days": 99999},
 		)
 		for over in bad:

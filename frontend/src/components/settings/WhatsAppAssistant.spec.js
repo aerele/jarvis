@@ -173,6 +173,23 @@ describe("WhatsAppAssistant", () => {
 		);
 	});
 
+	it("can always be turned off, whatever is typed in the form", async () => {
+		const wrapper = await open({ enabled: true });
+		await field(wrapper, "Name").setValue("");
+		await field(wrapper, "Other spellings").setValue("!!");
+		api.whatsappSaveAssistant.mockResolvedValue(state({ enabled: false }));
+		expect(wrapper.find("[role=switch]").attributes("disabled")).toBeUndefined();
+		await wrapper.find("[role=switch]").trigger("click");
+		await flushPromises();
+		expect(api.whatsappSaveAssistant).toHaveBeenCalledWith({
+			enabled: false,
+			name: "Priya",
+			aliases: "",
+			days: 90,
+		});
+		expect(field(wrapper, "Other spellings").element.value).toBe("!!");
+	});
+
 	it("keeps a half-typed name when a person is turned off", async () => {
 		const wrapper = await open();
 		await field(wrapper, "Name").setValue("Mee");

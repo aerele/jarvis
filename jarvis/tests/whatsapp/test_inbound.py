@@ -159,6 +159,7 @@ class TestClient(IntegrationTestCase):
 		(first, second, cleared) = (call.kwargs for call in post.call_args_list)
 		self.assertTrue(first["path"].endswith("api.whatsapp.set_allowed_senders"))
 		self.assertEqual(first["body"], {"numbers": [RAVI_NUMBER]})
+		self.assertEqual(first["timeout_s"], 15)  # a manager waits for this one
 		self.assertTrue(second["path"].endswith("api.whatsapp.send_text"))
 		self.assertEqual(second["body"], {"idempotency_key": "k", "to": RAVI_NUMBER, "text": "Done"})
 		self.assertEqual(cleared["body"], {"numbers": []})  # admin refuses "" but takes []

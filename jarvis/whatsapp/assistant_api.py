@@ -29,6 +29,8 @@ def save_assistant(
 	enabled: int = 0, name: str = "", aliases: str = "", message_retention_days: int = 0
 ) -> dict:
 	frappe.only_for(_SETUP_ROLES)
+	if message_retention_days < 1:  # `clean` reads 0 as "never set", and would store 90
+		frappe.throw(_("Keep messages for at least 1 day."))
 	values = assistant_settings.clean(enabled, name, aliases, message_retention_days)
 	# Only these fields: saving the whole document could put back an old event cursor.
 	frappe.db.set_single_value(SETTINGS_DT, values)
