@@ -41,14 +41,14 @@
 				>
 					<FeatherIcon name="phone" class="size-5 text-ink-gray-4" />
 					<div class="max-w-sm text-xs text-ink-gray-5">
-						Sign in with Facebook in a new window, and pick or create your WhatsApp
-						Business account there.
+						Connect your business number to send invoices, and to let your team ask
+						Jarvis on WhatsApp.
 					</div>
 					<Button
 						variant="solid"
 						label="Connect WhatsApp"
 						:loading="connecting"
-						@click="connect"
+						@click="showConnect = true"
 					/>
 				</div>
 
@@ -108,7 +108,7 @@
 							icon="link"
 							:tooltip="'Connect again'"
 							:loading="connecting"
-							@click="connect"
+							@click="showConnect = true"
 						/>
 						<Button
 							variant="ghost"
@@ -264,6 +264,7 @@
 				</div>
 			</div>
 
+			<WhatsAppConnectDialog v-model="showConnect" @start="connect" />
 			<WhatsAppTemplateDialog
 				v-model="showNew"
 				:presets="status.presets"
@@ -314,6 +315,7 @@ import JvSpinner from "@/components/JvSpinner.vue";
 import CountryPicker from "@/components/settings/CountryPicker.vue";
 import SettingsPane from "@/components/settings/SettingsPane.vue";
 import WhatsAppAssistant from "@/components/settings/WhatsAppAssistant.vue";
+import WhatsAppConnectDialog from "@/components/settings/WhatsAppConnectDialog.vue";
 import WhatsAppTemplateDialog from "@/components/settings/WhatsAppTemplateDialog.vue";
 import WhatsAppTestDialog from "@/components/settings/WhatsAppTestDialog.vue";
 import WhatsAppMappingDialog from "@/components/settings/WhatsAppMappingDialog.vue";
@@ -346,6 +348,7 @@ const connectUrl = ref("");
 const busy = ref("");
 const country = ref("");
 const refreshing = ref(false);
+const showConnect = ref(false);
 const showNew = ref(false);
 const testTemplate = ref(null);
 const mappingTemplate = ref(null);
