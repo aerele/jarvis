@@ -1400,6 +1400,8 @@ class ReproofTargetCase(SelectorCase):
 class SelectorCompaniesCase(SelectorCase):
 	"""`selector_companies`: the operator's map from the digest of an alert to a company (bench only)."""
 
+	# A digest needs the site's key, and a fresh site has none until some other code makes one.
+	@patch.dict(frappe.conf, {"encryption_key": "selector-test-key"})
 	def test_lists_held_fell_back_and_failed_companies_with_their_digest(self):
 		held, fell, failed, plain = (CalendarFixtures().company for _ in range(4))
 		self.summary("miss", mode=c.RECONCILE_MODE, company=held)
