@@ -1428,7 +1428,6 @@ def get_canvas(message: str, name: str | None = None, dark: int = 0) -> dict:
 			_t("You don't have permission to open this file. Ask your workspace admin for access."),
 			frappe.PermissionError,
 		)
-	raw = fdoc.get_content()
 	out = {
 		"name": item.get("name"),
 		"title": item.get("title"),
@@ -1437,6 +1436,7 @@ def get_canvas(message: str, name: str | None = None, dark: int = 0) -> dict:
 	}
 	if typ in ("html", "svg"):
 		# Rendered inline in a sandboxed iframe srcdoc.
+		raw = fdoc.get_content()
 		body = raw.decode("utf-8") if isinstance(raw, bytes) else (raw or "")
 		if typ == "html":
 			from jarvis.chat.canvas import strip_saved_host_client
@@ -1459,7 +1459,11 @@ def get_canvas(message: str, name: str | None = None, dark: int = 0) -> dict:
 		# pdf / image / file → base64 data URL (used by <iframe>/<img>/download).
 		import base64
 
-		data = raw if isinstance(raw, bytes) else (raw or "").encode("utf-8")
+		from jarvis import compat
+
+		# Not get_content(): it decodes an unrecognised binary as windows-1250, and the user
+		# would download other bytes than the file holds.
+		data = compat.file_bytes(fdoc)
 		out["data_url"] = f"data:{_artifact_mime(item)};base64," + base64.b64encode(data).decode("ascii")
 	return out
 

@@ -73,7 +73,7 @@ class TestCollaborationFiles(CommittedCollaborationCase):
 			from jarvis.chat.collaboration_api import get_file
 
 			get_file(self.conversation, doc.file_url)
-		self.assertEqual(frappe.local.response.filecontent, "shared actor bytes")
+		self.assertEqual(frappe.local.response.filecontent, b"shared actor bytes")
 		self.assertEqual(frappe.local.response_headers["X-Content-Type-Options"], "nosniff")
 
 	def test_owner_readable_row_does_not_replace_source_actor_unreadable_row(self):

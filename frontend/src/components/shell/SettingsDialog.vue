@@ -111,8 +111,8 @@
 				     with no scrollbar. -->
 				<div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
 					<!-- Visited panes stay mounted so switching back is instant instead
-					     of remounting and refetching (jarvis-admin-v2#641). Only the two
-					     data-heavy panes are kept; the rest remount so they still read
+					     of remounting and refetching (jarvis-admin-v2#641). Only these
+					     two panes are kept; the rest remount so they still read
 					     fresh state (AI models, Billing, connectors). The cache dies with
 					     the dialog, so reopening Settings fetches again. GeneralPane and
 					     UsagePane refresh themselves in onActivated once stale. -->
@@ -195,11 +195,11 @@ const WhatsAppPane = defineAsyncComponent(() => import("@/components/settings/Wh
 // is_jarvis_admin, which is true for System Managers too.
 const isSM = !!window.is_system_manager;
 const isAdmin = !!window.is_jarvis_admin;
-// Rail dots for an expired chat sign-in. Admins only: a member has no AI models pane to open, and
+// Rail dot for an expired chat sign-in. Admins only: a member has no AI models pane to open, and
 // the shared reading is only fetched for the seats that can act on it.
 const socket = inject("$socket", null);
 const showExpiredDots = computed(() => (isSM || isAdmin) && subscriptionNotice.expired.length > 0);
-const railDot = (key) => showExpiredDots.value && (key === "aimodels" || key === "general");
+const railDot = (key) => showExpiredDots.value && key === "aimodels";
 let unwatchNotice = () => {};
 onMounted(() => {
 	if (!(isSM || isAdmin)) return;
@@ -311,7 +311,7 @@ const pane = computed(() => PANES[section.value]);
 // own onUnmounted so it can never stick true) rather than this dialog reading
 // it off a template ref: that way the SAME flag also gates the store's
 // openSettings(), which is a second, independent writer of settingsSection
-// (GeneralPane's "AI models" buttons, UserMenu, ChatView, AppShell's
+// (UserMenu, ChatView, AppShell's
 // ?settings= deep link all go through it, not through go() below). A lock
 // enforced only here would leave every one of those callers free to unmount
 // AiModelsPane mid-apply (jarvis#821 review).

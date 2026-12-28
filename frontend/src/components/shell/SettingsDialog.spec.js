@@ -305,17 +305,17 @@ describe("SettingsDialog tab switching (jarvis-admin-v2#641)", () => {
 	});
 });
 
-describe("rail dots for an expired chat sign-in", () => {
+describe("rail dot for an expired chat sign-in", () => {
 	const dotsOn = (w) =>
 		w
 			.findAll("button")
 			.filter((b) => b.find('[aria-label="Needs attention"]').exists())
 			.map((b) => b.text());
 
-	it("marks AI models and General for an admin, and nothing else", async () => {
+	it("marks AI models for an admin, and nothing else", async () => {
 		subscriptionNotice.expired = [{ upstream: "openai", label: "OpenAI", account_ref: "A1" }];
 		const w = await mountDialog({ isSM: true, isAdmin: true });
-		expect(dotsOn(w).sort()).toEqual(["AI models", "General"]);
+		expect(dotsOn(w)).toEqual(["AI models"]);
 	});
 
 	it("shows no dot while nothing is expired", async () => {
