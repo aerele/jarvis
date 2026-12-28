@@ -12,7 +12,8 @@ _JOINERS = "\u200c\u200d_"
 def mentions(text: str, names: list[str]) -> bool:
 	"""True when ``text`` has one of ``names`` as a whole word."""
 	haystack = _fold(text)
-	return any(_has_word(haystack, needle) for needle in map(_fold, names) if needle)
+	needles = [_fold(name) for name in names]
+	return any(_has_word(haystack, needle) for needle in needles if needle)
 
 
 def assistant_names() -> list[str]:

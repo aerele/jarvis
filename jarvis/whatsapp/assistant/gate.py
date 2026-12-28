@@ -86,10 +86,10 @@ def propose(args, conversation: str) -> dict:
 	}
 
 
-def _one_draft(args) -> dict:
-	args = args if isinstance(args, dict) else {}
-	doctype, values = args.get("doctype"), args.get("values")
-	if doctype not in DRAFTS or args.get("docs") is not None:
+def _one_draft(proposal) -> dict:
+	proposal = proposal if isinstance(proposal, dict) else {}
+	doctype, values = proposal.get("doctype"), proposal.get("values")
+	if doctype not in DRAFTS or proposal.get("docs") is not None:
 		raise InvalidArgumentError(_LIMIT)
 	if not isinstance(values, dict) or not values:
 		raise InvalidArgumentError("values must be a non-empty dict")
