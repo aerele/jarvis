@@ -52,6 +52,26 @@ class DecideCase(AssistantCase):
 
 
 class TestCard(DecideCase):
+	def test_a_quantity_keeps_every_digit(self):
+		shown = {1000000: "1000000", 12345.67: "12345.67", 1234.5678: "1234.5678", 2: "2", 2.5: "2.5", 0: "0"}
+		for qty, text in shown.items():
+			with self.subTest(qty):
+				self.assertEqual(card._qty(qty), text)
+
+	def test_what_the_total_holds_besides_the_lines_is_listed(self):
+		would = {
+			"currency": "INR",
+			"taxes": [{"description": "GST 18%", "tax_amount": 2160}, {"description": "Cess", "tax_amount": 0}],
+			"discount_amount": 100,
+			"rounding_adjustment": 0.4,
+			"grand_total": 14059.6,
+			"rounded_total": 14060,
+		}
+		summary = card._summary(would)
+		self.assertEqual([c["label"] for c in summary["charges"]], ["GST 18%", "Discount", "Rounding"])
+		self.assertIn("2,160", summary["charges"][0]["amount"])
+		self.assertIn("GST 18%: ", card._reply("Sales Invoice", summary))
+
 	def test_it_shows_the_customer_items_amounts_and_the_exact_reply(self):
 		shown = self.shown(self.name)
 		self.assertEqual((shown["party"], shown["to"]), (CUSTOMER, NUMBER))

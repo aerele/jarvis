@@ -62,6 +62,8 @@ def deliver(message: str, source: str | None) -> None:
 	"""The job: one call to WhatsApp, away from the turn that is ending."""
 	if _assistant_on():
 		text, choices = _content(source)
+		if choices:
+			buttons.sent_with(message, source)
 		reply.deliver(message, privacy.mask(text), choices)
 	else:
 		reply.fail(message, "AssistantOff")

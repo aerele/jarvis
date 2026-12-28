@@ -16,6 +16,8 @@ from jarvis.whatsapp.assistant import card, privacy
 
 APPROVE, REJECT = "approve", "reject"
 VALID_MIN = 10
+# Longer than the buttons work: Meta's time of the tap decides, and a tap can reach us late.
+_CARRIER_S = 3600
 MAX_TEXT = 1024  # WhatsApp's limit for a message with buttons
 _KINDS = ("chat", WHATSAPP)
 _ARGS = frozenset({"doctype", "values", "fields", "mapped_from"})
@@ -41,6 +43,20 @@ def offer(name: str) -> tuple[str, list[dict]] | None:
 		{"id": f"wa:{APPROVE}:{row.name}:{mark}", "title": "Approve"},
 		{"id": f"wa:{REJECT}:{row.name}:{mark}", "title": "Reject"},
 	]
+
+
+def sent_with(message: str, card_name: str) -> None:
+	"""Note which of our messages carries the buttons of ``card_name``. A tap counts only on
+	that message: on any later one the 10 minutes would start again."""
+	frappe.cache().set_value(_carrier_key(message), card_name, expires_in_sec=_CARRIER_S)
+
+
+def carried_by(message: str) -> str | None:
+	return frappe.cache().get_value(_carrier_key(message))
+
+
+def _carrier_key(message: str) -> str:
+	return f"jarvis:whatsapp:buttons:{message}"
 
 
 def read(button_id: str) -> tuple[str, str, str] | None:
@@ -76,6 +92,7 @@ def _prices(row, call: dict) -> list[str] | None:
 	if row.kind == WHATSAPP:
 		part = card.of(row)
 		lines = [f"{i['item']}: {i['qty']} x {i['rate']} = {i['amount']}" for i in part.get("items") or []]
+		lines += [f"{c['label']}: {c['amount']}" for c in part.get("charges") or []]
 		return [*lines, f"Total: {part['total']}"] if lines and part.get("total") else None
 	meta = frappe.get_meta(call["doctype"])
 	for table in meta.get_table_fields():

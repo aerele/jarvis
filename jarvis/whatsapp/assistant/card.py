@@ -74,18 +74,39 @@ def _summary(would: dict) -> dict:
 		"party": str(party),
 		"party_id": str(would.get("customer") or would.get("party_name") or ""),
 		"items": [_item(row, currency) for row in would.get("items") or [] if isinstance(row, dict)],
+		"charges": _charges(would, currency),
 		"total": _money(would.get("rounded_total") or would.get("grand_total"), currency),
 	}
+
+
+def _charges(would: dict, currency) -> list[dict]:
+	"""What the total holds besides the lines: ERPNext can add tax from a template that the
+	request never named. Nobody may approve a total they cannot add up."""
+	rows = [row for row in would.get("taxes") or [] if isinstance(row, dict) and flt(row.get("tax_amount"))]
+	charges = [
+		{"label": one_line(row.get("description") or row.get("account_head")), "amount": row["tax_amount"]}
+		for row in rows
+	]
+	if flt(would.get("discount_amount")):
+		charges.append({"label": _("Discount"), "amount": -flt(would["discount_amount"])})
+	if flt(would.get("rounding_adjustment")) and would.get("rounded_total"):
+		charges.append({"label": _("Rounding"), "amount": would["rounding_adjustment"]})
+	return [{"label": c["label"], "amount": _money(c["amount"], currency)} for c in charges]
 
 
 def _item(row: dict, currency) -> dict:
 	return {
 		"item": str(row.get("item_name") or row.get("item_code") or ""),
 		"item_code": str(row.get("item_code") or ""),
-		"qty": f"{flt(row.get('qty')):g} {row.get('uom') or ''}".strip(),
+		"qty": f"{_qty(row.get('qty'))} {row.get('uom') or ''}".strip(),
 		"rate": _money(row.get("rate"), currency),
 		"amount": _money(row.get("amount"), currency),
 	}
+
+
+def _qty(value) -> str:
+	"""Every digit, with no exponent: the person approves this number."""
+	return f"{flt(value):.9f}".rstrip("0").rstrip(".") or "0"
 
 
 def _money(value, currency) -> str:
@@ -101,6 +122,7 @@ def _reply(doctype: str, summary: dict) -> str:
 	more = len(summary["items"]) - _REPLY_ITEMS
 	if more > 0:
 		lines.append(_("and {0} more").format(more))
+	lines += [f"{c['label']}: {c['amount']}" for c in summary.get("charges") or []]
 	if summary["total"]:
 		lines.append(_("Total: {0}").format(summary["total"]))
 	lines.append(_("It is a draft and is not submitted yet."))
