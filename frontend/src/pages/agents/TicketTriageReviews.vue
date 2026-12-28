@@ -92,6 +92,7 @@ const endpoint = "jarvis.chat.ticket_triage.";
 const route = useRoute();
 // ?proposal= (a notice's link) leads the list, however old it is.
 const linked = () => String(route?.query?.proposal || "");
+let missedLink = false; // one opened while a request ran
 const rows = ref([]);
 const loading = ref(false);
 const saving = ref("");
@@ -113,7 +114,8 @@ async function loadProposal(name) {
 	try {
 		return await call(endpoint + "get_ticket_triage_proposal", { name });
 	} catch {
-		error.value = "The linked review could not be opened. It may no longer be yours.";
+		error.value =
+			"The linked review could not be opened. It may no longer be yours. Select Refresh to try again.";
 		return null;
 	}
 }
@@ -139,6 +141,7 @@ async function load(append = false) {
 	} finally {
 		loading.value = false;
 	}
+	if (missedLink) openLink();
 }
 async function decide(row, approve) {
 	if (saving.value || loading.value) return;
@@ -161,7 +164,15 @@ async function decide(row, approve) {
 	} finally {
 		saving.value = "";
 	}
+	const missed = missedLink;
+	missedLink = false;
+	// a failed decision's message stays: Refresh opens the link then
+	if (missed && !error.value) openLink();
+}
+function openLink() {
+	missedLink = !!(loading.value || saving.value);
+	if (!missedLink) return load();
 }
 onMounted(() => load());
-watch(linked, (name) => name && load());
+watch(linked, (name) => name && openLink());
 </script>

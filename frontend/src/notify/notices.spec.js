@@ -138,12 +138,39 @@ describe("NoticeBell", () => {
 		expect(w.find(".badge").text()).toBe("1");
 	});
 
-	it("says so when the first load failed", async () => {
+	it("says so when the first load failed, and Retry loads the list", async () => {
 		api.listNotices.mockRejectedValue(new Error("down"));
 		await notices.loadNotices();
 		const w = mount(NoticeBell);
 		await w.get('[data-testid="notice-bell"]').trigger("click");
 		await flushPromises();
-		expect(w.text()).toContain("could not be loaded");
+		expect(w.get('[role="alert"]').text()).toContain("could not be loaded");
+		answer([row("a")]);
+		await w.get('[data-label="Retry"]').trigger("click");
+		await flushPromises();
+		expect(w.find('[role="alert"]').exists()).toBe(false);
+		expect(w.text()).toContain("Item a");
+	});
+
+	it("never says nothing waits when a later refresh failed", async () => {
+		answer([]);
+		await notices.loadNotices();
+		api.listNotices.mockRejectedValue(new Error("down"));
+		const w = mount(NoticeBell);
+		await w.get('[data-testid="notice-bell"]').trigger("click");
+		await flushPromises();
+		expect(w.text()).not.toContain("Nothing is waiting");
+		expect(w.find('[data-label="Retry"]').exists()).toBe(true);
+	});
+
+	it("keeps the list it has when a refresh failed, and says it may be old", async () => {
+		answer([row("a")]);
+		await notices.loadNotices();
+		api.listNotices.mockRejectedValue(new Error("down"));
+		const w = mount(NoticeBell);
+		await w.get('[data-testid="notice-bell"]').trigger("click");
+		await flushPromises();
+		expect(w.text()).toContain("Item a");
+		expect(w.get('[role="alert"]').text()).toContain("may be out of date");
 	});
 });

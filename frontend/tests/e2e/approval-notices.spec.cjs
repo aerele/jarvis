@@ -2,14 +2,17 @@ const { test, expect } = require("@playwright/test");
 
 // The sidebar bell (#3226) in a real browser, with the Frappe API mocked: reachable
 // expanded, collapsed and in the phone drawer, and absent while the switch is off.
+const LIST = "jarvis.notifications.api.list_notices";
+const MARK = "jarvis.notifications.api.mark_notices_read";
 const TITLE = 'New supplier: Tom & "Sons" <Trading>';
 
 async function openApp(
   page,
   baseURL,
-  { on = true, collapsed = false, dark = false } = {}
+  { on = true, collapsed = false, dark = false, down = false } = {}
 ) {
   const calls = [];
+  const server = { down, marked: [] };
   await page
     .context()
     .addCookies([
@@ -52,11 +55,17 @@ async function openApp(
     )[1];
     calls.push(method);
     let message = {};
+    if (server.down && method === LIST)
+      return route.fulfill({ status: 500, json: {} });
     if (method.endsWith("is_ready_for_chat")) message = { ready: true };
-    else if (method.endsWith("list_notices"))
+    else if (method === LIST)
       message = { rows, unread: rows.filter((r) => !r.read).length };
-    else if (method.endsWith("mark_notices_read")) {
-      rows.forEach((r) => (r.read = true));
+    else if (method === MARK) {
+      const body = route.request().postDataJSON() || {};
+      server.marked.push(body);
+      rows.forEach(
+        (r) => (r.read = r.read || !body.name || r.name === body.name)
+      );
       message = { ok: true };
     } else if (method.endsWith("list_approvals_page"))
       message = { rows: [], total: 0, facets: {} };
@@ -70,7 +79,7 @@ async function openApp(
   });
   await page.goto("/jarvis/approvals?nosocket");
   await expect(page.locator("#app-header")).toBeVisible({ timeout: 40000 });
-  return calls;
+  return { calls, server };
 }
 
 // Shown on top of everything: the point the user would click is the panel's own.
@@ -107,7 +116,7 @@ for (const view of [
     baseURL,
   }, testInfo) => {
     await page.setViewportSize({ width: view.width, height: 800 });
-    await openApp(page, baseURL, view);
+    const { calls, server } = await openApp(page, baseURL, view);
     if (view.name === "phone")
       await page.getByRole("button", { name: "Open navigation" }).click();
     const bell = page.getByTestId("notice-bell");
@@ -127,6 +136,48 @@ for (const view of [
     await first.click();
     await expect(page).toHaveURL(/\/jarvis\/approvals\?held=PA-1/);
     await expect(panel).toBeHidden();
+    expect(calls).toEqual(expect.arrayContaining([LIST, MARK]));
+    expect(server.marked).toEqual([{ name: "jarvis-appr-1" }]);
+  });
+}
+
+test("marking all as read names no notice", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { server } = await openApp(page, baseURL);
+  const bell = page.getByTestId("notice-bell");
+  await bell.click();
+  await page.getByRole("button", { name: "Mark all as read" }).click();
+  await expect(bell).toHaveAttribute("aria-label", "Notifications");
+  expect(server.marked).toEqual([{}]);
+});
+
+for (const view of [
+  { name: "wide", width: 1280 },
+  { name: "phone-dark", width: 390, dark: true },
+]) {
+  test(`a failed load says so, and Retry recovers (${view.name})`, async ({
+    page,
+    baseURL,
+  }, testInfo) => {
+    await page.setViewportSize({ width: view.width, height: 800 });
+    const { server } = await openApp(page, baseURL, { ...view, down: true });
+    if (view.width < 640)
+      await page.getByRole("button", { name: "Open navigation" }).click();
+    await page.getByTestId("notice-bell").click();
+    const panel = page.getByRole("dialog", { name: "Notifications" });
+    const retry = panel.getByRole("button", { name: "Retry" });
+    await onTop(page, retry);
+    await expect(panel).toContainText("could not be loaded");
+    await expect(panel).not.toContainText("Nothing is waiting");
+    await page.screenshot({
+      path: testInfo.outputPath(`bell-failed-${view.name}.png`),
+    });
+    server.down = false;
+    await retry.click();
+    await expect(
+      panel.getByRole("button", { name: /New supplier/ })
+    ).toBeVisible();
+    await expect(retry).toBeHidden();
   });
 }
 
@@ -135,7 +186,7 @@ test("no bell and no request while the site switch is off", async ({
   baseURL,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  const calls = await openApp(page, baseURL, { on: false });
+  const { calls } = await openApp(page, baseURL, { on: false });
   await expect(page.getByText("Approval Board").first()).toBeVisible();
   await expect(page.getByTestId("notice-bell")).toHaveCount(0);
   expect(calls.filter((m) => m.includes("jarvis.notifications"))).toEqual([]);

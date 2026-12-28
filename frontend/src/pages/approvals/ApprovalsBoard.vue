@@ -453,7 +453,8 @@
 							ref="actionDetail"
 							:name="selectedName"
 							:proposal="selectedAction ? selectedAction.raw : null"
-							:loaded="actionsLoaded"
+							:loaded="actionsLoaded && !askingWiki"
+							:load-error="linkedWikiError"
 							:on-decided="settleSelected"
 							:on-changed="loadActions"
 						/>
@@ -1070,6 +1071,7 @@ const {
 	rows: actionRows,
 	loaded: actionsLoaded,
 	error: actionsError,
+	linkedWikiError,
 	wikiShown,
 	wikiTotal,
 	load: loadActions,
@@ -1259,6 +1261,7 @@ function actionLink() {
 // card or a sheet reopens it as one.
 let guessedHeld = "";
 let askedWiki = "";
+const askingWiki = ref(false); // its detail waits, instead of saying it isn't there
 function syncActionFromRoute() {
 	const link = actionLink();
 	if (!link) return;
@@ -1267,7 +1270,8 @@ function syncActionFromRoute() {
 		if (!listed && actionsLoaded.value && askedWiki !== link.name) {
 			// a note beyond the loaded page, linked while the board was already open
 			askedWiki = link.name;
-			loadActions();
+			askingWiki.value = true;
+			loadActions().finally(() => (askingWiki.value = false));
 		}
 		return selectAction("wiki:" + link.name);
 	}

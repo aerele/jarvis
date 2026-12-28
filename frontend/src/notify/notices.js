@@ -9,10 +9,11 @@ export const noticesOn = () => !!window.approval_notices_enabled;
 
 const rows = ref([]);
 const unread = ref(0);
-const state = ref("loading"); // loading | ready | failed
+const state = ref("loading"); // loading | ready | failed: how the last read ended
+const reading = ref(false);
 
 export function useNotices() {
-	return { rows, unread, state };
+	return { rows, unread, state, reading };
 }
 
 let inflight = null;
@@ -24,6 +25,7 @@ export function loadNotices() {
 		again = true;
 		return inflight;
 	}
+	reading.value = true;
 	inflight = (async () => {
 		do {
 			again = false;
@@ -34,11 +36,12 @@ export function loadNotices() {
 				unread.value = Number(res.unread) || 0;
 				state.value = "ready";
 			} catch (e) {
-				// keep the last known list; only a bell with nothing to show says so
-				if (state.value === "loading") state.value = "failed";
+				// the last known list stays, and the bell says it may be out of date
+				state.value = "failed";
 			}
 		} while (again);
 		inflight = null;
+		reading.value = false;
 	})();
 	return inflight;
 }

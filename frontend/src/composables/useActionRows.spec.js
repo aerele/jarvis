@@ -526,7 +526,7 @@ describe("approval notices (#3226)", () => {
 		expect(w.vm.wikiTotal).toBe(150);
 	});
 
-	it("keeps the other notes when the linked one cannot be read", async () => {
+	it("keeps the other notes when the linked one cannot be read, and says so for it", async () => {
 		api.listWikiWriteProposals.mockImplementation(async (p) => {
 			if (p.name) throw new Error("gone");
 			return { rows: [wiki()], total: 1 };
@@ -535,5 +535,12 @@ describe("approval notices (#3226)", () => {
 		await flushPromises();
 		expect(w.vm.rows.map((r) => r.name)).toEqual(["AR-7"]);
 		expect(w.vm.error).toBe("");
+		expect(w.vm.linkedWikiError).toBeTruthy();
+		api.listWikiWriteProposals.mockResolvedValue({
+			rows: [wiki({ name: "AR-LATE" })],
+			total: 1,
+		});
+		await w.vm.load();
+		expect(w.vm.linkedWikiError).toBe("");
 	});
 });

@@ -59,17 +59,35 @@
 
 				<h3 class="text-base font-semibold text-ink-gray-9">Approval notifications</h3>
 				<p class="mt-1 text-p-sm text-ink-gray-6">
-					Choose what the bell tells you about. Everything still shows on the Approval
-					Board.
+					Choose what the bell tells you about. You can still open and answer the rest.
 				</p>
-				<div class="mt-2">
+				<!-- Not shown as switches until the saved values are known: they would
+				     read "on" for someone who turned them off. -->
+				<div
+					v-if="!noticePrefsLoaded"
+					role="status"
+					class="mt-3 flex items-center gap-3 text-p-sm text-ink-gray-6"
+				>
+					<template v-if="noticePrefsFailed">
+						<span>Your choices could not be loaded.</span>
+						<Button
+							variant="subtle"
+							size="sm"
+							label="Retry"
+							:loading="noticePrefsRetrying"
+							@click="retryNoticePrefs"
+						/>
+					</template>
+					<JvSpinner v-else />
+				</div>
+				<div v-else class="mt-2">
 					<ToggleRow
 						v-for="n in NOTICE_GROUPS"
 						:key="n.field"
 						:title="n.title"
 						:help="n.help"
 						:modelValue="noticePrefs[n.field]"
-						:disabled="!noticePrefsLoaded || !!noticeSaving"
+						:disabled="!!noticeSaving"
 						@update:modelValue="(v) => onToggleNotice(n.field, v)"
 					/>
 				</div>
@@ -246,7 +264,7 @@ const NOTICE_GROUPS = [
 	{
 		field: "notify_my_documents",
 		title: "My documents",
-		help: "Files you added that need an approval.",
+		help: "Files you added, or that came in through an upload rule you own.",
 	},
 	{
 		field: "notify_reviews",
@@ -261,6 +279,8 @@ const NOTICE_GROUPS = [
 ];
 const noticePrefs = ref(Object.fromEntries(NOTICE_GROUPS.map((n) => [n.field, true])));
 const noticePrefsLoaded = ref(false);
+const noticePrefsFailed = ref(false);
+const noticePrefsRetrying = ref(false);
 const noticeSaving = ref("");
 
 async function loadSettings() {
@@ -290,7 +310,14 @@ async function loadSettings() {
 		// Settled, one way or the other: the holiday and suggestion switches can be used now.
 		holidayTouchesLoaded.value = true;
 		suggestRepliesLoaded.value = true;
+		// A failed refresh keeps the values already on screen.
+		noticePrefsFailed.value = !noticePrefsLoaded.value;
 	}
+}
+async function retryNoticePrefs() {
+	noticePrefsRetrying.value = true;
+	await loadSettings();
+	noticePrefsRetrying.value = false;
 }
 // SettingsDialog keeps this pane alive, so useKeptAlive owns the mount load and
 // the refresh on re-activation. loadSettings swallows its own failure, so the
