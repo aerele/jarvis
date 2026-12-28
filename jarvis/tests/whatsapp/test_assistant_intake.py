@@ -209,6 +209,9 @@ class TestFollowUp(IntakeCase):
 	def _answered(self, **over) -> str:
 		"""The assistant's own message to this number, as WhatsApp knows it."""
 		wamid = f"wamid.{frappe.generate_hash(length=10)}"
+		mine = {"idempotency_key": "wa-answer-asked1"}
+		frappe.db.delete(reply.MESSAGE_DT, mine)
+		self.addCleanup(frappe.db.delete, reply.MESSAGE_DT, mine)
 		name = reply.queue_answer("asked1", conversation=self.conv, to=NUMBER, owner=OWNER)
 		frappe.db.set_value(reply.MESSAGE_DT, name, {"wamid": wamid, "status": "Sent", **over})
 		return wamid
@@ -237,7 +240,6 @@ class TestFollowUp(IntakeCase):
 		intake.handle_sender(NUMBER)
 		self.assertEqual([self.state(n) for n in (plain, strange)], ["Ignored"] * 2)
 		self.assertEqual(self._asked(), 1)
-		frappe.db.delete(reply.MESSAGE_DT, {"to_number": "919999900012"})
 
 	def test_a_forwarded_text_is_never_a_reply_to_us(self):
 		forwarded = self.store("do it", reply_to=self._answered(), forwarded=1, minutes_ago=16)
