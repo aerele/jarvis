@@ -4,9 +4,9 @@ and fill them in on old rows where the row itself gives the answer.
 A row that does not say how it was paid for keeps an empty ``recorded_auth_mode`` (unknown).
 Its provider's name is not proof: most providers can be used in more than one way.
 
-The table can be large, so rows are updated in batches by ``name`` and each batch is
-committed. Every update only touches rows still missing the value, so the patch can be
-stopped and run again.
+The table can be large, so rows are updated in batches by ``name``. Nothing is committed
+here: Frappe commits when the patch ends, so a failed batch rolls all of them back. Every
+update only touches rows still missing the value, so the patch can be run again.
 """
 
 import frappe
@@ -30,7 +30,6 @@ def execute() -> None:
 		if not names:
 			return
 		_backfill(tu, (tu.name > done) & (tu.name <= names[-1]))
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- one transaction per batch
 		done = names[-1]
 
 

@@ -12,7 +12,7 @@ those capabilities as ``False`` rather than fabricating placeholder figures.
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import frappe
 
@@ -92,9 +92,6 @@ class ProviderCapability:
 	supported_currencies: tuple[str, ...] = ()
 	is_local: bool = False
 	is_gateway: bool = False
-
-	def to_dict(self) -> dict:
-		return asdict(self)
 
 
 _CAPABILITIES: dict[str, ProviderCapability] = {
@@ -271,11 +268,6 @@ def get_provider_capability(provider: str | None) -> ProviderCapability:
 		supports_recorded_usage=True,
 		supports_pricing=True,
 	)
-
-
-def all_provider_capabilities() -> dict[str, dict]:
-	"""Return serializable capability map keyed by canonical provider id."""
-	return {k: v.to_dict() for k, v in _CAPABILITIES.items()}
 
 
 def settings_auth_context() -> tuple[dict[str, str], dict[str, str], set[str]]:
