@@ -79,6 +79,32 @@ class TestReads(AssistantCase):
 				self.assertIn("open Jarvis", hidden["error"]["message"])
 				self.assertTrue(self.tool(self._plain_chat(), "query", {"spec": spec})["ok"])
 
+	def test_the_records_to_copy_from_come_without_their_numbers(self):
+		"""``get_creation_context`` returns whole records, like ``get_doc``."""
+		frappe.db.set_value("Customer", CUSTOMER, "mobile_no", PHONE)
+		frappe.db.commit()
+		self.addCleanup(frappe.db.set_value, "Customer", CUSTOMER, "mobile_no", None)
+		args = {"doctype": "Customer", "context": {"customer_name": CUSTOMER}}
+		hidden = self.tool(self.conv, "get_creation_context", args)
+		self.assertTrue(hidden["ok"], hidden)
+		self.assertIn(CUSTOMER, frappe.as_json(hidden))
+		self.assertNotIn(PHONE, frappe.as_json(hidden))
+		self.assertIn(PHONE, frappe.as_json(self.tool(self._plain_chat(), "get_creation_context", args)))
+		guess = {"doctype": "Customer", "context": {"mobile_no": PHONE}}
+		# A filter on it would say whether the guess is right.
+		self.assertNotIn("matched on", self.tool(self.conv, "get_creation_context", guess)["data"]["match_note"])
+
+	def test_a_proposed_change_does_not_hand_the_record_to_the_model(self):
+		frappe.db.set_value("Customer", CUSTOMER, "mobile_no", PHONE)
+		frappe.db.commit()
+		self.addCleanup(frappe.db.set_value, "Customer", CUSTOMER, "mobile_no", None)
+		args = {"doctype": "Customer", "name": CUSTOMER, "changes": {"website": "https://example.com"}}
+		out = self.tool(self.conv, "update_doc", args)
+		self.assertTrue(out["ok"], out)
+		self.assertEqual(out["data"]["status"], "pending_confirmation")
+		self.assertNotIn(PHONE, frappe.as_json(out))
+		self.assertEqual(len(self.cards(self.conv, "Pending")), 1)  # the person still gets the card
+
 	def test_code_cannot_read_it_either(self):
 		code = f"result = get_list('Contact', filters={{'name': {self.contact!r}}}, fields=['name', 'mobile_no'])"
 		out = self.tool(self.conv, "compute", {"code": code, "description": "contacts"})
@@ -111,6 +137,25 @@ class TestPayAndReports(UnitTestCase):
 			with self.assertRaisesRegex(PermissionDeniedError, "open Jarvis"):
 				run_report._run_report("Salary Register")
 
+	def test_pay_outside_the_payroll_module_is_hidden_too(self):
+		self.assertTrue(_secret_guard.is_secret_doctype("Full and Final Statement"))
+		for doctype, field in (
+			("Job Offer", "gross"),
+			("Employee Grade", "default_base_pay"),
+			("Leave Encashment", "encashment_amount"),
+			("Employee Promotion", "revised_ctc"),
+		):
+			with self.subTest(doctype):
+				self.assertIn(field, _secret_guard.secret_fields(doctype))
+
+	def test_identity_and_phone_fields_by_other_names(self):
+		for name in ("pan", "contact_no", "contact_number", "mobileno", "phone1", "mobile2", "license_number"):
+			with self.subTest(name):
+				self.assertTrue(privacy._is_private(name, "Data"))
+		for name in ("company", "expand", "panel_width", "phone_verified"):
+			with self.subTest(name):
+				self.assertFalse(privacy._is_private(name, "Check" if name == "phone_verified" else "Data"))
+
 	def test_a_report_loses_the_cells_of_a_private_column(self):
 		columns = [
 			{"fieldname": "party", "label": "Party", "fieldtype": "Link"},
@@ -142,12 +187,25 @@ class TestMask(UnitTestCase):
 			"1234 5678 9012",
 			"GB82 WEST 1234 5698 7654 32",
 			"DE89370400440532013000",
+			"080-41234567",
+			"044 2812 3456",
+			"022-2345 6789",
+			"(080) 4123 4567",
+			"987-654-3210",
+			"987 654 3210",
+			"9876 543 210",
+			"98765.43210",
+			"9876543210/9876543211",
 		):
 			for text in (f"Call {number}.", f"*{number}*", f"No: {number}, thanks", number):
 				with self.subTest(text):
 					out = privacy.mask(text)
 					self.assertIn(privacy.HIDDEN, out)
 					self.assertNotRegex(out, r"\d{4}")
+
+	def test_a_tax_identity_number_is_hidden_and_a_gstin_is_not(self):
+		self.assertEqual(privacy.mask("PAN ABCDE1234F."), f"PAN {privacy.HIDDEN}.")
+		self.assertEqual(privacy.mask("GSTIN 33ABCDE1234F1Z5"), "GSTIN 33ABCDE1234F1Z5")
 
 	def test_business_text_is_left_alone(self):
 		for text in (
@@ -159,6 +217,7 @@ class TestMask(UnitTestCase):
 			"9,87,65,01,234 units, 9876501234.75 in all",
 			"Between 2026-01-01 and 2026-12-31",
 			"SAL-ORD-2026-00001, SAL-ORD-2026-00002",
+			"Qty 100 200 units, batch 2026-123-4567, 3/4 done",
 		):
 			with self.subTest(text):
 				self.assertEqual(privacy.mask(text), text)
