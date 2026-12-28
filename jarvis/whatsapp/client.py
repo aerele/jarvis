@@ -31,11 +31,13 @@ def list_templates() -> dict:
 
 
 def pull_events(after_seq: int, limit: int = 100) -> dict:
-	return _call("pull_events", after_seq=after_seq, limit=limit)
+	# Short: the pull runs under a lock of 120 s and on the workers that run chat. With the
+	# default of 150 s a slow admin let the lock run out, and a second pull took the same page.
+	return _call("pull_events", timeout_s=_LIST_TIMEOUT_S, after_seq=after_seq, limit=limit)
 
 
 def ack_events(up_to_seq: int) -> dict:
-	return _call("ack_events", up_to_seq=up_to_seq)
+	return _call("ack_events", timeout_s=_LIST_TIMEOUT_S, up_to_seq=up_to_seq)
 
 
 def create_template(spec: dict) -> dict:
