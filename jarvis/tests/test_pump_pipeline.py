@@ -728,7 +728,9 @@ class TestPrepareCrashFreesTheSlot(_PipelineCase):
 		rid = "pmp_crash_log"
 		with patch.object(frappe, "log_error") as log:
 			conv = self._run(rid, prepare, "_load_context", RuntimeError("boom"))
-		crashed = [c.kwargs["message"] for c in log.call_args_list if c.kwargs.get("title") == "prepare.crashed"]
+		crashed = [
+			c.kwargs["message"] for c in log.call_args_list if c.kwargs.get("title") == "prepare.crashed"
+		]
 		self.assertEqual(len(crashed), 1)
 		self.assertIn(f"run_id={rid} conversation={conv}", crashed[0])
 
