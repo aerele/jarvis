@@ -1,9 +1,10 @@
-"""From stored WhatsApp messages to one chat.
+"""From stored WhatsApp messages to a chat.
 
 Every minute, after the pull, each sender with New messages gets one job. The job waits a
-moment, so several forwards and "Priya, draft this" become ONE request, then starts a chat.
-The messages turn Handled in the transaction that saves the chat's first message, so each
-one starts at most one chat, whatever runs twice or dies half way.
+moment, so several forwards and "Priya, draft this" become ONE request, then sends it to a
+chat: the one the person is in, or a new one. The messages turn Handled in the transaction
+that saves the chat message, so each one is sent at most once, whatever runs twice or dies
+half way.
 """
 
 import time
@@ -14,16 +15,17 @@ from frappe.utils import add_to_date, cint, now_datetime
 
 from jarvis._redis_lock import redis_lock
 from jarvis.whatsapp import senders, sync
-from jarvis.whatsapp.assistant import chat, names, prompt
+from jarvis.whatsapp.assistant import chat, names, prompt, reply
 from jarvis.whatsapp.db import committed
 
 INBOUND_DT = "Jarvis WhatsApp Inbound"
 USER_DT = "Jarvis WhatsApp User"
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 CONTEXT_MIN = 15
+CONTINUE_MIN = 60
 SETTLE_S = 10
 MAX_WAIT_S = 30
-MAX_CHATS_PER_HOUR = 10
+MAX_REQUESTS_PER_HOUR = 30
 MAX_ATTEMPTS = 5
 _MAX_ROWS = 200
 _TEXT_ONLY = "Jarvis can only read text messages from WhatsApp for now. Send it again as text."
@@ -54,13 +56,13 @@ def handle_sender(number: str) -> None:
 		rows = [r for r in rows if r.user == user]
 		requests, rest = split(rows, names.assistant_names())
 		for request in requests:
-			_handle(user, request)
+			_handle(number, user, request)
 		_leftovers(number, user, rest)
 
 
 def split(rows: list, wanted: list[str]) -> tuple[list[list], list]:
-	"""``(requests, rest)``. A request is a message that names the assistant, with what the
-	sender sent in the 15 minutes before it. What follows the last one belongs to it: people
+	"""``(requests, rest)``. A request is a message that names the assistant or replies to one
+	of its messages, with what the sender sent in the 15 minutes before it. What follows the last one belongs to it: people
 	also forward after they ask."""
 	requests, current = [], []
 	for row in rows:
@@ -81,20 +83,22 @@ def split(rows: list, wanted: list[str]) -> tuple[list[list], list]:
 
 def _is_trigger(row, wanted: list[str]) -> bool:
 	# A forwarded text never triggers: someone else wrote it.
-	return row.message_type == "text" and not cint(row.forwarded) and names.mentions(row.text, wanted)
+	if row.message_type != "text" or cint(row.forwarded):
+		return False
+	return bool(row.get("replied_chat")) or names.mentions(row.text, wanted)
 
 
 def _asked_at(request: list, wanted: list[str]):
 	return next(r.received_at for r in request if _is_trigger(r, wanted))
 
 
-def _handle(user: str, request: list) -> None:
+def _handle(number: str, user: str, request: list) -> None:
 	texts = [r for r in request if r.message_type == "text"]
 	others = [r for r in request if r.message_type != "text"]
 	if _over_limit(user):
 		_ignore(request)
 		return _tell_over_limit(user)
-	conversation, reason = _start(user, texts)
+	conversation, reason = _start(user, texts, _open_chat(number, user, texts))
 	if conversation:
 		if others:
 			_text_only(conversation, others)
@@ -102,14 +106,24 @@ def _handle(user: str, request: list) -> None:
 		_retry_or_give_up(user, request, reason)
 
 
-def _start(user: str, rows: list) -> tuple[str | None, str]:
+def _open_chat(number: str, user: str, rows: list) -> str | None:
+	"""The chat this request goes on in: the one it replies to, else the one the person
+	used in the last hour."""
+	replied = next((r.replied_chat for r in reversed(rows) if r.get("replied_chat")), None)
+	name = replied or _recent_chat(number, user, CONTINUE_MIN)
+	open_chat = {"name": name, "owner": user, "status": ("!=", "Archived"), chat.FLAG: 1}
+	return frappe.db.get_value(chat.CONV, open_chat) if name else None
+
+
+def _start(user: str, rows: list, conversation: str | None = None) -> tuple[str | None, str]:
 	"""``(conversation, reason)``. No conversation and no reason: another worker has them."""
 	from jarvis._session import impersonate
 	from jarvis.chat.api import SEND_CLAIM_FLAG, send_message
 	from jarvis.permissions import delegated_send, message_origin
 
 	kept = prompt.newest(rows)
-	conversation = chat.create(user, f"WhatsApp: {_title(kept)}")
+	created = not conversation
+	conversation = conversation or chat.create(user, f"WhatsApp: {_title(kept)}")
 	before = frappe.flags.get(SEND_CLAIM_FLAG)
 	frappe.flags[SEND_CLAIM_FLAG] = lambda: _claim(rows, conversation)
 	try:
@@ -122,36 +136,47 @@ def _start(user: str, rows: list) -> tuple[str | None, str]:
 		sent = {"ok": False, "reason": "Something went wrong."}
 	finally:
 		frappe.flags[SEND_CLAIM_FLAG] = before
-	if _started(conversation):
+	if _started(rows, conversation):
 		return conversation, ""
-	_release(conversation)
-	chat.drop(conversation)
+	_release(rows, conversation)
+	if created:
+		chat.drop(conversation)
 	reason = str(sent.get("reason") or "Something went wrong.")
 	return None, "" if reason == "already_claimed" else reason
 
 
-def _started(conversation: str) -> bool:
-	"""The chat holds the request. An error after that is no reason to start again: the
+def _started(rows: list, conversation: str) -> bool:
+	"""The chat holds this request. An error after that is no reason to start again: the
 	stale scan runs a message whose turn was lost."""
-	return bool(frappe.db.exists(chat.MSG, {"conversation": conversation}))
-
-
-def _release(conversation: str) -> None:
-	"""A full queue removes the chat's message again after the claim, so nothing ran."""
-	frappe.db.sql(
-		"UPDATE `tabJarvis WhatsApp Inbound` SET state='New', conversation=NULL WHERE conversation=%s",
-		conversation,
+	message = frappe.db.get_value(
+		INBOUND_DT, {"name": rows[0].name, "conversation": conversation}, "request_message"
 	)
+	return bool(message and frappe.db.exists(chat.MSG, message))
+
+
+def _release(rows: list, conversation: str) -> None:
+	"""A full queue removes the chat's message again after the claim, so nothing ran. Only
+	this request's rows: the chat may hold earlier ones."""
+	frappe.db.sql(
+		"UPDATE `tabJarvis WhatsApp Inbound` SET state='New', conversation=NULL, request_message=NULL"
+		" WHERE name IN %(n)s AND conversation=%(c)s",
+		{"n": tuple(r.name for r in rows), "c": conversation},
+	)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- a job, nothing else is pending
 
 
 def _claim(rows: list, conversation: str) -> bool:
-	"""All or nothing: the caller rolls back when one of them was taken."""
+	"""All or nothing: the caller rolls back when one of them was taken. It runs in the
+	transaction that inserted the chat message, so the newest one is this request's."""
 	from jarvis.chat.pending_actions._store import rowcount
 
+	message = frappe.db.get_value(
+		chat.MSG, {"conversation": conversation, "role": "user"}, "name", order_by="seq desc"
+	)
 	frappe.db.sql(
-		"UPDATE `tabJarvis WhatsApp Inbound` SET state='Handled', conversation=%(c)s, modified=%(now)s"
-		" WHERE name IN %(n)s AND state='New'",
-		{"c": conversation, "n": tuple(r.name for r in rows), "now": now_datetime()},
+		"UPDATE `tabJarvis WhatsApp Inbound` SET state='Handled', conversation=%(c)s,"
+		" request_message=%(m)s, modified=%(now)s WHERE name IN %(n)s AND state='New'",
+		{"c": conversation, "m": message, "n": tuple(r.name for r in rows), "now": now_datetime()},
 	)
 	return rowcount() == len(rows)
 
@@ -198,13 +223,17 @@ def _waiting_senders() -> list[str]:
 
 
 def _new_rows(number: str) -> list:
-	return frappe.get_all(
+	rows = frappe.get_all(
 		INBOUND_DT,
 		filters={"whatsapp_user": number, "state": "New"},
-		fields=["name", "user", "text", "message_type", "forwarded", "received_at"],
+		fields=["name", "user", "text", "message_type", "forwarded", "received_at", "reply_to"],
 		order_by="received_at asc, creation asc",
 		limit=_MAX_ROWS,
 	)
+	chats = reply.chats_of([r.reply_to for r in rows if r.reply_to], number)
+	for row in rows:
+		row.replied_chat = chats.get(row.reply_to)
+	return rows
 
 
 def _usable_user(number: str) -> str | None:
@@ -221,7 +250,7 @@ def _leftovers(number: str, user: str, rows: list) -> None:
 	"""Messages without a request: a photo sent just after one is answered, the rest wait
 	for a request until they are too old to belong to it."""
 	media = [r for r in rows if r.message_type != "text"]
-	recent = _recent_chat(number, user) if media else None
+	recent = _recent_chat(number, user, CONTEXT_MIN) if media else None
 	if recent:
 		_text_only(recent, media)
 		rows = [r for r in rows if r.message_type == "text"]
@@ -229,8 +258,8 @@ def _leftovers(number: str, user: str, rows: list) -> None:
 	_ignore([r for r in rows if r.received_at < too_old])
 
 
-def _recent_chat(number: str, user: str) -> str | None:
-	since = add_to_date(now_datetime(), minutes=-CONTEXT_MIN)
+def _recent_chat(number: str, user: str, minutes: int) -> str | None:
+	since = add_to_date(now_datetime(), minutes=-minutes)
 	filters = {"whatsapp_user": number, "user": user, "state": "Handled", "received_at": (">=", since)}
 	return frappe.db.get_value(INBOUND_DT, filters, "conversation", order_by="received_at desc")
 
@@ -252,15 +281,15 @@ def _ignore(rows: list) -> None:
 
 
 def _over_limit(user: str) -> bool:
-	"""Counted on the messages, which the user cannot delete, not on their chats."""
+	"""Counted on the stored messages: the user cannot delete those, but can delete a chat."""
 	inbound = frappe.qb.DocType(INBOUND_DT)
 	started = (
 		frappe.qb.from_(inbound)
-		.select(Count(inbound.conversation).distinct())
+		.select(Count(inbound.request_message).distinct())
 		.where((inbound.user == user) & (inbound.state == "Handled"))
 		.where(inbound.modified >= add_to_date(now_datetime(), hours=-1))
 	).run()[0][0]
-	return started >= MAX_CHATS_PER_HOUR
+	return started >= MAX_REQUESTS_PER_HOUR
 
 
 def _tell_over_limit(user: str) -> None:
@@ -271,7 +300,7 @@ def _tell_over_limit(user: str) -> None:
 	chat.notify(
 		user,
 		"Too many WhatsApp requests",
-		f"Jarvis takes {MAX_CHATS_PER_HOUR} WhatsApp requests an hour. Later ones were not read. "
+		f"Jarvis takes {MAX_REQUESTS_PER_HOUR} WhatsApp requests an hour. Later ones were not read. "
 		"Send them again in an hour.",
 	)
 

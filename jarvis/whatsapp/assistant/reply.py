@@ -46,6 +46,25 @@ def answered(asked: str) -> bool:
 	return bool(frappe.db.exists(MESSAGE_DT, {"idempotency_key": _ANSWER + asked}))
 
 
+def chats_of(wamids: list[str], number: str) -> dict:
+	"""``{wamid: chat}`` for the assistant's own messages to ``number``."""
+	if not wamids:
+		return {}
+	rows = frappe.get_all(
+		MESSAGE_DT,
+		filters={"wamid": ("in", wamids), "to_number": number},
+		fields=["wamid", "idempotency_key", "reference_name"],
+	)
+	chats = {}
+	for row in rows:
+		if row.idempotency_key.startswith(_ANSWER):
+			chats[row.wamid] = row.reference_name
+		elif row.idempotency_key.startswith(_PREFIX):
+			action = row.idempotency_key.removeprefix(_PREFIX)
+			chats[row.wamid] = frappe.db.get_value(PA, action, "conversation")
+	return chats
+
+
 def deliver(message: str, text: str) -> None:
 	"""Send it once. Never raises: the draft is already saved."""
 	try:

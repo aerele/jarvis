@@ -154,8 +154,8 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 	def assistant_chat(self, owner=OWNER) -> str:
 		"""A chat as intake leaves it: marked, with its request and the message behind it."""
 		conversation = chat.create(owner, "WhatsApp: invoice ABC")
-		self.say(conversation, "Priya, invoice ABC", origin="whatsapp")
-		self.store(user=owner, state="Handled", conversation=conversation)
+		message = self.say(conversation, "Priya, invoice ABC", origin="whatsapp")
+		self.store(user=owner, state="Handled", conversation=conversation, request_message=message)
 		return conversation
 
 	def say(self, conversation, text, origin="human", role="user", **over) -> str:
