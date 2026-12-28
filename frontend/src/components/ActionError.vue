@@ -53,6 +53,7 @@ const HEADLINES = {
 	ResultTooLargeError: "That result is too large",
 	ToolNotFoundError: "That action is not available",
 	ServerRestarting: "The server is restarting",
+	ServerUnreadable: "The server's reply could not be read",
 };
 
 // The next step for a refusal the server sent no hint with.

@@ -6,6 +6,7 @@
 import {
 	OFFLINE_MESSAGE,
 	SESSION_EXPIRED_MESSAGE,
+	isInternalCrash,
 	isNetworkFailure,
 	isSessionExpired,
 	messageText,
@@ -61,6 +62,15 @@ export function thrownActionError(e, fallback) {
 			code: "ServerRestarting",
 			message:
 				"The server is restarting or busy. Wait a minute, check if the action ran, then try again if it did not.",
+		};
+	}
+	// A reply that was not JSON (a proxy's HTML page) reaches us with no status, so the page
+	// cannot tell a restart from a crash. It says what it knows, and to look before a retry.
+	if (isInternalCrash(e)) {
+		return {
+			code: "ServerUnreadable",
+			message:
+				"The server sent a reply this page could not read. It is often restarting. Wait a minute, check if the action ran, then try again if it did not.",
 		};
 	}
 	return { code: "InternalError", message: fallback, hint: "Try again in a moment." };
