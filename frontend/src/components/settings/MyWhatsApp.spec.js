@@ -109,7 +109,7 @@ describe("MyWhatsApp", () => {
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(wrapper.find("[data-code]").exists()).toBe(false);
 		expect(wrapper.text()).toContain("Verified");
-		expect(wrapper.text()).toContain("mention Priya, or reply");
+		expect(wrapper.text()).toContain("For 10 minutes after that");
 		expect(toast.success).toHaveBeenCalled();
 		const calls = api.whatsappMyNumbers.mock.calls.length;
 		await vi.advanceTimersByTimeAsync(20000);
