@@ -85,14 +85,18 @@ def push_state() -> dict:
 
 
 def allowed_numbers() -> list[str]:
-	"""Numbers admin may accept messages from. Unverified ones too: their code must arrive."""
-	sender, user = frappe.qb.DocType(USER_DT), frappe.qb.DocType("User")
+	"""Numbers admin may accept messages from. Unverified ones too: their code must arrive. Not
+	those of a user who lost access to Jarvis: admin must not keep that person's messages."""
+	sender, user, role = (frappe.qb.DocType(dt) for dt in (USER_DT, "User", "Has Role"))
 	rows = (
 		frappe.qb.from_(sender)
 		.join(user)
 		.on(user.name == sender.user)
+		.join(role)
+		.on((role.parent == user.name) & (role.parenttype == "User"))
 		.select(sender.name)
-		.where((sender.enabled == 1) & (user.enabled == 1))
+		.distinct()
+		.where((sender.enabled == 1) & _may_use_jarvis(user, role))
 		.orderby(sender.name)
 	).run()
 	return [row[0] for row in rows]
@@ -113,8 +117,7 @@ def search_linkable(query: str, limit: int = 20) -> list[dict]:
 		.on((role.parent == user.name) & (role.parenttype == "User"))
 		.select(user.name, user.full_name)
 		.distinct()
-		.where((user.enabled == 1) & (user.user_type == "System User"))
-		.where(user.name.notin(["Administrator", "Guest"]) & role.role.isin(JARVIS_ACCESS_ROLES))
+		.where(_may_use_jarvis(user, role))
 		.where(user.name.like(like) | user.full_name.like(like))
 		.orderby(user.full_name)
 		.limit(limit)
@@ -135,6 +138,16 @@ def on_user_trash(doc, method=None) -> None:
 
 
 # -- small helpers -------------------------------------------------------------------------
+
+
+def _may_use_jarvis(user, role):
+	"""`is_linkable` as a condition on User joined to its roles."""
+	return (
+		(user.enabled == 1)
+		& (user.user_type == "System User")
+		& user.name.notin(["Administrator", "Guest"])
+		& role.role.isin(JARVIS_ACCESS_ROLES)
+	)
 
 
 def _save_and_push(save) -> None:

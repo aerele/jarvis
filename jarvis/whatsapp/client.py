@@ -3,10 +3,11 @@
 from jarvis import admin_client
 
 _MODULE = "api.whatsapp"
+_LIST_TIMEOUT_S = 15
 
 
-def _call(method: str, **body) -> dict:
-	return admin_client._post(path=admin_client._m(f"{_MODULE}.{method}"), body=body)
+def _call(method: str, *, timeout_s: int = admin_client.DEFAULT_TIMEOUT_S, **body) -> dict:
+	return admin_client._post(path=admin_client._m(f"{_MODULE}.{method}"), body=body, timeout_s=timeout_s)
 
 
 def get_status() -> dict:
@@ -57,7 +58,8 @@ def send_template(**body) -> dict:
 
 def set_allowed_senders(numbers: list[str]) -> dict:
 	"""Replace the whole list of numbers whose messages admin may keep for this site."""
-	return _call("set_allowed_senders", numbers=numbers)
+	# A manager waits for this call. When it does not answer in time, the cron sends the list again.
+	return _call("set_allowed_senders", timeout_s=_LIST_TIMEOUT_S, numbers=numbers)
 
 
 def send_text(*, idempotency_key: str, to: str, text: str) -> dict:

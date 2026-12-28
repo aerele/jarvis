@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { KeepAlive, h, ref } from "vue";
 import { mount, flushPromises } from "@vue/test-utils";
 
 /** How a user proves that the linked phone is theirs. */
@@ -122,6 +123,43 @@ describe("MyWhatsApp", () => {
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(wrapper.find("[data-code]").exists()).toBe(false);
 		expect(wrapper.text()).toContain("Your code has expired");
+	});
+
+	it("says when it cannot check, and stops at the end of the code", async () => {
+		await open(info("none"));
+		api.whatsappCreateCode.mockResolvedValue({ code: "012345", valid_minutes: 1 });
+		await button(wrapper, "Get code").trigger("click");
+		await flushPromises();
+		api.whatsappMyNumbers.mockRejectedValue(new Error("down"));
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(wrapper.text()).toContain("Could not check for your message.");
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(wrapper.find("[data-code]").exists()).toBe(false);
+		expect(wrapper.text()).toContain("Your code has expired");
+		const calls = api.whatsappMyNumbers.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(api.whatsappMyNumbers.mock.calls.length).toBe(calls);
+	});
+
+	it("tells a verified user when the business number is gone", async () => {
+		await open(info("verified", { business_number: "" }));
+		expect(wrapper.text()).toContain("has not connected its WhatsApp number yet");
+		expect(wrapper.text()).not.toContain("Write to");
+	});
+
+	it("checks again each time the pane is shown, but only once at first", async () => {
+		api.whatsappMyNumbers.mockResolvedValue(info("none"));
+		const show = ref(true);
+		wrapper = mount({
+			render: () => h(KeepAlive, null, () => (show.value ? h(MyWhatsApp) : null)),
+		});
+		await flushPromises();
+		expect(api.whatsappMyNumbers).toHaveBeenCalledTimes(1);
+		show.value = false;
+		await flushPromises();
+		show.value = true;
+		await flushPromises();
+		expect(api.whatsappMyNumbers).toHaveBeenCalledTimes(2);
 	});
 
 	it("stops asking when the pane closes", async () => {
