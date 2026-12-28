@@ -66,7 +66,7 @@
 						label="Save changes"
 						:loading="saving"
 						:disabled="!dirty"
-						@click="save(state.enabled)"
+						@click="save()"
 					/>
 				</div>
 			</div>
