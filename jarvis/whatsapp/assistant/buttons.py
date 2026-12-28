@@ -120,7 +120,7 @@ def _is_one_draft(call: dict) -> bool:
 		return False
 	meta = frappe.get_meta(call["doctype"])
 	# Without a submit step a new record counts at once: that is not a draft.
-	return bool(meta.is_submittable) and meta.module != privacy.PAY_MODULE
+	return bool(meta.is_submittable) and not privacy.is_pay(meta.name)
 
 
 def _full_card(call: dict) -> dict | None:

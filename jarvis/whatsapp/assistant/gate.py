@@ -194,7 +194,9 @@ def _replaceable(conversation: str) -> list[str] | None:
 	reading, and one request cannot fill the board."""
 	# A request can wait while the turn before it puts up a card. That card is not its own, so
 	# the turn's start counts when there is one, not when the person wrote.
-	began = _running_turn_began(conversation) or _last_human_message(conversation)
+	began, by_person = _running_turn(conversation)
+	if not (began and by_person):
+		began = _last_human_message(conversation)
 	waiting = []
 	for row in _cards(conversation):
 		if row.status in (FAILED, CANCELLED, SUPERSEDED):
@@ -202,6 +204,8 @@ def _replaceable(conversation: str) -> list[str] | None:
 		if row.status == "Executing" or not began or row.creation >= began:
 			return None
 		if row.status == PENDING:
+			if not by_person:
+				return None  # Jarvis went on by itself: nobody asked to replace this card
 			waiting.append(row.name)
 	return waiting
 
@@ -212,14 +216,17 @@ def _cards(conversation: str) -> list:
 	return query.where((action.conversation == conversation) & (action.kind == WHATSAPP)).run(as_dict=True)
 
 
-def _running_turn_began(conversation: str):
-	"""When the turn that is calling tools made its reply row, which is before its first call."""
+def _running_turn(conversation: str) -> tuple:
+	"""``(began, by_person)`` of the turn that is calling tools. It began when it made its reply
+	row, which is before its first call. With no such turn, the messages alone decide."""
 	found = frappe.db.sql(
-		"SELECT MAX(m.creation) FROM `tabJarvis Chat Turn` t JOIN `tabJarvis Chat Message` m"
-		" ON m.name=t.assistant_message WHERE t.conversation=%(c)s AND t.state IN %(running)s",
+		"SELECT m.creation, s.origin FROM `tabJarvis Chat Turn` t"
+		" JOIN `tabJarvis Chat Message` m ON m.name=t.assistant_message"
+		" LEFT JOIN `tabJarvis Chat Message` s ON s.name=t.seed_message"
+		" WHERE t.conversation=%(c)s AND t.state IN %(running)s ORDER BY m.creation DESC LIMIT 1",
 		{"c": conversation, "running": ("dispatching", "streaming")},
 	)
-	return found[0][0] if found else None
+	return (found[0][0], found[0][1] in _HUMAN) if found else (None, True)
 
 
 def _last_human_message(conversation: str):

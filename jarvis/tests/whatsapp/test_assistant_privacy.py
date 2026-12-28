@@ -8,7 +8,7 @@ from frappe.tests import UnitTestCase
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests.whatsapp._assistant_helpers import CUSTOMER, AssistantCase
 from jarvis.tools import _secret_guard, run_report
-from jarvis.whatsapp.assistant import privacy
+from jarvis.whatsapp.assistant import buttons, privacy
 
 PHONE = "9876501234"
 CONTACT = "WA Private Contact"
@@ -149,8 +149,25 @@ class TestPayAndReports(UnitTestCase):
 			with self.subTest(doctype):
 				self.assertIn(field, _secret_guard.secret_fields(doctype))
 
+	def test_a_final_settlement_is_pay_in_any_case_and_gets_no_buttons(self):
+		if not frappe.db.exists("DocType", "Full and Final Statement"):
+			self.skipTest("HRMS is not installed")
+		for name in ("full and final statement", " FULL AND FINAL STATEMENT "):
+			with self.subTest(name):
+				self.assertTrue(_secret_guard.is_secret_doctype(name))
+		call = {"doctype": "Full and Final Statement", "values": {"employee": "x"}}
+		self.assertFalse(buttons._is_one_draft(call))
+
 	def test_identity_and_phone_fields_by_other_names(self):
-		for name in ("pan", "contact_no", "contact_number", "mobileno", "phone1", "mobile2", "license_number"):
+		for name in (
+			"pan",
+			"contact_no",
+			"contact_number",
+			"mobileno",
+			"phone1",
+			"mobile2",
+			"license_number",
+		):
 			with self.subTest(name):
 				self.assertTrue(privacy._is_private(name, "Data"))
 		for name in ("company", "expand", "panel_width", "phone_verified"):
