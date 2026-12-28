@@ -79,14 +79,14 @@
 
 			<ListView
 				v-else
-				class="!w-full !min-w-[42.5rem]"
+				class="!w-full lg:!min-w-[41rem]"
 				:columns="COLUMNS"
 				:rows="rows"
 				row-key="user"
 				:options="LIST_OPTIONS"
 			>
-				<ListHeader />
-				<PlainRows />
+				<ListHeader class="max-lg:hidden" />
+				<PlainRows stacked />
 				<template #cell="{ column, row }">
 					<!-- Focus rings are inset: list cells clip what sticks out. -->
 					<button
@@ -163,7 +163,8 @@
 					</div>
 
 					<div v-else class="truncate text-xs text-ink-gray-5">
-						{{ row.u.last_usage_at ? timeAgo(row.u.last_usage_at) : "-" }}
+						<span class="lg:hidden">Last activity </span
+						>{{ row.u.last_usage_at ? timeAgo(row.u.last_usage_at) : "-" }}
 					</div>
 				</template>
 			</ListView>
@@ -214,10 +215,11 @@ defineProps({
 const emit = defineEmits(["sync-error"]);
 
 // ListView grows to its longest text by default. The classes on it make it fill the page
-// instead, and scroll sideways only below the sum of these minimum widths.
+// instead, and scroll sideways only below the sum of these minimum widths. Without room for
+// them (below 1024px) the rows are stacked.
 const COLUMNS = [
 	{ label: "User", key: "user", width: "minmax(8rem, 1.2fr)" },
-	{ label: "Tokens spent", key: "spent", width: "minmax(15rem, 1.8fr)" },
+	{ label: "Tokens spent", key: "spent", width: "minmax(13.5rem, 1.8fr)" },
 	{ label: "Token cap", key: "cap", width: "minmax(10rem, 1fr)" },
 	{ label: "Last activity", key: "last", width: "minmax(5.5rem, 0.6fr)" },
 ];

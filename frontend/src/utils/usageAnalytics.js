@@ -77,6 +77,19 @@ const PROVIDER_COLORS = {
 	other: "#94A3B8",
 };
 
+// Lighter shades of the colours that are hard to see on a dark background.
+const PROVIDER_COLORS_DARK = {
+	google: "#A78BCB",
+	xai: "#818CF8",
+	openrouter: "#8BA0C0",
+	ollama: "#CBD5E1",
+	openai_compat: "#A78BFA",
+	azure_openai: "#4CA6EE",
+	fireworks: "#C084FC",
+	cohere: "#7FB89F",
+	perplexity: "#3DB3C2",
+};
+
 const EXTRA_SERIES_COLORS = ["#2490EF", "#38B2AC", "#F6AD55", "#ED64A6", "#9F7AEA"];
 
 export function normalizeProviderKey(provider) {
@@ -115,7 +128,7 @@ export function usageProviderName(provider) {
 	return PROVIDER_NAMES[raw] || PROVIDER_NAMES[normalizeProviderKey(raw)] || provider || "Other";
 }
 
-export function usageSeriesColors(providers) {
+export function usageSeriesColors(providers, dark = false) {
 	const seen = [];
 	for (const p of providers || []) {
 		const norm = normalizeProviderKey(p);
@@ -127,7 +140,12 @@ export function usageSeriesColors(providers) {
 	);
 	return (provider) => {
 		const norm = normalizeProviderKey(provider);
-		return PROVIDER_COLORS[norm] || map.get(norm) || PROVIDER_COLORS.other;
+		return (
+			(dark && PROVIDER_COLORS_DARK[norm]) ||
+			PROVIDER_COLORS[norm] ||
+			map.get(norm) ||
+			PROVIDER_COLORS.other
+		);
 	};
 }
 
@@ -296,25 +314,10 @@ export function usageBucketRows(rows, series, bucket) {
 
 // ---- Subscription plan limits & capacity thresholds -----------------------
 
-export const PLAN_LIMIT_WINDOWS = [
+const PLAN_LIMIT_WINDOWS = [
 	{ key: "five_hour", label: "5-hour limit" },
-	{ key: "daily", label: "Daily limit" },
 	{ key: "weekly", label: "Weekly limit" },
-	{ key: "monthly", label: "Monthly limit" },
-	{ key: "seven_day_sonnet", label: "Sonnet weekly limit" },
-	{ key: "seven_day_opus", label: "Opus weekly limit" },
 ];
-
-const WINDOW_LABELS = Object.fromEntries(PLAN_LIMIT_WINDOWS.map((w) => [w.key, w.label]));
-
-export function planLimitPct(value) {
-	if (value === null || value === undefined || value === "" || typeof value === "boolean") {
-		return 0;
-	}
-	const n = Number(value);
-	if (!Number.isFinite(n)) return 0;
-	return Math.round(Math.min(100, Math.max(0, n)));
-}
 
 export function planLimitRawPct(value) {
 	if (value === null || value === undefined || value === "" || typeof value === "boolean") {
@@ -387,60 +390,22 @@ export function capacityStatusLabel(status) {
 
 export function normalizeSubscriptionWindows(providerRow) {
 	if (!providerRow || typeof providerRow !== "object") return [];
-	if (Array.isArray(providerRow.normalizedWindows) && providerRow.normalizedWindows.length) {
-		return providerRow.normalizedWindows
-			.filter((w) => w && typeof w === "object" && planLimitRawPct(w.usedPercent) !== null)
-			.map((w) => {
-				const rawUsed = Math.max(0, Math.min(100, Number(w.usedPercent)));
-				const rem = planLimitRemainingPct(rawUsed, w.remainingPercent);
-				const status = capacityStatus(rawUsed);
-				return {
-					key: String(w.id || "window"),
-					label:
-						w.label ||
-						WINDOW_LABELS[w.id] ||
-						String(w.id || "Limit").replace(/_/g, " "),
-					usedRaw: rawUsed,
-					pct: planLimitPct(rawUsed),
-					remainingPct: rem,
-					resetsAt: w.resetsAt || null,
-					reset: planLimitReset(w.resetsAt),
-					status,
-					statusLabel: capacityStatusLabel(status),
-					durationSeconds: w.durationSeconds || null,
-					scope: w.scope || "account",
-					model: w.model || null,
-				};
-			});
-	}
-	const windowsObj =
-		providerRow.windows && typeof providerRow.windows === "object" ? providerRow.windows : {};
-	const knownKeys = PLAN_LIMIT_WINDOWS.map((w) => w.key).filter((k) => k in windowsObj);
-	const extraKeys = Object.keys(windowsObj).filter((k) => !knownKeys.includes(k));
-	return [...knownKeys, ...extraKeys]
-		.map((key) => {
-			const w = windowsObj[key];
-			if (!w || typeof w !== "object") return null;
-			const rawUsed = planLimitRawPct(w.used_pct);
-			if (rawUsed === null) return null;
-			const rem = planLimitRemainingPct(rawUsed, w.remaining_pct);
-			const status = capacityStatus(rawUsed);
-			return {
-				key,
-				label: w.label || WINDOW_LABELS[key] || key.replace(/_/g, " "),
-				usedRaw: rawUsed,
-				pct: planLimitPct(rawUsed),
-				remainingPct: rem,
-				resetsAt: w.resets_at || null,
-				reset: planLimitReset(w.resets_at),
-				status,
-				statusLabel: capacityStatusLabel(status),
-				durationSeconds: w.duration_seconds || null,
-				scope: w.scope || "account",
-				model: w.model || null,
-			};
-		})
-		.filter(Boolean);
+	return PLAN_LIMIT_WINDOWS.map(({ key, label }) => {
+		const w = providerRow.windows?.[key];
+		const usedRaw = planLimitRawPct(w?.used_pct);
+		if (usedRaw === null) return null;
+		const status = capacityStatus(usedRaw);
+		return {
+			key,
+			label,
+			usedRaw,
+			remainingPct: planLimitRemainingPct(usedRaw, w.remaining_pct),
+			resetsAt: w.resets_at || null,
+			reset: planLimitReset(w.resets_at),
+			status,
+			statusLabel: capacityStatusLabel(status),
+		};
+	}).filter(Boolean);
 }
 
 export function usageCurrencyAmount(value, currency = "USD") {

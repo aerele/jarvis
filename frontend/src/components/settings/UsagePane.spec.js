@@ -251,40 +251,17 @@ describe("UsagePane permissions", () => {
 	});
 });
 
-describe("UsagePane, this chat context", () => {
-	// This row lives in its own unbadged "Context" section, independent of the
-	// "Measured usage" block below it - it must show even when there are no
-	// account-wide measured totals yet (measured.total_tokens is 0, hasMeasured
-	// false), as long as this chat's own context reading is fresh.
-	it("shows context in use for this chat when measured", async () => {
+describe("Current limits box", () => {
+	it("is not there when no limit is set, and says nothing about this chat", async () => {
 		api.getUsage.mockResolvedValue({
 			chat_tokens: 999,
-			measured: { total_tokens: 500000, month_tokens: 100000 },
+			budget_monthly: 0,
+			measured: { total_tokens: 500000, month_tokens: 100000, monthly_token_limit: 0 },
 			context: { used: 42000, capacity: 200000, fresh: true },
 		});
-		const w = await mountAs({ isSM: false, isAdmin: false });
-		expect(w.text()).toContain("42k of 200k context in use");
-	});
-
-	it("shows the row even with no measured totals yet, when this chat's context is fresh", async () => {
-		api.getUsage.mockResolvedValue({
-			chat_tokens: 999,
-			measured: { total_tokens: 0, month_tokens: 0 },
-			context: { used: 42000, capacity: 200000, fresh: true },
-		});
-		const w = await mountAs({ isSM: false, isAdmin: false });
-		expect(w.text()).toContain("42k of 200k context in use");
-		expect(w.text()).not.toContain("Measured usage");
-	});
-
-	it("falls back to not measured", async () => {
-		api.getUsage.mockResolvedValue({
-			chat_tokens: 999,
-			measured: { total_tokens: 500000, month_tokens: 100000 },
-			context: { used: 0, capacity: 0, fresh: false },
-		});
-		const w = await mountAs({ isSM: false, isAdmin: false });
-		expect(w.text()).toContain("Not measured yet");
+		const w = await mountAs();
+		expect(w.find('[aria-label="Current limits"]').exists()).toBe(false);
+		expect(w.text()).not.toContain("This chat");
 	});
 });
 
@@ -446,7 +423,7 @@ describe("UsagePane, usage analytics dashboard", () => {
 		expect(text).not.toContain("Breakdown");
 		expect(text).toContain("Tokens");
 		expect(text).toContain("5.19m");
-		expect(text).toContain("80.96m reused in cache");
+		expect(w.text()).toContain("80.96m tokens again from earlier");
 		expect(w.find('[data-testid="usage-section-toggle"]').exists()).toBe(false);
 		expect(w.find('select[aria-label="Filter by agent"]').exists()).toBe(false);
 	});
@@ -481,9 +458,7 @@ describe("UsagePane, usage analytics dashboard", () => {
 		arrange();
 		api.getUsageDashboard.mockResolvedValue(subscriptionOnlyResp());
 		const w = await mountAs();
-		expect(w.get('[data-testid="plan-limits-note"]').text()).toBe(
-			"Plan limits are not available right now."
-		);
+		expect(w.find('[data-testid="plan-limits-error"]').exists()).toBe(true);
 		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(0);
 		expect(w.get('[aria-label="Usage summary"]').text()).toContain("5.19m");
 	});
@@ -1312,43 +1287,38 @@ describe("UsagePane Phase 2: universal providers, API credits, capacity & auto r
 		expect(api.getProviderBalances).toHaveBeenCalledTimes(1);
 	});
 
-	it("shows extended subscription windows, active-account scope, and threshold indicators without rounding 99.6% to exhausted", async () => {
+	it("shows both windows, how many accounts there are, and threshold indicators without rounding 99.6% to exhausted", async () => {
 		api.getSubscriptionUsage.mockResolvedValue({
 			providers: [
 				{
 					provider: "anthropic",
 					plan: "Max",
-					accountScope: "active_account",
 					accountCountConfigured: 2,
-					normalizedWindows: [
-						{
-							id: "five_hour",
-							label: "5-hour limit",
-							usedPercent: 99.6,
-							remainingPercent: 0.4,
-							resetsAt: new Date(Date.now() + 3600_000).toISOString(),
+					windows: {
+						weekly: {
+							used_pct: 85.0,
+							remaining_pct: 15.0,
+							resets_at: new Date(Date.now() + 86400_000 * 3).toISOString(),
 						},
-						{
-							id: "seven_day_sonnet",
-							label: "Sonnet weekly limit",
-							usedPercent: 85.0,
-							remainingPercent: 15.0,
-							resetsAt: new Date(Date.now() + 86400_000 * 3).toISOString(),
+						five_hour: {
+							used_pct: 99.6,
+							remaining_pct: 0.4,
+							resets_at: new Date(Date.now() + 3600_000).toISOString(),
 						},
-					],
+					},
 				},
 			],
 		});
 
 		const w = await mountAs();
-		expect(w.text()).toContain("Active account");
+		expect(w.text()).toContain("1 of 2 accounts");
 		const limits = w.findAll('[data-testid="plan-limit"]');
 		expect(limits).toHaveLength(2);
 		expect(limits[0].text()).toContain("0.4% remaining");
 		expect(limits[0].text()).toContain("99.6% used · Nearly used");
 		expect(limits[0].text()).not.toContain("Limit reached");
 		expect(limits[0].find('[class*="bg-surface-red-5"]').exists()).toBe(true);
-		expect(limits[1].text()).toContain("Sonnet weekly limit");
+		expect(limits[1].text()).toContain("Weekly limit");
 		expect(limits[1].text()).toContain("15% remaining");
 		expect(limits[1].find('[class*="bg-surface-amber-3"]').exists()).toBe(true);
 	});
@@ -2040,7 +2010,7 @@ describe("UsagePane Phase 2.1: subscription freshness & failed balance recovery"
 });
 
 describe("UsagePane Phase 3: token accounting & external cost reporting", () => {
-	it("shows cached reuse, estimated output notes, and token usage without Estimated API cost", async () => {
+	it("explains re-read tokens in plain words, shows estimated output notes, and token usage without Estimated API cost", async () => {
 		api.getUsageDashboard.mockResolvedValue({
 			period: "30d",
 			scope: "me",
@@ -2094,7 +2064,10 @@ describe("UsagePane Phase 3: token accounting & external cost reporting", () => 
 		const w = await mountAs();
 		const summary = w.get('[aria-label="Usage summary"]').text();
 		expect(summary).toContain("900k");
-		expect(summary).toContain("400k reused in cache");
+		expect(summary).not.toMatch(/cache|background/i);
+		expect(w.get("details").text().replace(/\s+/g, " ")).toContain(
+			"The AI also read 400k tokens again from earlier messages."
+		);
 		expect(summary).toContain("Some output tokens are estimated");
 		expect(summary).not.toContain("Estimated API cost");
 		expect(summary).not.toContain("US$4.25");
@@ -2188,13 +2161,13 @@ describe("Usage history and current capacity", () => {
 });
 
 describe("Usage capacity accessibility", () => {
-	it("identifies each subscription account and retains its own update time", async () => {
+	it("names each plan's limits and keeps its own update time", async () => {
 		const times = ["2026-12-01T10:00:00Z", "2026-12-01T11:00:00Z"];
 		api.getSubscriptionUsage.mockResolvedValue({
 			providers: times.map((updatedAt, i) => ({
 				...planLimitsResp().providers[0],
-				accountLabel: ["Finance", "Engineering"][i],
-				accountId: "opaque" + i,
+				provider: ["anthropic", "openai"][i],
+				accountCountConfigured: 1,
 				updatedAt,
 			})),
 		});
@@ -2203,9 +2176,10 @@ describe("Usage capacity accessibility", () => {
 		expect(rows).toHaveLength(2);
 		for (const [i, row] of rows.entries()) {
 			expect(row.get("time").attributes("datetime")).toBe(times[i]);
-			expect(row.get('[role="progressbar"]').attributes("aria-label")).toContain(
-				["Finance", "Engineering"][i]
+			expect(row.get('[role="progressbar"]').attributes("aria-label")).toBe(
+				["Claude 5-hour limit", "OpenAI 5-hour limit"][i]
 			);
+			expect(row.text()).not.toContain("accounts");
 		}
 	});
 });
@@ -2443,9 +2417,30 @@ describe("Plan limits read in the background", () => {
 		const w = await mountAs();
 		await pass(10 * 60_000);
 		expect(api.getSubscriptionUsage).toHaveBeenCalledTimes(5);
-		expect(w.get('[data-testid="plan-limits-note"]').text()).toBe(
-			"Plan limits are not available right now."
+		expect(w.find('[data-testid="plan-limits-note"]').exists()).toBe(false);
+		expect(w.get('[data-testid="plan-limits-error"]').text()).toContain(
+			"Plan limits are not available"
 		);
+	});
+
+	it("only a click asks the provider again right after a failure", async () => {
+		api.getUsageDashboard.mockResolvedValue(connected());
+		api.getSubscriptionUsage.mockResolvedValue({ providers: [], refreshing: false });
+		const w = await mountAs();
+		expect(api.getSubscriptionUsage).toHaveBeenLastCalledWith({ retry: false });
+
+		api.getSubscriptionUsage.mockResolvedValueOnce({ providers: [], refreshing: true });
+		const error = w.get('[data-testid="plan-limits-error"]');
+		await error.get('button[aria-label="Retry"]').trigger("click");
+		await flushPromises();
+		expect(api.getSubscriptionUsage).toHaveBeenLastCalledWith({ retry: true });
+		expect(w.find('[data-testid="plan-limits-error"]').exists()).toBe(false);
+		expect(w.get('[data-testid="plan-limits-note"]').text()).toBe("Checking plan limits…");
+
+		api.getSubscriptionUsage.mockResolvedValue({ ...planLimitsResp(), refreshing: false });
+		await pass(2_000);
+		expect(api.getSubscriptionUsage).toHaveBeenLastCalledWith({ retry: false });
+		expect(w.findAll('[data-testid="plan-limit"]')).toHaveLength(2);
 	});
 
 	it("keeps the bars on screen while a newer reading is on its way", async () => {
@@ -2536,23 +2531,26 @@ describe("each part of the page says when it is still loading", () => {
 		expect(note(w, "usage-loading").exists()).toBe(true);
 	});
 
-	it("plan limits that fail leave the message without a spinner", async () => {
+	it("plan limits that fail leave a message to retry, without a spinner", async () => {
 		api.getUsageDashboard.mockResolvedValue({
 			...sampleDashboardResp(),
 			subscriptionProviders: ["anthropic"],
 		});
 		api.getSubscriptionUsage.mockRejectedValue(new Error("down"));
 		const w = await mountAs();
-		expect(note(w, "plan-limits-note").text()).toContain("not available right now");
+		expect(note(w, "plan-limits-error").text()).toContain("Plan limits are not available");
+		expect(note(w, "plan-limits-error").find('button[aria-label="Retry"]').exists()).toBe(
+			true
+		);
 		expect(w.find(".jv-spin").exists()).toBe(false);
 	});
 
 	it.each([
-		["credit", (d) => d.resolve(credit([row()])), true],
-		["an empty answer", (d) => d.resolve(credit([])), false],
-		["no permission", (d) => d.resolve({ authorized: false, providers: [] }), false],
-		["a failure", (d) => d.reject(new Error("down")), false],
-	])("API credit: the note goes away on %s", async (_name, answer, hasRow) => {
+		["credit", (d) => d.resolve(credit([row()])), true, false],
+		["an empty answer", (d) => d.resolve(credit([])), false, false],
+		["no permission", (d) => d.resolve({ authorized: false, providers: [] }), false, false],
+		["a failure", (d) => d.reject(new Error("down")), false, true],
+	])("API credit: the note goes away on %s", async (_name, answer, hasRow, hasError) => {
 		const balances = createDeferred();
 		api.getUsageDashboard.mockResolvedValue(apiKeysOnly());
 		api.getSubscriptionUsage.mockResolvedValue({ providers: [], refreshing: false });
@@ -2566,6 +2564,7 @@ describe("each part of the page says when it is still loading", () => {
 		expect(note(w, "api-credit-note").exists()).toBe(false);
 		expect(w.find(".jv-spin").exists()).toBe(false);
 		expect(w.find('[data-testid="api-credit-row"]').exists()).toBe(hasRow);
+		expect(note(w, "api-credit-error").exists()).toBe(hasError);
 	});
 
 	it("API credit: a provider that does not answer leaves a message, not an empty box", async () => {
@@ -2574,14 +2573,15 @@ describe("each part of the page says when it is still loading", () => {
 		api.getSubscriptionUsage.mockResolvedValue({ providers: [], refreshing: false });
 		api.getProviderBalances.mockResolvedValue(credit([silent]));
 		const w = await mountAs({ isAdmin: true });
-		expect(note(w, "api-credit-note").text()).toBe("API credit is not available right now.");
+		expect(note(w, "api-credit-error").text()).toContain("API credit is not available");
 		expect(w.find(".jv-spin").exists()).toBe(false);
 
 		// Next to a provider that did answer there is no need for it.
 		api.getProviderBalances.mockResolvedValue(credit([silent, { ...row(), accountId: "b" }]));
-		await w.get('button[aria-label="Refresh usage"]').trigger("click");
+		await note(w, "api-credit-error").get('button[aria-label="Retry"]').trigger("click");
 		await flushPromises();
-		expect(note(w, "api-credit-note").exists()).toBe(false);
+		expect(api.getProviderBalances).toHaveBeenLastCalledWith({ retry: true });
+		expect(note(w, "api-credit-error").exists()).toBe(false);
 		expect(w.findAll('[data-testid="api-credit-row"]')).toHaveLength(1);
 	});
 
@@ -2592,6 +2592,95 @@ describe("each part of the page says when it is still loading", () => {
 		});
 		const w = await mountAs({ isAdmin: false });
 		expect(note(w, "api-credit-note").exists()).toBe(false);
+	});
+});
+
+describe("API credit read in the background", () => {
+	beforeEach(() => vi.useFakeTimers({ now: new Date("2026-12-20T10:00:00Z") }));
+	afterEach(() => vi.useRealTimers());
+
+	const pass = async (ms) => {
+		await vi.advanceTimersByTimeAsync(ms);
+		await flushPromises();
+	};
+	const answer = (remaining, refreshing) => ({
+		authorized: true,
+		hasBalanceProviders: true,
+		cacheTtlSeconds: 180,
+		updatedAt: new Date().toISOString(),
+		refreshing,
+		providers:
+			remaining === null
+				? []
+				: [
+						{
+							provider: "deepseek",
+							accountId: "a",
+							status: "available",
+							updatedAt: new Date().toISOString(),
+							balances: [{ currency: "USD", remaining }],
+						},
+				  ],
+	});
+	const rows = (w) => w.findAll('[data-testid="api-credit-row"]');
+	beforeEach(() =>
+		api.getUsageDashboard.mockResolvedValue({
+			...sampleDashboardResp(),
+			subscriptionProviders: [],
+			apiKeyProviders: ["deepseek"],
+			apiBalanceProviders: ["deepseek"],
+		})
+	);
+
+	it("asks again until the first reading arrives", async () => {
+		api.getProviderBalances.mockResolvedValueOnce(answer(null, true));
+		const w = await mountAs({ isAdmin: true });
+		expect(w.get('[data-testid="api-credit-note"]').text()).toBe("Checking API credit…");
+		api.getProviderBalances.mockResolvedValue(answer(12.5, false));
+		await pass(2_000);
+		expect(rows(w)[0].text()).toContain("12.50");
+		expect(api.getProviderBalances).toHaveBeenCalledTimes(2);
+		await pass(60_000);
+		expect(api.getProviderBalances).toHaveBeenCalledTimes(2);
+	});
+
+	it("stops asking after four more tries and then offers Retry", async () => {
+		api.getProviderBalances.mockResolvedValue(answer(null, true));
+		const w = await mountAs({ isAdmin: true });
+		await pass(10 * 60_000);
+		expect(api.getProviderBalances).toHaveBeenCalledTimes(5);
+		expect(w.find('[data-testid="api-credit-error"]').exists()).toBe(true);
+	});
+
+	it("keeps the amounts on screen while newer ones are on their way", async () => {
+		api.getProviderBalances.mockResolvedValueOnce(answer(12.5, false));
+		const w = await mountAs({ isAdmin: true });
+		api.getProviderBalances.mockResolvedValueOnce(answer(null, true));
+		await w.get('button[aria-label="Refresh usage"]').trigger("click");
+		await flushPromises();
+		expect(rows(w)[0].text()).toContain("12.50");
+		api.getProviderBalances.mockResolvedValue(answer(9.5, false));
+		await pass(2_000);
+		expect(rows(w)).toHaveLength(1);
+		expect(rows(w)[0].text()).toContain("9.50");
+	});
+
+	it("stops asking when the page is left, and drops an old account's answer", async () => {
+		api.getProviderBalances.mockResolvedValue(answer(null, true));
+		const w = await mountAs({ isAdmin: true });
+		api.getProviderBalances.mockResolvedValue(answer(null, false));
+		shellStore.current.llmConfigVersion++;
+		await flushPromises();
+		expect(api.getProviderBalances).toHaveBeenCalledTimes(2);
+		await pass(60_000);
+		expect(api.getProviderBalances).toHaveBeenCalledTimes(2);
+
+		api.getProviderBalances.mockResolvedValue(answer(null, true));
+		await w.get('button[aria-label="Refresh usage"]').trigger("click");
+		await flushPromises();
+		w.unmount();
+		await pass(60_000);
+		expect(api.getProviderBalances).toHaveBeenCalledTimes(3);
 	});
 });
 

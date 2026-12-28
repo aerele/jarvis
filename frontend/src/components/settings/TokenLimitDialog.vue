@@ -6,7 +6,7 @@
 		@after-leave="$emit('after-leave')"
 	>
 		<template #body-content>
-			<div class="flex flex-col gap-4">
+			<div class="flex flex-col gap-4" data-dialog-level="3">
 				<div class="flex flex-col gap-1.5">
 					<span class="text-xs font-medium text-ink-gray-6">Quick presets</span>
 					<div
