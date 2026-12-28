@@ -83,7 +83,11 @@ class PlanLimitsCase(FrappeTestCase):
 		self.connect(model("anthropic"))
 		get_doc = frappe.get_cached_doc
 		fake = lambda *a, **kw: self.settings if a == ("Jarvis Settings",) else get_doc(*a, **kw)  # noqa: E731
-		for p in (patch("frappe.get_cached_doc", side_effect=fake), patch("frappe.log_error")):
+		for p in (
+			patch("frappe.get_cached_doc", side_effect=fake),
+			patch.object(su, "has_jarvis_admin_access", return_value=True),
+			patch("frappe.log_error"),
+		):
 			started = p.start()
 			self.addCleanup(p.stop)
 		self.log_error = started
@@ -104,7 +108,7 @@ class PlanLimitsCase(FrappeTestCase):
 
 	def read(self, **kw) -> dict:
 		"""``{provider: {window: used_pct}}`` as the page gets it."""
-		self.out = su.read_plan_usage(**kw)
+		self.out = su.read_plan_usage("admin@example.test", **kw)
 		return {
 			p["provider"]: {k: w["used_pct"] for k, w in p["windows"].items()} for p in self.out["providers"]
 		}
@@ -114,6 +118,14 @@ class PlanLimitsCase(FrappeTestCase):
 
 
 class TestReadPlanUsage(PlanLimitsCase):
+	def test_members_get_nothing_about_the_plan(self):
+		self.job(answer(provider_row()))
+		with patch.object(su, "has_jarvis_admin_access", return_value=False):
+			self.assertEqual(self.read(retry=True), {})
+		self.assertFalse(self.out["authorized"])
+		self.assertFalse(self.out["refreshing"])
+		self.enqueue.assert_not_called()
+
 	def test_page_opens_never_decrypt_or_call_anyone(self):
 		with patch(POST) as call:
 			self.assertEqual(self.read(), {})

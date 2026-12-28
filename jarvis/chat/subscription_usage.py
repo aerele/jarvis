@@ -9,7 +9,7 @@ Both provider endpoints are unofficial and may stop answering. The page then say
 limits are not available; the reason goes to the Error Log, at most once an hour, and the
 failed read is kept for two minutes so page opens do not repeat it.
 
-The answer is the same for every user of the workspace (one container, one sign-in).
+The plan belongs to the workspace (one container, one sign-in), so only admins see it.
 """
 
 import math
@@ -26,6 +26,7 @@ from jarvis.chat.usage_limits_cache import (
 	read_or_queue,
 	settings_and_key,
 )
+from jarvis.permissions import has_jarvis_admin_access
 
 # What the fleet agent can read, and the admin passes on.
 PLAN_LIMIT_PROVIDERS = ("anthropic", "openai")
@@ -36,10 +37,17 @@ CACHE_TTL_S = 300
 FAILED_TTL_S = 120
 
 
-def read_plan_usage(*, retry: bool = False) -> dict:
+def read_plan_usage(user: str, *, retry: bool = False) -> dict:
 	"""The plan limits already in the cache, without waiting for the provider or reading a
 	sign-in. ``refreshing`` is true when a job is reading newer ones: ask again shortly."""
-	out = {"providers": [], "refreshing": False, "cacheTtlSeconds": CACHE_TTL_S}
+	out = {
+		"providers": [],
+		"authorized": has_jarvis_admin_access(user),
+		"refreshing": False,
+		"cacheTtlSeconds": CACHE_TTL_S,
+	}
+	if not out["authorized"]:
+		return out
 	settings, key = settings_and_key(READING)
 	if not _may_have_subscription(settings):
 		return out
