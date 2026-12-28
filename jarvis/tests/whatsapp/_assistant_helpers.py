@@ -177,6 +177,23 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 		frappe.db.commit()
 		return doc.name
 
+	def turn(self, conversation, seed, reply=None, state="finalizing") -> str:
+		"""The row of one turn. Returns its run id."""
+		doc = frappe.get_doc(
+			{
+				"doctype": "Jarvis Chat Turn",
+				"run_id": frappe.generate_hash(length=12),
+				"conversation": conversation,
+				"seed_message": seed,
+				"assistant_message": reply,
+				"relay_target_id": "test",
+				"state": state,
+			}
+		).insert(ignore_permissions=True)
+		self.addCleanup(frappe.db.delete, "Jarvis Chat Turn", {"name": doc.name})
+		frappe.db.commit()
+		return doc.run_id
+
 	def tool(self, conversation, tool, args, user=OWNER) -> dict:
 		"""The model's call, through the real gate."""
 		with as_user(user):

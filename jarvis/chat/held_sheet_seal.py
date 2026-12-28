@@ -103,7 +103,7 @@ def after_turn(conversation: str, run_id: str | None = None, *, legacy: bool = F
 	"""``seal_turn`` for turn ends that bypass settlement (the errored paths, the
 	pump-off completion and recovery). Best-effort: logged, never raised. The end of a
 	turn in a WhatsApp chat needs the same places."""
-	_end_whatsapp_turn(conversation)
+	_end_whatsapp_turn(conversation, run_id)
 	try:
 		seal_turn(conversation, run_id, legacy=legacy)
 	except Exception:
@@ -115,11 +115,11 @@ def after_turn(conversation: str, run_id: str | None = None, *, legacy: bool = F
 		frappe.db.commit()
 
 
-def _end_whatsapp_turn(conversation: str) -> None:
+def _end_whatsapp_turn(conversation: str, run_id: str | None = None) -> None:
 	from jarvis.whatsapp.assistant import chat, turn_end
 
 	try:
-		turn_end.on_turn_end(conversation)
+		turn_end.on_turn_end(conversation, run_id)
 	except Exception:
 		frappe.db.rollback()
 		chat.log("whatsapp assistant: turn end failed")

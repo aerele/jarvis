@@ -159,6 +159,16 @@ class TestOneDraftPerRequest(AssistantCase):
 		self.assertEqual(out["error"]["code"], "ConfirmationPendingError")
 		self.assertEqual(self.cards(self.conv), [self.first])
 
+	def test_a_request_that_waited_behind_the_card_gets_its_own(self):
+		"""It was written before the first turn put up its card, so no message is newer than
+		the card. Its own turn started after the card."""
+		request = frappe.db.get_value(chat.MSG, {"conversation": self.conv, "seq": 1}, "name")
+		reply = self.say(self.conv, "", role="assistant", streaming=1)
+		self.turn(self.conv, request, reply, state="streaming")
+		second = self.propose(self.conv, draft_args("Quotation"))
+		self.assertEqual(frappe.db.get_value(PA, self.first, "status"), "Superseded")
+		self.assertEqual(self.cards(self.conv, "Pending"), [second])
+
 	def test_the_user_can_ask_for_a_change(self):
 		self.say(self.conv, "make it a quotation")
 		second = self.propose(self.conv, draft_args("Quotation"))
