@@ -452,6 +452,10 @@
     "code": "subscription-expired"
   },
   {
+    "error": "sessions.patch rejected: INVALID_REQUEST: A runtime is not available for anthropic/claude-sonnet-5-5: sign-in needed. If Claude Code is signed out, run claude auth login on the Gateway host, or choose another model.",
+    "code": "subscription-expired"
+  },
+  {
     "error": "Failed to authenticate: invalid authentication credentials",
     "code": "authentication"
   },
