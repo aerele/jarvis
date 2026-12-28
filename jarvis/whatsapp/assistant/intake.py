@@ -1,7 +1,7 @@
 """From stored WhatsApp messages to a chat.
 
-After every pull, each sender with New messages gets one job. The job waits a
-moment, so several forwards and "Priya, draft this" become ONE request, then sends it to a
+After every pull, each sender with New messages gets one job. It looks again until the
+sender is quiet, so several forwards and "Priya, draft this" become ONE request, then sends it to a
 chat: the one the person is in, or a new one. The messages turn Handled in the transaction
 that saves the chat message, so each one is sent at most once, whatever runs twice or dies
 half way.
@@ -26,7 +26,8 @@ CONTINUE_MIN = 6 * 60
 NO_NAME_MIN = 10
 SETTLE_S = 10
 MAX_WAIT_S = 30
-LOCK_WAIT_S = 60
+LOCK_WAIT_S = 5
+STEP_S = 2  # the longest a worker is held just to wait
 MAX_REQUESTS_PER_HOUR = 30
 MAX_ATTEMPTS = 5
 _MAX_ROWS = 200
@@ -37,28 +38,40 @@ def queue_waiting() -> None:
 	"""One job per sender with New messages, unless one still waits to start."""
 	taps.queue_waiting()
 	for number in _waiting_senders():
-		method = "jarvis.whatsapp.assistant.intake.handle_sender"
-		# short, as chat: every cron job of the bench runs on default, and a person waits here.
-		queue.enqueue_once(_mark(number), method, queue="short", number=number)
+		_queue(number)
 
 
 def handle_sender(number: str) -> None:
+	"""One look. Chat runs on the same workers, so a sender who is still writing is not waited
+	for here: the job goes to the back of the queue and looks again."""
 	queue.started(_mark(number))
-	# A job that runs now may have read before the newest message, so this one waits its turn.
 	with redis_lock(_lock_name(number), timeout_s=240, blocking_timeout_s=LOCK_WAIT_S) as got:
-		if not got:
-			return  # the next minute takes these messages
-		_settle(number)
-		rows = _new_rows(number)
-		user = usable_user(number)
-		if not user:
-			return _ignore(rows)
-		_ignore([r for r in rows if r.user != user])  # the number was linked to someone else
-		rows = [r for r in rows if r.user == user]
-		requests, rest = split(rows, names.assistant_names())
-		for request in requests:
-			_handle(number, user, request)
-		_leftovers(number, user, rest)
+		ready = got and _settled(number)
+		if ready:
+			_handle_all(number)
+	if not ready:
+		time.sleep(STEP_S)
+		_queue(number)
+
+
+def _queue(number: str) -> None:
+	# short, as chat: every cron job of the bench runs on default, and a person waits here.
+	queue.enqueue_once(
+		_mark(number), "jarvis.whatsapp.assistant.intake.handle_sender", queue="short", number=number
+	)
+
+
+def _handle_all(number: str) -> None:
+	rows = _new_rows(number)
+	user = usable_user(number)
+	if not user:
+		return _ignore(rows)
+	_ignore([r for r in rows if r.user != user])  # the number was linked to someone else
+	rows = [r for r in rows if r.user == user]
+	requests, rest = split(rows, names.assistant_names())
+	for request in requests:
+		_handle(number, user, request)
+	_leftovers(number, user, rest)
 
 
 def split(rows: list, wanted: list[str]) -> tuple[list[list], list]:
@@ -196,26 +209,29 @@ def _title(rows: list) -> str:
 	return " ".join(str(own).split())[:60]
 
 
-def _settle(number: str) -> None:
-	"""Wait until the sender has been quiet for SETTLE_S, then fetch what admin still holds."""
-	deadline = time.monotonic() + MAX_WAIT_S
-	while True:
-		_wait_quiet(number, deadline)
-		before = _newest_name(number)
-		sync.pull()
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows stored since
-		if _newest_name(number) == before or time.monotonic() >= deadline:
-			return
+def _settled(number: str) -> bool:
+	"""True once the sender has been quiet for SETTLE_S and admin holds nothing newer, or after
+	MAX_WAIT_S in all."""
+	key = f"jarvis:whatsapp:assistant_since:{number}"
+	since = frappe.cache().get_value(key)
+	if not since:
+		since = time.time()
+		frappe.cache().set_value(key, since, expires_in_sec=2 * MAX_WAIT_S)
+	late = time.time() - since >= MAX_WAIT_S
+	if not late and _quiet_s(number) < SETTLE_S:
+		return False
+	before = _newest_name(number)
+	sync.pull()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows stored since
+	if not late and _newest_name(number) != before:
+		return False
+	frappe.cache().delete_value(key)
+	return True
 
 
-def _wait_quiet(number: str, deadline: float) -> None:
-	while time.monotonic() < deadline:
-		last = frappe.db.get_value(INBOUND_DT, _waiting(number), "creation", order_by="creation desc")
-		quiet = (now_datetime() - last).total_seconds() if last else SETTLE_S
-		if quiet >= SETTLE_S:
-			return
-		time.sleep(min(SETTLE_S - quiet, max(0, deadline - time.monotonic())))
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- a fresh snapshot for the next look
+def _quiet_s(number: str) -> float:
+	last = frappe.db.get_value(INBOUND_DT, _waiting(number), "creation", order_by="creation desc")
+	return (now_datetime() - last).total_seconds() if last else SETTLE_S
 
 
 def _newest_name(number: str) -> str | None:

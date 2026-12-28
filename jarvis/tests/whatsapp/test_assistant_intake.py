@@ -82,11 +82,31 @@ class TestRequest(IntakeCase):
 		name = self.store()
 		with (
 			patch.object(intake, "LOCK_WAIT_S", 0),
+			patch.object(intake.time, "sleep"),
+			patch("frappe.enqueue") as again,
 			intake.redis_lock(intake._lock_name(NUMBER), timeout_s=30) as got,
 		):
 			self.assertTrue(got)
 			intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self.state(name)), ([], "New"))
+		self.assertEqual(again.call_count, 1)
+
+	def test_a_sender_who_still_writes_never_holds_a_worker(self):
+		"""Chat runs on the same workers. Each look is short, and the wait still ends."""
+		self.addCleanup(frappe.cache().delete_value, f"jarvis:whatsapp:assistant_since:{NUMBER}")
+		name = self.store()
+		with (
+			patch.object(intake, "SETTLE_S", 60),
+			patch.object(intake.time, "sleep") as slept,
+			patch("frappe.enqueue") as again,
+		):
+			intake.handle_sender(NUMBER)
+			self.assertEqual((self.chats(), self.state(name)), ([], "New"))
+			slept.assert_called_once_with(intake.STEP_S)
+			self.assertEqual(again.call_args.kwargs["number"], NUMBER)
+			with patch.object(intake, "MAX_WAIT_S", 0):
+				intake.handle_sender(NUMBER)
+		self.assertEqual(self.state(name), "Handled")
 
 	def test_a_message_that_arrives_while_a_job_runs_gets_its_own_job(self):
 		self.store()
