@@ -71,7 +71,7 @@ class TestCard(DecideCase):
 
 	def test_a_name_is_one_line_without_hidden_characters(self):
 		self.assertEqual(
-			card._plain("A\nB\t\u202eC\u200b \u0915\u094d\u200d\u0937"), "A B C \u0915\u094d\u200d\u0937"
+			card.one_line("A\nB\t\u202eC\u200b \u0915\u094d\u200d\u0937"), "A B C \u0915\u094d\u200d\u0937"
 		)
 		self.assertEqual(card._item_name(2, ""), "Item 2")
 

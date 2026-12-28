@@ -93,9 +93,9 @@ def _money(value, currency) -> str:
 
 
 def _reply(doctype: str, summary: dict) -> str:
-	lines = [_("Draft {0} prepared for {1}.").format(_(doctype), _plain(summary["party"]))]
+	lines = [_("Draft {0} prepared for {1}.").format(_(doctype), one_line(summary["party"]))]
 	lines += [
-		f"- {_item_name(n, i['item_code'])}: {_plain(i['qty'])} x {i['rate']}"
+		f"- {_item_name(n, i['item_code'])}: {one_line(i['qty'])} x {i['rate']}"
 		for n, i in enumerate(summary["items"][:_REPLY_ITEMS], 1)
 	]
 	more = len(summary["items"]) - _REPLY_ITEMS
@@ -110,15 +110,16 @@ def _reply(doctype: str, summary: dict) -> str:
 def _item_name(n: int, code: str) -> str:
 	"""From the Item, not from the draft: there the model can write any name it likes."""
 	name = frappe.db.get_value("Item", code, "item_name") if code else ""
-	return _plain(name or code) or _("Item {0}").format(n)
+	return one_line(name or code) or _("Item {0}").format(n)
 
 
-def _plain(text) -> str:
+def one_line(text) -> str:
 	"""One line without hidden characters. The joiners stay: Indian scripts need them."""
-	kept = (c if unicodedata.category(c) != "Cc" else " " for c in str(text or "") if _shows(c))
+	kept = (c if unicodedata.category(c) != "Cc" else " " for c in str(text or "") if shows(c))
 	line = " ".join("".join(kept).split())
 	return line if len(line) <= _MAX_NAME else line[: _MAX_NAME - 1] + "\u2026"
 
 
-def _shows(char: str) -> bool:
+def shows(char: str) -> bool:
+	"""False for a character a reader cannot see."""
 	return char in "\u200c\u200d" or unicodedata.category(char) != "Cf"

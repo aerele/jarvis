@@ -107,6 +107,9 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 		)
 		self.sender()
 		frappe.db.commit()
+		later = patch("jarvis.whatsapp.assistant.answer._later")
+		self.later = later.start()  # the answers a worker would send
+		self.addCleanup(later.stop)
 
 	def _assistant_cleanup(self):
 		frappe.db.rollback()
@@ -183,6 +186,16 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 		out = self.tool(conversation, "create_doc", args or draft_args(), user)
 		self.assertTrue(out.get("ok"), out)
 		return self.cards(conversation, "Pending")[0]
+
+	def sent_texts(self) -> list[str]:
+		"""Run the queued sends. What reached admin, in order."""
+		from jarvis.whatsapp.assistant import answer
+
+		with admin() as call:
+			for queued in self.later.call_args_list:
+				answer.deliver(*queued.args)
+		self.later.reset_mock()
+		return [c.kwargs["text"] for c in call.call_args_list if c.args[0] == "send_text"]
 
 	def cards(self, conversation, *status) -> list[str]:
 		filters = {"conversation": conversation}
