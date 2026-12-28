@@ -3906,12 +3906,12 @@ def get_usage_dashboard(period: str = "30d", scope: str = "me") -> dict:
 def get_subscription_usage(retry: bool = False) -> dict:
 	"""Plan limits (5-hour and weekly) of the workspace's Claude / ChatGPT subscriptions,
 	from the cache. ``refreshing`` is true while a job reads newer ones: ask again shortly.
-	``retry`` is the user's own Retry after a failure. Every Jarvis user may see the limits:
-	they are shared, so they tell a member why replies are slowing or stopping."""
+	``retry`` is the user's own Retry after a failure. Members get an empty list with
+	``authorized: False``: the plan belongs to the workspace, so only admins see it."""
 	require_jarvis_access()
 	from jarvis.chat.subscription_usage import read_plan_usage
 
-	return read_plan_usage(retry=bool(retry))
+	return read_plan_usage(frappe.session.user, retry=bool(retry))
 
 
 @frappe.whitelist(methods=["POST"])
