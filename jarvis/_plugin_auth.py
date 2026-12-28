@@ -71,6 +71,16 @@ _NORMAL_RATE_PREFIX = "jarvis:plugin_rl:"
 _NORMAL_RATE_PER_MINUTE = 60
 _RECOVERY_RATE_PREFIX = "jarvis:plugin_recovery_rl:"
 _RECOVERY_RATE_PER_MINUTE = 3
+# tool_call_status: the plugin polls a timed-out write every 3 s (20 a minute), and a
+# reply's parallel writes can time out together. Its own bucket, so polling never eats
+# the tool budget and a busy turn never makes a poll read as "unknown".
+_STATUS_RATE_PREFIX = "jarvis:plugin_status_rl:"
+_STATUS_RATE_PER_MINUTE = 120
+_RATE_PROFILES = {
+	"normal": (_NORMAL_RATE_PREFIX, _NORMAL_RATE_PER_MINUTE),
+	"recovery": (_RECOVERY_RATE_PREFIX, _RECOVERY_RATE_PER_MINUTE),
+	"status": (_STATUS_RATE_PREFIX, _STATUS_RATE_PER_MINUTE),
+}
 _RATE_WINDOW_S = 60
 
 # Throttle for the unsigned-reject audit row. See the module docstring.
@@ -105,7 +115,13 @@ def validate_plugin_request(body_bytes: bytes) -> str:
 	``body_bytes`` is the raw request body needed for HMAC validation -
 	only used when the optional signature headers are present.
 	"""
-	return _validate_plugin_request(body_bytes, recovery=False)
+	return _validate_plugin_request(body_bytes, profile="normal")
+
+
+def validate_tool_status_request(body_bytes: bytes) -> str:
+	"""Validate a signed ``tool_call_status`` poll: the same checks as
+	:func:`validate_plugin_request`, with its own rate bucket."""
+	return _validate_plugin_request(body_bytes, profile="status")
 
 
 def validate_private_input_recovery_request(body_bytes: bytes) -> str:
@@ -116,10 +132,10 @@ def validate_private_input_recovery_request(body_bytes: bytes) -> str:
 	call can therefore hit the ordinary tool budget and still close its own run,
 	but a recovery callback cannot become a general-purpose tool channel.
 	"""
-	return _validate_plugin_request(body_bytes, recovery=True)
+	return _validate_plugin_request(body_bytes, profile="recovery")
 
 
-def _validate_plugin_request(body_bytes: bytes, *, recovery: bool) -> str:
+def _validate_plugin_request(body_bytes: bytes, *, profile: str) -> str:
 	"""Shared signed plugin validator with a fixed internal rate profile."""
 	headers = _safe_headers()
 
@@ -223,7 +239,7 @@ def _validate_plugin_request(body_bytes: bytes, *, recovery: bool) -> str:
 
 	# 5. Rate-limit only after every cryptographic check. The caller selects no
 	# profile: the public wrappers above choose one fixed bucket each.
-	_enforce_rate_limit(session_key, recovery=recovery)
+	_enforce_rate_limit(session_key, profile=profile)
 
 	return session_key
 
@@ -421,11 +437,10 @@ def _validate_signature(
 		)
 
 
-def _enforce_rate_limit(session_key: str, *, recovery: bool = False) -> None:
-	"""Apply the fixed normal or private-input recovery budget for one session."""
+def _enforce_rate_limit(session_key: str, *, profile: str = "normal") -> None:
+	"""Apply one fixed budget (normal, private-input recovery or status poll) for one session."""
 	cache = frappe.cache()
-	prefix = _RECOVERY_RATE_PREFIX if recovery else _NORMAL_RATE_PREFIX
-	limit = _RECOVERY_RATE_PER_MINUTE if recovery else _NORMAL_RATE_PER_MINUTE
+	prefix, limit = _RATE_PROFILES[profile]
 	key = f"{prefix}{session_key}"
 	try:
 		count = cache.incr(key)
