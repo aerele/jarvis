@@ -90,7 +90,7 @@
       "fieldtype": "Int",
       "label": "Keep Messages For (Days)",
       "default": "90",
-      "description": "Older incoming messages are deleted for good, every day."
+      "description": "Older incoming messages are deleted every day. A request also stays in its Jarvis chat until someone deletes that chat."
     },
     {
       "fieldname": "business_number",
