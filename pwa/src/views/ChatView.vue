@@ -1925,7 +1925,10 @@ function onEvent(p) {
 			sendBusy.value = false;
 			live.value = null;
 			if (!ignored) {
-				const info = turnErrorInfo(p.error, p.code, { brand: agentName });
+				const info = turnErrorInfo(p.error, p.code, {
+					admin: !!globalThis.window?.is_jarvis_admin,
+					brand: agentName,
+				});
 				errorBanner.value = failureLine(info);
 			}
 			if (p.message_id)
