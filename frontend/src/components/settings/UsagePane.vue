@@ -448,8 +448,10 @@ const hasApiKeySection = computed(
 		Number(dashboard.value?.apiKey?.totals?.turns || 0) > 0
 );
 
+// Members see their own usage as a whole: how the workspace pays for it is for admins.
 const usageSectionOptions = computed(() => {
 	const opts = [];
+	if (!canSeeWorkspaceUsage) return opts;
 	if (hasSubscriptionSection.value) {
 		opts.push({ label: "Chat subscription", value: "subscription" });
 	}
@@ -673,6 +675,7 @@ function resetAccountScopedCapacity() {
 
 // `retry` is a click on Retry or Refresh: the server then asks again right after a failure too.
 async function loadPlanLimits({ clearExisting = false, isReread = false, retry = false } = {}) {
+	if (!canSeeWorkspaceUsage) return true;
 	planLimitsReread.begin(isReread);
 	if (retry && !planLimits.value.length) planLimitsSettled.value = false;
 	const reqConfigVersion = shell.llmConfigVersion;
