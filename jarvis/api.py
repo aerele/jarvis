@@ -5874,6 +5874,12 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		if draft_for_model is not None:
 			# A parked draft: the person reads the card, the model gets a short result.
 			return draft_card.short_result(tool, draft_for_model, preview)
+		if from_whatsapp:
+			# The trial run holds the whole record, with the fields this chat hides from the
+			# model. The person reads the card in Jarvis.
+			note = preview.get("note") if isinstance(preview, dict) else None
+			data = {"status": "pending_confirmation", "tool": tool, **({"note": note} if note else {})}
+			return {"ok": True, "data": data}
 		return {
 			"ok": True,
 			"data": {

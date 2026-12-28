@@ -9,7 +9,7 @@ from jarvis.chat.approvals_api import decide_whatsapp_draft
 from jarvis.exceptions import AdminUnreachableError, AdminValidationError
 from jarvis.tests._pending_action_helpers import OTHER, OWNER, as_user
 from jarvis.tests.whatsapp._assistant_helpers import MESSAGE_DT, NUMBER, SETTINGS_DT, AssistantCase, admin
-from jarvis.whatsapp.assistant import answer, card, chat, turn_end
+from jarvis.whatsapp.assistant import answer, card, chat, privacy, turn_end
 
 
 class TestAnswer(AssistantCase):
@@ -108,6 +108,17 @@ class TestAnswer(AssistantCase):
 		cut = self.say(self.conv, "The total is 4", role="assistant", streaming=1)
 		turn_end.on_turn_end(self.conv, self.turn(self.conv, self._request(), cut))
 		self.assertEqual(self.sent_texts(), [answer.FAILED_TEXT])
+
+	def test_a_number_in_the_answer_is_hidden_on_the_way_out(self):
+		self._end("Call Ravi on 98765 01234, a/c 001122334455")
+		hidden = privacy.HIDDEN
+		self.assertEqual(self.sent_texts(), [f"Call Ravi on {hidden}, a/c {hidden}"])
+
+	def test_hidden_numbers_never_push_an_answer_over_the_limit(self):
+		self._end("\n".join(f"Barcode {8901234500000 + n}" for n in range(400)))
+		(text,) = self.sent_texts()
+		self.assertLessEqual(len(text), card.MAX_REPLY)
+		self.assertNotRegex(text, r"\d{6}")
 
 	def test_a_waiting_change_is_told_in_our_words(self):
 		"""The model may say that it is done."""
