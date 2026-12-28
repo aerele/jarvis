@@ -9,6 +9,7 @@ import re
 import frappe
 from frappe import _
 
+from jarvis import compat
 from jarvis.chat.share_projection import safe_value
 from jarvis.tools._export.document.sanitizer import sanitize_letterhead
 
@@ -73,7 +74,9 @@ def read_file(conversation, url: str):
 
 
 def download(doc) -> None:
-	content = doc.get_content()
+	# Not get_content(): it decodes an unrecognised binary as windows-1250, and the reader
+	# would download other bytes than the owner uploaded.
+	content = compat.file_bytes(doc)
 	mime = mimetypes.guess_type(doc.file_name or "")[0] or "application/octet-stream"
 	frappe.local.response.update(
 		{
