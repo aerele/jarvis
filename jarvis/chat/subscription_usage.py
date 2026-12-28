@@ -75,19 +75,20 @@ def read_plan_usage(user: str, *, retry: bool = False) -> dict:
 def refresh_plan_usage() -> None:
 	"""Background job: ask for the limits and store the reading."""
 	settings, key = settings_and_key(READING)
-	accounts = _connected_accounts(settings)
-	fresh = {}
-	if accounts:
-		try:
+	accounts, fresh, failed = {}, {}, False
+	try:
+		accounts = _connected_accounts(settings)
+		if accounts:
 			from jarvis import admin_client
 
 			fresh = _clean(admin_client.post_subscription_usage())
-		except Exception:
-			log_failure(READING, "Subscription plan limits could not be read")
+	except Exception:
+		failed = True  # also a saved sign-in that cannot be read
+		log_failure(READING, "Subscription plan limits could not be read")
 
 	old = (cache_get(key) or {}).get("rows", {})
 	now = time.time()
-	rows, failed, due_at = {}, False, now + CACHE_TTL_S
+	rows, due_at = {}, now + (FAILED_TTL_S if failed else CACHE_TTL_S)
 	for provider in accounts:
 		row = fresh.get(provider, {"windows": {}})
 		live = _live_windows(row, now)
