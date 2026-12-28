@@ -6,10 +6,11 @@ import frappe
 
 from jarvis import api
 from jarvis.chat import actions_api, sharing
+from jarvis.chat.turn_handler import DRAFTING_CLAUSE
 from jarvis.tests._pending_action_helpers import CONV, OTHER, OWNER, PA, as_user
 from jarvis.tests.whatsapp._assistant_helpers import AssistantCase, admin, draft_args
 from jarvis.tools import registry
-from jarvis.whatsapp.assistant import chat, gate, turn_end
+from jarvis.whatsapp.assistant import chat, gate, prompt, turn_end
 
 
 class TestGate(AssistantCase):
@@ -25,6 +26,12 @@ class TestGate(AssistantCase):
 				self.assertEqual(error["code"], "PermissionDeniedError")
 				self.assertIn(says, error["message"])
 				self.assertIn("create_doc", error["message"])
+
+	def test_the_instructions_carry_the_drafts_note(self):
+		"""The model may call create_doc only under this note. Without it, it never drafted."""
+		note = "; drafts: to propose"
+		self.assertTrue(DRAFTING_CLAUSE.startswith(note))
+		self.assertIn(note, prompt.CLAUSE)
 
 	def test_every_other_tool_is_refused(self):
 		"""The whole registry, so a new tool is refused until it is allowed on purpose."""
