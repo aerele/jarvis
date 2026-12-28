@@ -5,6 +5,7 @@ import {
 	exportErrorText,
 	exportReasonText,
 	listErrorText,
+	listNotice,
 	listTabs,
 	termLabel,
 } from "./listCopy.js";
@@ -99,5 +100,17 @@ describe("list copy", () => {
 		expect(
 			listTabs({ kind: "day", view: "due" }, data, access, format).map(({ side }) => side)
 		).toEqual(["payable"]);
+	});
+
+	it("AC3: shows 'Calculating…' alone for a queued job, with no 'waiting'", () => {
+		const notice = listNotice({ state: "calculating", job: { queued: true } });
+		expect(notice).toBe("Calculating…");
+		expect(notice).not.toMatch(/waiting/i);
+	});
+
+	it("AC3: shows the progress percent for a running job", () => {
+		expect(listNotice({ state: "calculating", job: { queued: false, progress: 42 } })).toBe(
+			"Calculating… 42%"
+		);
 	});
 });

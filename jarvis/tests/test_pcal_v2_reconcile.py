@@ -8,7 +8,9 @@ its own fixture company; every committed row is deleted in `tearDown`.
 Run: bench --site test_jarvis run-tests --module jarvis.tests.test_pcal_v2_reconcile
 """
 
+import hashlib
 import json
+from dataclasses import fields, make_dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest import TestCase
@@ -19,10 +21,13 @@ import frappe
 from frappe.utils import add_days, now_datetime
 
 from jarvis.payment_calendar.open_index import (
+	build_summary,
 	job_entries,
 	jobs,
 	ledger_reads,
 	metrics,
+	open_selector,
+	rebuild,
 	reconcile,
 	state,
 	voucher_build,
@@ -32,11 +37,16 @@ from jarvis.payment_calendar.open_index import lock as lock_mod
 from jarvis.payment_calendar.open_index.constants import (
 	DEADLOCK_RETRIES,
 	DOCTYPE_BOOK_MONTH,
+	DOCTYPE_BUILD_SUMMARY,
+	DOCTYPE_CANDIDATE,
 	DOCTYPE_OPEN_DAY,
 	DOCTYPE_OPEN_ITEM,
 	DOCTYPE_OUTLIER,
 	DOCTYPE_STATE,
 	OVERLAP,
+	RECONCILE_MODE,
+	SELECT_BUDGET_SHARE,
+	SELECTOR_VERSION,
 	UNDATED,
 )
 from jarvis.payment_calendar.open_index.lock import WriterBusy, writer_lock
@@ -54,6 +64,8 @@ DAY = f"tab{DOCTYPE_OPEN_DAY}"
 OUTLIER = f"tab{DOCTYPE_OUTLIER}"
 STATE = f"tab{DOCTYPE_STATE}"
 BOOK = f"tab{DOCTYPE_BOOK_MONTH}"
+CANDIDATE = f"tab{DOCTYPE_CANDIDATE}"
+SUMMARY = f"tab{DOCTYPE_BUILD_SUMMARY}"
 PLE = "Payment Ledger Entry"
 T0 = datetime(2026, 12, 5, 12, 0, 0)
 
@@ -94,9 +106,10 @@ class ReconcileCase(JobsInTest, TestCase):
 	def _cleanup(self) -> None:
 		frappe.db.rollback()
 		companies = [self.company, *self.extra_companies]
-		for table in (ITEM, DAY, OUTLIER, BOOK):
+		for table in (ITEM, DAY, OUTLIER, BOOK, CANDIDATE):
 			frappe.db.sql(f"DELETE FROM `{table}` WHERE company IN %s", (companies,))  # nosemgrep
 		frappe.db.sql(f"DELETE FROM `{STATE}` WHERE name IN %s", (companies,))  # nosemgrep
+		frappe.db.sql(f"DELETE FROM `{SUMMARY}` WHERE company IN %s", (companies,))  # nosemgrep
 		for name in self.patch_logs:
 			frappe.db.delete("Patch Log", {"name": name})
 		self.fx.cleanup()
@@ -666,6 +679,44 @@ class TestChunks(ReconcileCase):
 		self.assertEqual(self.snapshot(BUILDING), self.expected(BUILDING))
 		self.assertEqual(frappe.db.count(DOCTYPE_BOOK_MONTH, {"company": self.company}), 0)
 
+	def test_reconcile_batch_marks_late(self) -> None:
+		"""Source 3 into the building build of a shadow rebuild: a missed voucher it rebuilds becomes `late` (C2-COR-4)."""
+		party, invoice = self.two_term_invoice()
+		checkpoint = {"phase": "invoices", "select": {"mode": "shadow", "done": True}}
+		for build in (
+			BUILDING,
+			BUILD,
+		):  # the current build has no miss rows to settle: only the building one marks
+			with self.subTest(build=build):
+				self.set_state(building_version=BUILDING, rebuild_checkpoint=json.dumps(checkpoint))
+				frappe.db.sql(f"DELETE FROM `{CANDIDATE}` WHERE company = %s", (self.company,))  # nosemgrep
+				open_selector.record_missing(self.company, BUILDING, [("Sales Invoice", invoice.name)])
+				frappe.db.commit()
+				self.reconcile_pairs([party], build_version=build)
+				counts = open_selector.miss_counts(self.company, BUILDING)
+				self.assertEqual(counts["late"], int(build == BUILDING), counts)
+				self.assertEqual(counts["miss"], int(build != BUILDING), counts)
+
+	def test_marking_error_never_fails_the_reconcile(self) -> None:
+		party, invoice = self.two_term_invoice()
+		checkpoint = {"phase": "invoices", "select": {"mode": "shadow", "done": True}}
+		self.set_state(building_version=BUILDING, rebuild_checkpoint=json.dumps(checkpoint))
+		open_selector.record_missing(self.company, BUILDING, [("Sales Invoice", invoice.name)])
+		frappe.db.commit()
+		with (
+			patch.object(open_selector, "mark_replayed", side_effect=ValueError(invoice.name)),
+			patch.object(metrics, "queue_alert", wraps=metrics.queue_alert) as alert,
+		):
+			stats = self.reconcile_pairs([party], build_version=BUILDING)
+		self.assertEqual(stats.changed, 1)
+		self.assertEqual(open_selector.miss_counts(self.company, BUILDING)["miss"], 1)
+		failed = [call.args for call in alert.call_args_list if call.args[0] == "open_selector_failed"]
+		self.assertEqual(len(failed), 1)  # M2: alerted, and kept for the verdict of the build
+		self.assertIn("mark failed class=ValueError phase=mark", failed[0][2])
+		self.assertNotIn(invoice.name, failed[0][2])
+		frappe.db.rollback()
+		self.assertEqual(state.get(self.company).rebuild_checkpoint["select"]["mark_error"], "ValueError")
+
 	def test_wrong_build_refused(self) -> None:
 		party, _ = self.two_term_invoice()
 		self.seed()
@@ -762,6 +813,485 @@ class TestMaintenance(ReconcileCase):
 		):
 			self.assertEqual(job_entries.job_reconcile(self.company, full=False), "stopped")
 		self.assertIsNotNone(state.get(self.company).last_reconcile_at)
+
+
+class TestReproof(ReconcileCase):
+	"""The FIRST full reconcile that started after the flip of an `on` build is its re-proof.
+
+	It writes one Build Summary row (mode `reconcile`): `miss` when it repaired a voucher that no later ledger change
+	explains, else `clean`. A later run, a run that started before the flip (it queues one more run), and a run after a
+	shadow or off build write nothing.
+	"""
+
+	def summary(self, mode="on", verdict="clean", version=None, flipped=None, **counters) -> None:
+		"""A Build Summary row of a flipped build of the company (newer than the one before it)."""
+		self.builds = getattr(self, "builds", 0) + 1
+		counters.setdefault("mode_effective", mode)
+		if mode == "on":
+			counters.setdefault("open_units", 3)  # the open pass ran
+		moment = flipped or T0 + timedelta(minutes=self.builds)
+		frappe.get_doc(
+			{
+				"doctype": DOCTYPE_BUILD_SUMMARY,
+				"name": hashlib.sha1(f"{self.company}\0{self.builds}".encode()).hexdigest(),
+				"company": self.company,
+				"build_version": BUILD,
+				"selector_version": SELECTOR_VERSION if version is None else version,
+				"flipped_at": moment,
+				"mode_frozen": mode,
+				"mode_effective": mode,
+				"verdict": verdict,
+				"counters": json.dumps(counters),
+			}
+		).db_insert()
+		frappe.db.commit()
+
+	def broken_index(self) -> None:
+		_, invoice = self.two_term_invoice()
+		self.seed()
+		self.drop_items(voucher_no=invoice.name)
+
+	def hold(self) -> str | None:
+		return open_selector.hold_reason(self.company)
+
+	def reproof_rows(self) -> list:
+		return frappe.db.sql(
+			f"SELECT verdict, mode_effective, counters, selector_version, sample FROM `{SUMMARY}` "
+			"WHERE company = %s AND mode_effective = %s",
+			(self.company, RECONCILE_MODE),
+			as_dict=True,
+		)
+
+	def reconcile_alerts(self) -> list:
+		return [
+			call.args
+			for call in self.queue_alert.call_args_list
+			if call.args[0] == "open_selector_reconcile_miss"
+		]
+
+	def test_first_reconcile_after_on_flip_repair_writes_miss(self) -> None:
+		self.summary(mode="on", open_units=3)
+		self.broken_index()
+		outcome = self.run_reconcile(full=True)
+		self.assertGreaterEqual(outcome.stats.changed, 1)
+		(row,) = self.reproof_rows()
+		self.assertEqual((row["verdict"], row["selector_version"]), ("miss", SELECTOR_VERSION))
+		counters = json.loads(row["counters"])
+		self.assertEqual(counters["reason"], "reconcile")
+		self.assertEqual((counters["vouchers"], counters["late"]), (outcome.stats.changed, 0))
+		self.assertEqual(counters["missed"], outcome.stats.changed)
+		self.assertIsNone(row["sample"])  # counts only: no voucher name is kept
+		self.assertEqual(self.hold(), "reconcile_miss")  # the next build runs shadow
+		(alert,) = self.reconcile_alerts()
+		self.assertEqual(alert[1], self.company)
+		self.assertRegex(alert[2], metrics._MESSAGE)
+		self.assertIn(f"missed={outcome.stats.changed} late=0", alert[2])
+		self.assertNotIn(self.company, alert[2])  # counts only
+
+	def test_first_reconcile_after_on_flip_no_repair_writes_clean(self) -> None:
+		self.summary(mode="on", open_units=3)
+		self.two_term_invoice()
+		self.seed()
+		outcome = self.run_reconcile(full=True)
+		self.assertEqual(outcome.stats.changed, 0)
+		(row,) = self.reproof_rows()
+		self.assertEqual(row["verdict"], "clean")
+		self.assertIsNone(self.hold())
+		self.assertEqual(self.reconcile_alerts(), [])
+
+	def test_later_reconcile_repair_writes_nothing(self) -> None:
+		"""A delta repair ten days later is no selector miss: the re-proof row is the newest, not an `on` build."""
+		self.summary(mode="on")
+		self.two_term_invoice()
+		self.seed()
+		self.run_reconcile(full=True)  # the re-proof: clean
+		self.assertEqual([row["verdict"] for row in self.reproof_rows()], ["clean"])
+		self.drop_items(company=self.company)
+		self.queue_alert.reset_mock()
+		outcome = self.run_reconcile(full=True)
+		self.assertGreaterEqual(outcome.stats.changed, 1)  # it repaired
+		self.assertEqual([row["verdict"] for row in self.reproof_rows()], ["clean"])  # and wrote nothing
+		self.assertEqual(self.reconcile_alerts(), [])
+		self.assertIsNone(self.hold())
+
+	def test_a_later_repair_after_a_miss_adds_no_second_row(self) -> None:
+		self.summary(mode="on")
+		self.broken_index()
+		self.run_reconcile(full=True)
+		self.queue_alert.reset_mock()
+		self.drop_items(company=self.company)
+		self.run_reconcile(full=True)
+		self.assertEqual(len(self.reproof_rows()), 1)
+		self.assertEqual(self.reconcile_alerts(), [])
+
+	def test_a_clean_reproof_does_not_end_a_canary_hold(self) -> None:
+		"""An `on` build that is a `miss` itself holds the company until a clean `shadow` build, not a clean reconcile."""
+		self.summary(mode="on", verdict="miss", outlier_diff=1)
+		self.two_term_invoice()
+		self.seed()
+		self.assertEqual(self.run_reconcile(full=True).stats.changed, 0)
+		self.assertEqual(self.reproof_rows(), [])
+		self.assertEqual(self.hold(), "canary_miss")
+
+	def test_a_repairing_reproof_after_a_canary_miss_names_the_reconcile(self) -> None:
+		self.summary(mode="on", verdict="miss", outlier_diff=1)
+		self.broken_index()
+		self.run_reconcile(full=True)
+		self.assertEqual([row["verdict"] for row in self.reproof_rows()], ["miss"])
+		self.assertEqual(self.hold(), "reconcile_miss")
+
+	def test_reconcile_started_before_flip_is_not_the_reproof(self) -> None:
+		"""The flip is stamped after the run began: this run never saw the new index, so it proves nothing about it."""
+		self.summary(mode="on", flipped=now_datetime() + timedelta(hours=1))
+		self.broken_index()
+		self.assertGreaterEqual(self.run_reconcile(full=True).stats.changed, 1)
+		self.assertEqual((self.reproof_rows(), self.reconcile_alerts()), ([], []))
+		self.assertIsNone(self.hold())
+
+	def test_reconcile_of_shadow_or_off_build_writes_nothing(self) -> None:
+		for mode in ("shadow", "off", None):
+			with self.subTest(mode=mode):
+				frappe.db.sql(f"DELETE FROM `{SUMMARY}` WHERE company = %s", (self.company,))
+				frappe.db.commit()
+				if mode:
+					self.summary(mode="shadow")
+					self.summary(mode=mode)
+				self.broken_index()
+				self.assertGreaterEqual(self.run_reconcile(full=True).stats.changed, 1)
+				self.assertEqual((self.reproof_rows(), self.reconcile_alerts()), ([], []))
+				self.queue_alert.reset_mock()
+
+	def test_a_build_that_ran_the_full_pass_is_not_reproved(self) -> None:
+		"""`open_fallback`: the open pass did not run, so the repair is not the open selector's miss."""
+		self.summary(mode="on", open_fallback="error")
+		self.broken_index()
+		self.run_reconcile(full=True)
+		self.assertEqual((self.reproof_rows(), self.reconcile_alerts()), ([], []))
+
+	def test_a_build_without_open_units_is_not_reproved(self) -> None:
+		self.summary(mode="on", open_units=0)
+		self.broken_index()
+		self.run_reconcile(full=True)
+		self.assertEqual((self.reproof_rows(), self.reconcile_alerts()), ([], []))
+
+	def test_a_partial_reconcile_is_not_the_reproof(self) -> None:
+		self.summary(mode="on")
+		self.broken_index()
+		outcome = self.run_reconcile(full=False)
+		self.assertGreaterEqual(
+			outcome.stats.changed, 1
+		)  # it did repair: only a full run settles the re-proof
+		self.assertEqual((self.reproof_rows(), self.reconcile_alerts()), ([], []))
+
+	def test_another_selector_version_is_not_the_build(self) -> None:
+		self.summary(mode="on", version=SELECTOR_VERSION - 1)
+		self.broken_index()
+		self.run_reconcile(full=True)
+		self.assertEqual((self.reproof_rows(), self.reconcile_alerts()), ([], []))
+
+	def test_reproof_row_is_not_a_build_for_the_budget(self) -> None:
+		"""The row has no `phase2_ms` and the mode `reconcile`: the select budget reads a build row past it."""
+		self.summary(mode="shadow", verdict="clean", phase2_ms=100_000_000)
+		self.summary(mode="on", open_units=3)
+		before = rebuild._scaled_budget_ms(self.company)
+		self.assertEqual(before, int(SELECT_BUDGET_SHARE * 100_000_000))
+		self.two_term_invoice()
+		self.seed()
+		self.run_reconcile(full=True)
+		(row,) = self.reproof_rows()
+		counters = json.loads(row["counters"])
+		self.assertNotIn("phase2_ms", counters)
+		self.assertEqual(rebuild._scaled_budget_ms(self.company), before)
+
+	def test_an_unwritable_reproof_row_never_fails_the_reconcile(self) -> None:
+		self.summary(mode="on")
+		self.broken_index()
+		with patch.object(build_summary, "record_reproof", side_effect=ValueError("table x")):
+			outcome = self.run_reconcile(full=True)
+		self.assertEqual(outcome.status, "done")
+		self.assertEqual(self.reproof_rows(), [])
+		self.assertEqual(len(self.reconcile_alerts()), 1)  # the alert goes out all the same
+		self.assertNotIn("table x", self.reconcile_alerts()[0][2])
+		self.assertIn("evidence=unwritten", self.reconcile_alerts()[0][2])
+
+	def test_an_unwritable_reproof_row_with_no_repair_sends_no_alert(self) -> None:
+		self.summary(mode="on")
+		self.two_term_invoice()
+		self.seed()
+		with patch.object(build_summary, "record_reproof", side_effect=ValueError("x")):
+			outcome = self.run_reconcile(full=True)
+		self.assertEqual(outcome.status, "done")
+		self.assertEqual(self.reconcile_alerts(), [])
+
+	# -- a repair that a later ledger change explains is no selector miss ----------------------------
+
+	def two_broken_invoices(self) -> tuple:
+		"""Two invoices of two parties, both missing from the index; returns the invoices."""
+		first = self.two_term_invoice()[1]
+		second = self.two_term_invoice()[1]
+		self.seed()
+		for invoice in (first, second):
+			self.drop_items(voucher_no=invoice.name)
+		return first, second
+
+	def age_voucher(self, name: str, hours: int = 10) -> None:
+		"""Place the ledger rows that write or target the voucher `hours` in the past on both change columns."""
+		then = now_datetime() - timedelta(hours=hours)
+		frappe.db.sql(
+			f"UPDATE `tab{PLE}` SET creation = %s, modified = %s "
+			"WHERE company = %s AND (voucher_no = %s OR against_voucher_no = %s)",
+			(then, then, self.company, name, name),
+		)
+		frappe.db.commit()
+
+	def test_a_repair_of_a_voucher_with_a_ledger_change_after_the_start_is_late_not_a_miss(self) -> None:
+		self.summary(mode="on", ple_start=(now_datetime() - timedelta(hours=1)).isoformat())
+		self.broken_index()  # its ledger rows were written just now: after the start of the build
+		outcome = self.run_reconcile(full=True)
+		self.assertGreaterEqual(outcome.stats.changed, 1)
+		(row,) = self.reproof_rows()
+		counters = json.loads(row["counters"])
+		self.assertEqual(row["verdict"], "clean")
+		self.assertEqual((counters["vouchers"], counters["late"], counters["missed"]), (1, 1, 0))
+		self.assertEqual(self.reconcile_alerts(), [])
+		self.assertIsNone(self.hold())
+
+	def test_a_repair_of_a_voucher_with_no_ledger_change_since_the_start_is_a_miss(self) -> None:
+		self.summary(mode="on", ple_start=(now_datetime() - timedelta(hours=1)).isoformat())
+		self.broken_index()
+		self.age_ledger(10)  # nothing changed since the build began
+		self.run_reconcile(full=True)
+		(row,) = self.reproof_rows()
+		counters = json.loads(row["counters"])
+		self.assertEqual(row["verdict"], "miss")
+		self.assertEqual((counters["late"], counters["missed"]), (0, 1))
+		self.assertEqual(self.hold(), "reconcile_miss")
+
+	def test_only_the_vouchers_without_a_later_change_count_as_missed(self) -> None:
+		self.summary(mode="on", ple_start=(now_datetime() - timedelta(hours=1)).isoformat())
+		first, _second = self.two_broken_invoices()
+		self.age_voucher(first.name)  # the first invoice did not change after the start; the second did
+		outcome = self.run_reconcile(full=True)
+		self.assertEqual(outcome.stats.changed, 2)
+		(row,) = self.reproof_rows()
+		counters = json.loads(row["counters"])
+		self.assertEqual(
+			(row["verdict"], counters["vouchers"], counters["late"], counters["missed"]), ("miss", 2, 1, 1)
+		)
+		(alert,) = self.reconcile_alerts()
+		self.assertIn("missed=1 late=1", alert[2])
+
+	def test_a_payment_after_the_start_makes_the_invoice_late(self) -> None:
+		"""The later row is the payment's: it names the invoice as its target, not as its writer."""
+		self.summary(mode="on", ple_start=(now_datetime() - timedelta(hours=1)).isoformat())
+		party, invoice = self.two_term_invoice(paid=None)
+		self.seed()
+		self.age_ledger(10)
+		self.fx.payment_entry(
+			invoice, amount=10, side="Receivable", term=invoice.payment_schedule[0].payment_term
+		)
+		self.drop_items(voucher_no=invoice.name)
+		self.run_reconcile(full=True)
+		(row,) = self.reproof_rows()
+		self.assertEqual((row["verdict"], json.loads(row["counters"])["late"]), ("clean", 1))
+
+	def test_a_ledger_change_of_the_modified_column_alone_counts(self) -> None:
+		"""A v16 unreconcile changes `modified`, not `creation`: the voucher still read as changed after the start."""
+		party, invoice = self.two_term_invoice()
+		self.age_ledger(10)
+		other = self.two_term_invoice()[1]  # a second voucher whose rows stay old
+		self.age_ledger(10)
+		frappe.db.sql(
+			f"UPDATE `tab{PLE}` SET modified = %s WHERE company = %s AND voucher_no = %s",
+			(now_datetime(), self.company, invoice.name),
+		)
+		frappe.db.commit()
+		after = now_datetime() - timedelta(hours=1)
+		keys = {("Sales Invoice", invoice.name), ("Sales Invoice", other.name)}
+		self.assertEqual(
+			reconcile.ledger_changed_after(self.company, keys, after), {("Sales Invoice", invoice.name)}
+		)
+
+	def test_a_voucher_whose_ledger_row_changed_by_modified_alone_after_the_start_is_late(self) -> None:
+		"""The rows were created before the start of the build; only `modified` is later: the repair is late."""
+		self.summary(mode="on", ple_start=(now_datetime() - timedelta(hours=1)).isoformat())
+		_, invoice = self.two_term_invoice()
+		self.seed()
+		self.drop_items(voucher_no=invoice.name)
+		self.age_ledger(10)  # creation and modified both before the start
+		frappe.db.sql(
+			f"UPDATE `tab{PLE}` SET modified = %s WHERE company = %s AND voucher_no = %s",
+			(now_datetime(), self.company, invoice.name),
+		)
+		frappe.db.commit()
+		self.run_reconcile(full=True)
+		(row,) = self.reproof_rows()
+		counters = json.loads(row["counters"])
+		self.assertEqual((row["verdict"], counters["late"], counters["missed"]), ("clean", 1, 0))
+
+	def test_the_saved_cursor_stays_readable_by_the_code_before_the_late_count(self) -> None:
+		"""A code revert with a reconcile in flight must resume: that code builds its stats from `cursor.stats`."""
+		self.summary(mode="on", ple_start=(now_datetime() - timedelta(hours=1)).isoformat())
+		self.broken_index()  # a late repair: the run counts it
+		self._patch(reconcile, "CHUNK_START", 1)
+		self._patch(reconcile, "CHUNK_MAX", 1)
+		self._patch(reconcile, "DELTA_SLICE_S", -1)
+		self._patch(reconcile.jobs, "enqueue_reconcile")
+		self.assertEqual(self.run_reconcile(full=True).status, "continue")
+		cursor = state.get(self.company).reconcile_mark["cursor"]
+		self.assertGreaterEqual(cursor["stats"]["changed"], 1)
+		# the stats class as it was before `late`: the same fields less the new one
+		before = make_dataclass(
+			"ReconcileStatsBefore",
+			[(item.name, int, 0) for item in fields(reconcile.ReconcileStats) if item.name != "late"],
+		)
+		self.assertEqual(before(**cursor["stats"]).changed, cursor["stats"]["changed"])
+		for _ in range(20):
+			outcome = self.run_reconcile(full=True)
+			if outcome.status == "done":
+				break
+		self.assertEqual(outcome.status, "done")
+		(row,) = self.reproof_rows()
+		self.assertEqual((row["verdict"], json.loads(row["counters"])["late"]), ("clean", 1))
+
+	def test_a_build_row_without_a_start_watermark_counts_every_repair(self) -> None:
+		self.summary(mode="on")  # no `ple_start`: a row of an older shape
+		self.broken_index()
+		self.run_reconcile(full=True)
+		(row,) = self.reproof_rows()
+		self.assertEqual((row["verdict"], json.loads(row["counters"])["late"]), ("miss", 0))
+
+	def test_an_unreadable_ledger_change_counts_every_repair(self) -> None:
+		self.summary(mode="on", ple_start=(now_datetime() - timedelta(hours=1)).isoformat())
+		self.broken_index()
+		with patch.object(reconcile, "ledger_changed_after", side_effect=ValueError("table x")):
+			outcome = self.run_reconcile(full=True)
+		self.assertEqual(outcome.status, "done")
+		(row,) = self.reproof_rows()
+		self.assertEqual((row["verdict"], json.loads(row["counters"])["late"]), ("miss", 0))
+
+	# -- a run that started before the flip is not the re-proof: one more full run -------------------
+
+	def test_a_run_that_started_before_the_flip_queues_one_more_full_run(self) -> None:
+		self.summary(mode="on", flipped=now_datetime() + timedelta(hours=1))
+		self.two_term_invoice()
+		self.seed()
+		enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+		self.run_reconcile(full=True)
+		enqueue.assert_called_once_with(self.company, True)
+		self.assertEqual(self.reproof_rows(), [])
+
+	def test_a_run_that_is_the_reproof_queues_nothing(self) -> None:
+		self.summary(mode="on")
+		self.two_term_invoice()
+		self.seed()
+		enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+		self.run_reconcile(full=True)
+		enqueue.assert_not_called()
+
+	def test_a_run_queues_nothing_when_the_newest_build_is_not_an_open_pass(self) -> None:
+		for counters in ({"mode": "shadow"}, {"mode": "off"}, {"mode": "on", "open_units": 0}):
+			with self.subTest(**counters):
+				frappe.db.sql(f"DELETE FROM `{SUMMARY}` WHERE company = %s", (self.company,))
+				frappe.db.commit()
+				self.summary(flipped=now_datetime() + timedelta(hours=1), **counters)
+				enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+				self.run_reconcile(full=True)
+				enqueue.assert_not_called()
+
+	def test_a_partial_run_queues_no_full_run(self) -> None:
+		self.summary(mode="on", flipped=now_datetime() + timedelta(hours=1))
+		enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+		self.run_reconcile(full=False)
+		enqueue.assert_not_called()
+
+	def test_the_owed_full_run_is_marked_due_in_maintenance_mode(self) -> None:
+		run = reconcile._Run(self.company, True)
+		run.owes_reproof = True
+		enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+		due = self._patch(reconcile.state, "mark_full_reconcile_due")
+		with patch.object(switches, "maintenance_on", return_value=True):
+			run._queue_owed_reproof()
+		due.assert_called_once_with(self.company)
+		enqueue.assert_not_called()
+
+	def test_a_failure_to_queue_the_owed_run_is_logged_by_class_and_never_raised(self) -> None:
+		run = reconcile._Run(self.company, True)
+		run.owes_reproof = True
+		self._patch(reconcile.jobs, "enqueue_reconcile", side_effect=ValueError(f"x {self.company}"))
+		with patch.object(frappe, "logger") as logger:
+			run._queue_owed_reproof()
+		logged = " ".join(str(call) for call in logger.mock_calls)
+		self.assertIn("ValueError", logged)
+		self.assertNotIn(self.company, logged)
+
+	def test_a_full_cursor_that_spans_a_flip_ends_in_one_more_run_that_is_the_reproof(self) -> None:
+		"""The run starts, an `on` build flips, the run ends: no re-proof row; the run queued after it writes it."""
+		self.two_term_invoice()
+		self.two_term_invoice()
+		self.two_term_invoice()
+		self.seed()
+		self._patch(reconcile, "CHUNK_START", 1)
+		self._patch(reconcile, "CHUNK_MAX", 1)
+		self._patch(reconcile, "DELTA_SLICE_S", -1)
+		enqueue = self._patch(reconcile.jobs, "enqueue_reconcile")
+		self.assertEqual(self.run_reconcile(full=True).status, "continue")
+		self.summary(
+			mode="on", flipped=now_datetime() + timedelta(minutes=5)
+		)  # the flip, after the run began
+		enqueue.reset_mock()
+		for _ in range(20):
+			queued = enqueue.call_count  # a run that pauses queues its own continuation
+			outcome = self.run_reconcile(full=True)
+			if outcome.status == "done":
+				break
+		self.assertEqual(outcome.status, "done")
+		self.assertEqual(self.reproof_rows(), [])
+		self.assertEqual(
+			[c.args for c in enqueue.call_args_list[queued:]], [(self.company, True)]
+		)  # the owed run, once
+		frappe.db.sql(
+			f"UPDATE `{SUMMARY}` SET flipped_at = %s WHERE company = %s", (now_datetime(), self.company)
+		)
+		frappe.db.commit()
+		enqueue.reset_mock()
+		self._patch(reconcile, "DELTA_SLICE_S", 1_000)
+		self.assertEqual(self.run_reconcile(full=True).status, "done")  # the queued run: a fresh cursor
+		self.assertEqual([row["verdict"] for row in self.reproof_rows()], ["clean"])
+		enqueue.assert_not_called()
+
+	# -- what is alerted, what is only logged -------------------------------------------------------
+
+	def test_an_unreadable_target_is_a_log_line_alone_not_an_unwritten_alert(self) -> None:
+		"""The run may not be the re-proof at all: a read error of the newest row must not alert as a lost proof."""
+		self.summary(mode="on")
+		self.broken_index()
+		with (
+			patch.object(open_selector, "newest_row", side_effect=ValueError("table x")),
+			patch.object(frappe, "logger") as logger,
+		):
+			outcome = self.run_reconcile(full=True)
+		self.assertEqual(outcome.status, "done")
+		self.assertEqual(self.reconcile_alerts(), [])
+		self.assertIn("reproof_read_failed", " ".join(str(call) for call in logger.mock_calls))
+
+	def test_a_miss_logs_one_error_line_and_a_clean_one_an_info_line(self) -> None:
+		self.summary(mode="on")
+		self.broken_index()
+		with patch.object(metrics, "metrics_line") as line:
+			self.run_reconcile(full=True)
+		(call,) = [call for call in line.call_args_list if call.args[0] == "reproof"]
+		self.assertEqual(
+			(call.kwargs["level"], call.kwargs["verdict"], call.kwargs["missed"]), ("error", "miss", 1)
+		)
+		frappe.db.sql(f"DELETE FROM `{SUMMARY}` WHERE company = %s", (self.company,))
+		frappe.db.commit()
+		self.summary(mode="on")
+		self.seed()
+		with patch.object(metrics, "metrics_line") as line:
+			self.run_reconcile(full=True)
+		(call,) = [call for call in line.call_args_list if call.args[0] == "reproof"]
+		self.assertEqual((call.kwargs["level"], call.kwargs["verdict"]), ("info", "clean"))
 
 
 class TestNoChange(ReconcileCase):

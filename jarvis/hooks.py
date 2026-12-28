@@ -629,6 +629,9 @@ scheduler_events = {
 		# Security review finding 11: agents with a stack pin are pushed again once a day, so a
 		# share lost through a removed role or a disabled user takes the stack away within a day.
 		"jarvis.agents.stacks.pins.resync_pinned_daily",
+		# Write ledger (tool_write_ledger): rows older than 7 days. A poll only ever asks
+		# about a call from the last few minutes.
+		"jarvis.chat.tool_write_ledger.purge",
 		# C2 (2026-06-16 review): nudge operators when the bench's
 		# agent_token is approaching or past its configured max age.
 		# Daily is plenty - the warning window is 7 days.
@@ -933,6 +936,9 @@ ignore_links_on_delete = [
 	# A pattern-fill use row links the document it was saved as and the user. It is history
 	# reaped after 90 days, so it must never block deleting either.
 	"Jarvis Pattern Use",
+	# A write-ledger row (tool_write_ledger) is a 7-day record of how an agent write ended;
+	# it must never block deleting the chat it names.
+	"Jarvis Tool Write",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1573,13 +1579,16 @@ _PCAL_CACHE_DOCTYPES = (
 	"Jarvis Payment Calendar Cache Generation",
 	"Jarvis Payment Calendar Cache Row",
 )
-# The five open-item index tables (Payment Calendar v2) are derived, shared rows too: same closure.
+# The seven open-item index tables (Payment Calendar v2: five, plus Open Candidate and Build Summary) are derived,
+# shared rows too: same closure.
 _PCAL_INDEX_DOCTYPES = (
 	"Jarvis Payment Calendar Open Item",
 	"Jarvis Payment Calendar Open Day",
 	"Jarvis Payment Calendar Outlier Term",
 	"Jarvis Payment Calendar Index State",
 	"Jarvis Payment Calendar Book Month",
+	"Jarvis Payment Calendar Open Candidate",
+	"Jarvis Payment Calendar Build Summary",
 )
 for _cache_doctype in _PCAL_CACHE_DOCTYPES + _PCAL_INDEX_DOCTYPES:
 	has_permission[_cache_doctype] = "jarvis.permissions.deny_cache_table_permission"

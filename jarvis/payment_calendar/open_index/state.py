@@ -290,11 +290,23 @@ def mark_reconcile_due(company: str) -> None:
 	that ends at the same time has done the work. Call it only in maintenance mode: a NULL turns the overview
 	to "preparing" until a reconcile ends.
 	"""
+	_clear_stamp(company, "last_reconcile_at")
+
+
+def mark_full_reconcile_due(company: str) -> None:
+	"""Set `last_full_reconcile_at` to NULL, so `reconcile_due` is `full` and the next tick or page open queues the full run.
+
+	For the full reconcile that the flip of an `open-only` build owes and could not queue because maintenance mode was on.
+	It is the same write as `mark_reconcile_due`, on the column of the full run: the overview reads `last_reconcile_at`
+	alone, so it stays as it is. Call it only in maintenance mode.
+	"""
+	_clear_stamp(company, "last_full_reconcile_at")
+
+
+def _clear_stamp(company: str, column: str) -> None:
 	frappe.db.rollback()
 	index_state = frappe.qb.DocType(DOCTYPE_STATE)
-	frappe.qb.update(index_state).set(index_state.last_reconcile_at, None).where(
-		index_state.name == company
-	).run()
+	frappe.qb.update(index_state).set(index_state[column], None).where(index_state.name == company).run()
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the mark must outlive the stopped job
 
 

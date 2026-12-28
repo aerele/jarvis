@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, call, patch
 from uuid import uuid4
 
 import frappe
+from frappe.query_builder.functions import Coalesce
 from frappe.utils import add_days, now_datetime
 
 from jarvis import hooks
@@ -30,6 +31,7 @@ from jarvis.payment_calendar.open_index import (
 	jobs,
 	keys,
 	metrics,
+	open_selector,
 	purge,
 	rebuild,
 	rebuild_flip,
@@ -37,10 +39,14 @@ from jarvis.payment_calendar.open_index import (
 )
 from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_BOOK_MONTH,
+	DOCTYPE_BUILD_SUMMARY,
+	DOCTYPE_CANDIDATE,
 	DOCTYPE_OPEN_DAY,
 	DOCTYPE_OPEN_ITEM,
 	DOCTYPE_OUTLIER,
 	DOCTYPE_STATE,
+	SELECTOR_VERSION,
+	SUMMARY_KEEP_DAYS,
 )
 from jarvis.payment_calendar.open_index.lock import writer_lock
 from jarvis.payment_calendar.v2 import constants, schedule, switches
@@ -55,6 +61,8 @@ MONTH_TABLE = f"tab{DOCTYPE_BOOK_MONTH}"
 ITEM_TABLE = f"tab{DOCTYPE_OPEN_ITEM}"
 DAY_TABLE = f"tab{DOCTYPE_OPEN_DAY}"
 OUTLIER_TABLE = f"tab{DOCTYPE_OUTLIER}"
+CANDIDATE_TABLE = f"tab{DOCTYPE_CANDIDATE}"
+SUMMARY_TABLE = f"tab{DOCTYPE_BUILD_SUMMARY}"
 INDEX_TABLES = (ITEM_TABLE, DAY_TABLE, OUTLIER_TABLE)
 ALL_TABLES = (*INDEX_TABLES, MONTH_TABLE)
 OLD, NEW, BUILDING = 7_400_000_000_000_001, 7_400_000_000_000_002, 7_400_000_000_000_003
@@ -101,7 +109,7 @@ class LifecycleBase(TestCase):
 	def _wipe(self):
 		frappe.db.rollback()
 		for company in self.companies:
-			for table in INDEX_TABLES + (MONTH_TABLE,):
+			for table in INDEX_TABLES + (MONTH_TABLE, CANDIDATE_TABLE, SUMMARY_TABLE):
 				frappe.db.sql(f"DELETE FROM `{table}` WHERE company = %s", (company,))
 			frappe.db.sql(f"DELETE FROM `{STATE_TABLE}` WHERE name = %s", (company,))
 		frappe.db.commit()
@@ -130,6 +138,39 @@ class LifecycleBase(TestCase):
 			frappe.db.bulk_insert(
 				doctype, columns, [(f"{row[0]}-{suffix}", *row[1:4], *stamps) for row in day]
 			)
+		frappe.db.commit()
+
+	def seed_candidates(self, company: str, build_version: int, *, rows: int = 2) -> None:
+		self.companies.add(company)
+		stamp = now_datetime()
+		frappe.db.bulk_insert(
+			DOCTYPE_CANDIDATE,
+			["name", "company", "build_version", "voucher_type", "voucher_no", "reason", "creation", "modified", "modified_by", "owner"],
+			[
+				(f"{company}-{build_version}-c{n}", company, build_version, "Sales Invoice", f"SINV-{n}", "open", stamp, stamp, "Administrator", "Administrator")
+				for n in range(rows)
+			],
+		)  # fmt: skip
+		frappe.db.commit()
+
+	def seed_summary(
+		self,
+		company: str,
+		build_version: int,
+		*,
+		age_days: int = 0,
+		sample: str = "[]",
+		verdict: str = "clean",
+		mode: str | None = None,
+	) -> None:
+		"""One Build Summary row; `flipped_at` is backdated by `age_days` (no freezegun in CI)."""
+		self.companies.add(company)
+		stamp = now_datetime()
+		frappe.db.bulk_insert(
+			DOCTYPE_BUILD_SUMMARY,
+			["name", "company", "build_version", "selector_version", "flipped_at", "mode_effective", "verdict", "sample", "creation", "modified", "modified_by", "owner"],
+			[(f"{company}-{build_version}-s", company, build_version, SELECTOR_VERSION, add_days(stamp, -age_days), mode, verdict, sample, stamp, stamp, "Administrator", "Administrator")],
+		)  # fmt: skip
 		frappe.db.commit()
 
 	def seed_state(self, company: str, **columns) -> None:
@@ -220,16 +261,24 @@ class InertCase(LifecycleBase):
 		real = frappe.db.sql
 		with patch.object(frappe.db, "sql", wraps=real) as sql:
 			lifecycle.on_company_trash(frappe._dict(name=company))
-			self.assertEqual(sql.call_count, 1)  # one PK read
-			query = str(sql.call_args.args[0]).upper()
+			self.assertEqual(
+				sql.call_count, 2
+			)  # one PK read of the state row, then the read of the sample names (a Build Summary outlives its state)
+			query = str(sql.call_args_list[0].args[0]).upper()
 			self.assertTrue(query.lstrip().startswith("SELECT"))
 			self.assertIn("WHERE NAME", query)
 			self.assertNotIn(
 				"FOR UPDATE", query
 			)  # a locking read of a missing row would gap-lock its neighbours
+			blank = str(
+				sql.call_args_list[1].args[0]
+			).upper()  # N4: a plain read of the names, no lock, no UPDATE
+			self.assertTrue(blank.lstrip().startswith("SELECT"))
+			self.assertNotIn("FOR UPDATE", blank)
+			self.assertIn(DOCTYPE_BUILD_SUMMARY.upper(), blank)
 			sql.reset_mock()
 			lifecycle.on_company_rename(frappe._dict(name="New"), "after_rename", old=company, new="New")
-			self.assertEqual(sql.call_count, 1)
+			self.assertEqual(sql.call_count, 2)  # the same two: the old name is purged like a deleted company
 		self.assertEqual(len(frappe.db.after_commit._functions), before)  # no after-commit work, so no job
 		frappe.db.commit()
 		self.enqueue.assert_not_called()
@@ -290,6 +339,20 @@ class PurgeCase(LifecycleBase):
 		self.assertEqual(sum(_remaining(old).values()), 0)
 		self.assertEqual(sum(_remaining(new).values()), 0)
 		self.assertTrue(all(_remaining(other).values()))
+
+	def test_company_merge_blanks_only_the_old_samples(self):
+		"""N5: the survivor of a merge keeps its Build Summary samples (its evidence is still its own)."""
+		old, new = self.company(), self.company()
+		for company in (old, new):
+			self.full(company)
+			self.seed_summary(company, NEW, sample='["Sales Invoice|SINV-1"]')
+		lifecycle.on_company_rename(frappe._dict(name=new), "after_rename", old=old, new=new, merge=True)
+		self.commit()
+		sample = lambda company: frappe.db.sql(  # noqa: E731
+			f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (company,)
+		)[0][0]
+		self.assertIsNone(sample(old))
+		self.assertTrue(sample(new))
 
 	def test_tdr_own_company(self):
 		own, other = self.company(), self.company()
@@ -367,6 +430,7 @@ class PurgeCase(LifecycleBase):
 		with (
 			patch.object(lifecycle, "_is_site_wide", return_value=True),
 			patch.object(purge, "has_other_states", return_value=False),
+			patch.object(purge, "has_summary_samples", return_value=False),
 		):
 			lifecycle.on_deletion_record(_doc(own), "on_submit")
 		self.commit()
@@ -505,6 +569,35 @@ class RetentionCase(LifecycleBase):
 		for company in (recent, boundary, building):
 			self.assertEqual(_state_count(company), 1)
 		self.assertEqual([job.kwargs["company"] for job in self.row_jobs()], [old])
+
+	def test_retention_drop_keeps_the_summary_sample(self):
+		"""Only a Company delete or a Transaction Deletion blanks `sample`; an inactive company that exists keeps it."""
+		now = now_datetime().replace(microsecond=0)
+		old = self.company()
+		self.seed_state(old, last_opened=now - timedelta(days=46))
+		self.seed_summary(old, NEW, sample='["Sales Invoice|SINV-1"]')
+		with self.only_fixture_candidates():
+			self.assertEqual(purge.retention_drop(now - timedelta(days=45)), 1)
+		self.assertEqual(_state_count(old), 0)
+		self.assertEqual(
+			frappe.db.sql(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (old,))[0][0],
+			'["Sales Invoice|SINV-1"]',
+		)
+
+	def test_company_delete_after_retention_blanks_the_kept_sample(self):
+		"""Retention keeps the sample; the later Company delete finds no state row and still blanks it."""
+		now = now_datetime().replace(microsecond=0)
+		old = self.company()
+		self.seed_state(old, last_opened=now - timedelta(days=46))
+		self.seed_summary(old, NEW, sample='["Sales Invoice|SINV-1"]')
+		with self.only_fixture_candidates():
+			self.assertEqual(purge.retention_drop(now - timedelta(days=45)), 1)
+		self.assertEqual(_state_count(old), 0)
+		lifecycle.on_company_trash(frappe._dict(name=old))
+		self.commit()
+		self.assertIsNone(
+			frappe.db.sql(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (old,))[0][0]
+		)
 
 	def test_retention_recheck_under_lock_keeps_reopened(self):
 		now = now_datetime().replace(microsecond=0)
@@ -825,6 +918,347 @@ class PurgeRowsJobCase(LifecycleBase):
 		self.assertEqual(purge.purge_rows_job(company, [str(OLD)]), 6)
 
 
+class SummaryBlankOutCase(LifecycleBase):
+	"""Review cycle 1, M1 and m1: the sample blank-out locks one company, after the Index State row."""
+
+	def statements(self, action):
+		"""The SQL texts that `action` sends, in order (one string each, upper-cased, `FOR UPDATE` kept)."""
+		real = frappe.db.sql
+		seen = []
+
+		def wrapper(sql, *args, **kwargs):
+			seen.append(str(sql).upper())
+			return real(sql, *args, **kwargs)
+
+		with patch.object(frappe.db, "sql", wrapper):
+			action()
+		return seen
+
+	def position(self, seen, *needles):
+		return next(index for index, text in enumerate(seen) if all(needle in text for needle in needles))
+
+	def test_blank_out_follows_the_state_lock_and_delete(self):
+		"""A flip writes the state row, then its summary row: the purge takes the same order (no 1213)."""
+		company = self.company()
+		self.full(company)
+		self.seed_summary(company, NEW, sample='["Sales Invoice|SINV-1"]')
+		seen = self.statements(lambda: lifecycle.on_company_trash(frappe._dict(name=company)))
+		lock = self.position(seen, "FOR UPDATE", STATE_TABLE.upper())
+		deleted = self.position(seen, "DELETE FROM", STATE_TABLE.upper())
+		blank = self.position(seen, "UPDATE", SUMMARY_TABLE.upper())
+		self.assertLess(lock, deleted)
+		self.assertLess(deleted, blank)
+		self.commit()
+		self.assertIsNone(
+			frappe.db.sql(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (company,))[0][0]
+		)
+
+	def test_blank_out_updates_by_primary_key_chunks(self):
+		"""N4: the UPDATE names its rows, so no gap lock spans the rows of another company."""
+		company = self.company()
+		self.full(company)
+		for build in (OLD, NEW, BUILDING):
+			self.seed_summary(company, build, sample='["Sales Invoice|SINV-1"]')
+		with patch.object(purge, "DELETE_CHUNK", 2):
+			seen = self.statements(lambda: lifecycle.on_company_trash(frappe._dict(name=company)))
+		updates = [text for text in seen if "UPDATE" in text and SUMMARY_TABLE.upper() in text]
+		self.assertEqual(len(updates), 2)  # 3 rows in chunks of 2
+		for text in updates:
+			self.assertIn("`NAME` IN", text)
+			self.assertNotIn("`COMPANY`", text)
+		self.commit()
+		samples = frappe.db.sql(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (company,))
+		self.assertEqual(samples, ((None,),) * 3)
+
+	def test_blank_out_without_a_state_row_comes_last(self):
+		company = self.company()
+		self.seed_summary(company, NEW, sample='["Sales Invoice|SINV-1"]')
+		seen = self.statements(lambda: lifecycle.on_company_trash(frappe._dict(name=company)))
+		self.assertLess(
+			self.position(seen, "SELECT", STATE_TABLE.upper()),
+			self.position(seen, "UPDATE", SUMMARY_TABLE.upper()),
+		)
+
+	def test_a_recheck_that_refuses_blanks_nothing(self):
+		company = self.company()
+		self.full(company)
+		self.seed_summary(company, NEW, sample='["Sales Invoice|SINV-1"]')
+		self.assertIsNone(purge.purge_in_transaction(company, recheck=lambda *_: False, blank_sample=True))
+		self.commit()
+		self.assertEqual(_state_count(company), 1)
+		self.assertTrue(
+			frappe.db.sql(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (company,))[0][0]
+		)
+
+	def test_the_summary_table_has_a_company_index(self):
+		"""Without it the blank-out takes next-key locks on every row of the table under REPEATABLE READ."""
+		self.assertTrue(frappe.db.has_index(SUMMARY_TABLE, "company_version"))
+		columns = frappe.db.sql(
+			"SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() "
+			"AND TABLE_NAME = %s AND INDEX_NAME = 'company_version' ORDER BY SEQ_IN_INDEX",
+			(SUMMARY_TABLE,),
+		)
+		self.assertEqual([row[0] for row in columns], ["company", "selector_version"])
+
+	def test_the_blank_out_reads_through_the_company_index(self):
+		company = self.company()
+		self.seed_summary(company, NEW, sample='["Sales Invoice|SINV-1"]')
+		plan = frappe.db.sql(
+			f"EXPLAIN SELECT name FROM `{SUMMARY_TABLE}` WHERE company = %s AND sample IS NOT NULL",
+			(company,),
+			as_dict=True,
+		)
+		self.assertEqual(plan[0]["key"], "company_version")
+
+	def test_a_summary_blank_out_needs_no_state_table(self):
+		company = self.company()
+		self.seed_summary(company, NEW, sample='["Sales Invoice|SINV-1"]')
+		with patch.object(frappe.db, "table_exists", side_effect=lambda name, *a: name != DOCTYPE_STATE):
+			self.assertIsNone(purge.purge_in_transaction(company, blank_sample=True))
+		self.commit()
+		self.assertIsNone(
+			frappe.db.sql(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (company,))[0][0]
+		)
+
+	def test_purge_in_the_middle_of_a_select_unit_leaves_no_candidate_row(self):
+		"""A build that is selecting (candidates written, no summary yet) goes with its company; evidence stays blank."""
+		company = self.company()
+		self.seed_state(company, build_version=NEW, building_version=BUILDING)
+		self.seed_candidates(company, BUILDING, rows=3)
+		self.seed_candidates(company, NEW, rows=1)
+		self.seed_summary(company, NEW, sample='["Sales Invoice|SINV-1"]')
+		lifecycle.on_company_trash(frappe._dict(name=company))
+		self.commit()
+		self.run_row_jobs()
+		self.assertEqual(_count(CANDIDATE_TABLE, company), 0)
+		self.assertEqual(
+			_count(SUMMARY_TABLE, company), 1
+		)  # the old evidence stays; no row for the dead build
+		self.assertEqual(_count(SUMMARY_TABLE, company, BUILDING), 0)
+		self.assertIsNone(
+			frappe.db.sql(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (company,))[0][0]
+		)
+
+	def test_sitewide_job_blanks_every_sample_even_without_a_state(self):
+		"""m1: a site-wide Transaction Deletion clears the samples of companies that have no Index State."""
+		stateless, with_state = self.company(), self.company()
+		self.full(with_state)
+		for name in (stateless, with_state):
+			self.seed_summary(name, NEW, sample='["Sales Invoice|SINV-1"]')
+		self.assertTrue(purge.has_summary_samples())
+		purge.purge_sitewide_job()
+		for name in (stateless, with_state):
+			self.assertIsNone(
+				frappe.db.sql(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (name,))[0][0], name
+			)
+			self.assertEqual(_count(SUMMARY_TABLE, name), 1)  # the evidence row stays
+		self.assertFalse(purge.has_summary_samples())
+
+	def test_sitewide_record_queues_the_job_for_samples_alone(self):
+		own = self.company()
+		self.full(own)
+		self.seed_summary(self.company(), NEW, sample='["Sales Invoice|SINV-1"]')
+		with (
+			patch.object(lifecycle, "_is_site_wide", return_value=True),
+			patch.object(purge, "has_other_states", return_value=False),
+		):
+			lifecycle.on_deletion_record(_doc(own), "on_submit")
+		self.commit()
+		self.assertEqual(
+			len([c for c in self.enqueue.call_args_list if c.args[0] == purge_sitewide_method()]), 1
+		)
+
+	def test_sitewide_job_rolls_back_when_the_final_blank_out_fails(self):
+		"""The blank-out of every sample is part of the job: its failure is rolled back and raised like a company's."""
+		self.full(self.company())
+		events, real_rollback = [], frappe.db.rollback
+
+		def failing_blank():
+			events.append("blank")
+			raise RuntimeError("blank failed")
+
+		def rollback(*args, **kwargs):
+			events.append("rollback")
+			return real_rollback(*args, **kwargs)
+
+		with (
+			patch.object(purge, "blank_all_summary_samples", failing_blank),
+			patch.object(frappe.db, "rollback", rollback),
+		):
+			with self.assertRaises(RuntimeError):
+				purge.purge_sitewide_job()
+		self.assertEqual(events[-2:], ["blank", "rollback"])
+
+	def test_sitewide_job_without_the_tables(self):
+		with patch.object(frappe.db, "table_exists", return_value=False):
+			self.assertEqual(purge.purge_sitewide_job(), 0)
+			self.assertEqual(purge.blank_all_summary_samples(), 0)
+			self.assertFalse(purge.has_summary_samples())
+
+
+class NewTablesCase(LifecycleBase):
+	"""The open candidate rows go with their company; the Build Summary rows (the hold of the company) stay."""
+
+	def test_purge_deletes_candidates_keeps_summaries(self):
+		company = self.company()
+		self.full(company)
+		self.seed_candidates(company, NEW, rows=3)
+		self.seed_candidates(company, OLD, rows=2)
+		self.seed_summary(company, NEW, sample='["Sales Invoice|SINV-1"]')
+		lifecycle.on_company_trash(frappe._dict(name=company))
+		self.commit()
+		self.run_row_jobs()
+		self.assertEqual(
+			(_count(CANDIDATE_TABLE, company, NEW), _count(CANDIDATE_TABLE, company, OLD)), (0, 0)
+		)
+		self.assertEqual(_count(SUMMARY_TABLE, company), 1)  # kept (C2-DEP-1)
+		sample, verdict = frappe.db.sql(
+			f"SELECT sample, verdict FROM `{SUMMARY_TABLE}` WHERE company = %s", (company,)
+		)[0]
+		self.assertFalse(sample)  # blanked: it is the one column that holds voucher names
+		self.assertEqual(verdict, "clean")
+
+	def test_a_company_created_again_under_its_name_inherits_the_hold(self):
+		"""The Build Summary rows are keyed by the company name and outlive the company: a company created again
+		under the same name starts held, and its next build is the one check build. A rename frees the new name."""
+		company, renamed = self.company(), self.company()
+		self.full(company)
+		self.seed_summary(company, NEW, verdict="miss", mode="on")
+		self.assertEqual(open_selector.hold_reason(company), "canary_miss")
+		lifecycle.on_company_trash(frappe._dict(name=company))
+		self.commit()
+		self.run_row_jobs()
+		self.assertEqual(
+			open_selector.hold_reason(company), "canary_miss"
+		)  # a company created again inherits it
+		lifecycle.on_company_rename(frappe._dict(name=renamed), old=company, new=renamed)
+		self.commit()
+		self.assertIsNone(open_selector.hold_reason(renamed))  # the new name has no rows
+
+	def test_purge_blanks_only_its_own_companys_sample(self):
+		company, other = self.company(), self.company()
+		self.full(company)
+		self.full(other)
+		for name in (company, other):
+			self.seed_summary(name, NEW, sample='["Sales Invoice|SINV-1"]')
+		lifecycle.on_company_trash(frappe._dict(name=company))
+		self.commit()
+		self.assertTrue(
+			frappe.db.sql(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (other,))[0][0]
+		)
+
+	def test_drop_old_summaries(self):
+		old, recent = self.company(), self.company()
+		self.seed_summary(old, NEW, age_days=SUMMARY_KEEP_DAYS + 1)
+		self.seed_summary(recent, NEW, age_days=SUMMARY_KEEP_DAYS - 1)
+		self.assertGreaterEqual(purge.drop_old_summaries(), 1)
+		self.assertEqual((_count(SUMMARY_TABLE, old), _count(SUMMARY_TABLE, recent)), (0, 1))
+
+	def test_drop_old_summaries_ages_a_row_without_flipped_at_by_creation(self):
+		old, recent = self.company(), self.company()
+		for company, age in ((old, SUMMARY_KEEP_DAYS + 1), (recent, SUMMARY_KEEP_DAYS - 1)):
+			self.seed_summary(company, NEW)
+			frappe.db.sql(
+				f"UPDATE `{SUMMARY_TABLE}` SET flipped_at = NULL, creation = %s WHERE company = %s",
+				(add_days(now_datetime(), -age), company),
+			)
+		frappe.db.commit()
+		self.assertGreaterEqual(purge.drop_old_summaries(), 1)
+		self.assertEqual((_count(SUMMARY_TABLE, old), _count(SUMMARY_TABLE, recent)), (0, 1))
+
+	def test_drop_old_summaries_without_the_table_is_a_noop(self):
+		with patch.object(frappe.db, "table_exists", return_value=False):
+			self.assertEqual(purge.drop_old_summaries(), 0)
+
+	def read_open(self, sql: str, company: str):
+		"""A read in the open transaction: no rollback first, so an uncommitted change shows."""
+		return frappe.db.sql(sql, (company,))[0][0]
+
+	def test_blank_all_summary_samples_rolls_back_the_chunk_that_fails_to_commit(self):
+		company = self.company()
+		self.seed_summary(company, NEW, sample='["Sales Invoice|SINV-1"]')
+		with (
+			patch.object(purge, "DELETE_CHUNK", 10_000),
+			patch.object(frappe.db, "commit", side_effect=OSError("lost connection")),
+		):
+			with self.assertRaises(OSError):
+				purge.blank_all_summary_samples()
+		self.assertTrue(
+			self.read_open(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", company),
+			"the UPDATE of the failed chunk must be rolled back",
+		)
+
+	def test_drop_old_summaries_rolls_back_the_chunk_that_fails_to_commit(self):
+		company = self.company()
+		self.seed_summary(company, NEW, age_days=SUMMARY_KEEP_DAYS + 1)
+		with (
+			patch.object(purge, "DELETE_CHUNK", 10_000),
+			patch.object(frappe.db, "commit", side_effect=OSError("lost connection")),
+		):
+			with self.assertRaises(OSError):
+				purge.drop_old_summaries()
+		self.assertEqual(
+			self.read_open(f"SELECT COUNT(*) FROM `{SUMMARY_TABLE}` WHERE company = %s", company),
+			1,
+			"the DELETE of the failed chunk must be rolled back",
+		)
+
+	def park_foreign_aged_summaries(self, *own: str) -> None:
+		"""Make every aged Build Summary row of another company stop matching the age predicate of the purge.
+
+		`drop_old_summaries` rolls back first and commits per chunk, so a change made in the test's open
+		transaction would be lost and a deleted foreign row would stay deleted. The rows are therefore re-dated by
+		`flipped_at` in a committed write, and the cleanup puts each original value back (also a NULL).
+		"""
+		summary = frappe.qb.DocType(DOCTYPE_BUILD_SUMMARY)
+		cutoff = now_datetime() - timedelta(days=SUMMARY_KEEP_DAYS)
+		aged = (
+			frappe.qb.from_(summary)
+			.select(summary.name, summary.flipped_at)
+			.where((Coalesce(summary.flipped_at, summary.creation) < cutoff) & summary.company.notin(own))
+			.run()
+		)
+
+		def restore():
+			frappe.db.rollback()
+			for name, flipped_at in aged:
+				frappe.qb.update(summary).set(summary.flipped_at, flipped_at).where(
+					summary.name == name
+				).run()
+			frappe.db.commit()
+
+		self.addCleanup(restore)
+		for name, _ in aged:
+			frappe.qb.update(summary).set(summary.flipped_at, now_datetime()).where(
+				summary.name == name
+			).run()
+		frappe.db.commit()
+
+	def test_the_chunk_jobs_keep_what_an_earlier_chunk_committed(self):
+		"""A failure in chunk 2 undoes chunk 2 only: chunk 1 is committed and stays."""
+		first, second = self.company(), self.company()
+		for company in (first, second):
+			self.seed_summary(company, NEW, age_days=SUMMARY_KEEP_DAYS + 1)
+		# A chunk of 1 takes any aged row of the site: only these two may match, or chunk 1 can be a foreign row.
+		self.park_foreign_aged_summaries(first, second)
+		real, calls = frappe.db.commit, []
+
+		def commit_once():
+			calls.append(1)
+			if len(calls) > 1:
+				raise OSError("lost connection")
+			real()
+
+		with patch.object(purge, "DELETE_CHUNK", 1), patch.object(frappe.db, "commit", commit_once):
+			with self.assertRaises(OSError):
+				purge.drop_old_summaries()
+		counts = [
+			self.read_open(f"SELECT COUNT(*) FROM `{SUMMARY_TABLE}` WHERE company = %s", name)
+			for name in (first, second)
+		]
+		self.assertEqual(sorted(counts), [0, 1])  # the chunk that committed is gone, the other one is back
+
+
 class JanitorWiringCase(LifecycleBase):
 	def test_janitor_job_runs_the_company_then_the_orphan_sweep(self):
 		order = MagicMock()
@@ -890,6 +1324,9 @@ class JanitorWiringCase(LifecycleBase):
 		flip.checkpoint = {}
 		with (
 			patch.object(flip, "_fields", return_value={"x": 1}),
+			patch.object(
+				flip, "_summarize"
+			),  # the summary step has its own tests; this one is about the janitor order
 			patch.object(rebuild_flip.state, "save", order.save),
 			patch.object(frappe.db, "commit", order.commit),
 			patch.object(rebuild_flip.jobs, "enqueue_janitor", order.janitor),
@@ -904,6 +1341,7 @@ class JanitorWiringCase(LifecycleBase):
 		flip.row = SimpleNamespace(company="Co")
 		with (
 			patch.object(flip, "_fields", return_value={}),
+			patch.object(flip, "_summarize"),
 			patch.object(rebuild_flip.state, "save"),
 			patch.object(frappe.db, "commit") as commit,
 			patch.object(rebuild_flip.jobs, "enqueue_janitor") as janitor,

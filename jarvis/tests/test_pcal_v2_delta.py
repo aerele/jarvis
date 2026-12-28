@@ -23,10 +23,12 @@ from frappe.utils import get_datetime, now_datetime
 
 from jarvis.payment_calendar.open_index import (
 	book_month,
+	build_summary,
 	change_sources,
 	delta,
 	jobs,
 	metrics,
+	open_selector,
 	rebuild,
 	reconcile,
 	state,
@@ -37,6 +39,7 @@ from jarvis.payment_calendar.open_index import lock as lock_mod
 from jarvis.payment_calendar.open_index.constants import (
 	DEADLOCK_RETRIES,
 	DOCTYPE_BOOK_MONTH,
+	DOCTYPE_CANDIDATE,
 	DOCTYPE_OPEN_DAY,
 	DOCTYPE_OPEN_ITEM,
 	DOCTYPE_OUTLIER,
@@ -58,6 +61,7 @@ DAY = f"tab{DOCTYPE_OPEN_DAY}"
 OUTLIER = f"tab{DOCTYPE_OUTLIER}"
 STATE = f"tab{DOCTYPE_STATE}"
 BOOK = f"tab{DOCTYPE_BOOK_MONTH}"
+CANDIDATE = f"tab{DOCTYPE_CANDIDATE}"
 PLE = "Payment Ledger Entry"
 SI, PI = "Sales Invoice", "Purchase Invoice"
 SOURCES = ("ple", "invoice", "unreconcile", "ral")
@@ -65,7 +69,7 @@ SOURCES = ("ple", "invoice", "unreconcile", "ral")
 
 def _wipe(company: str) -> None:
 	frappe.db.rollback()
-	for table in (ITEM, DAY, OUTLIER, BOOK):
+	for table in (ITEM, DAY, OUTLIER, BOOK, CANDIDATE):
 		frappe.db.sql(f"DELETE FROM `{table}` WHERE company = %s", (company,))  # nosemgrep
 	frappe.db.sql(f"DELETE FROM `{STATE}` WHERE name = %s", (company,))  # nosemgrep
 	frappe.db.commit()
@@ -847,6 +851,83 @@ class TestReplay(DeltaBase):
 		with self.assertRaises(lock_mod.LockLost):
 			self.run_delta(target=BUILDING + 1)
 
+	def shadow_replay(self, **select):
+		"""A replay with a `miss` row for a fresh invoice, under the given `select` block of the checkpoint."""
+		checkpoint = {"phase": "replay", "select": {"mode": "shadow", "done": True, **select}}
+		self.building_state(rebuild_checkpoint=checkpoint)
+		invoice = self.invoice()
+		open_selector.record_missing(self.company, BUILDING, [(SI, invoice.name)])
+		frappe.db.commit()
+		return invoice
+
+	def counts(self) -> dict:
+		return open_selector.miss_counts(self.company, BUILDING)
+
+	def test_replay_marks_the_rebuilt_miss_late(self) -> None:
+		invoice = self.shadow_replay()
+		self.run_delta(target=BUILDING)
+		self.assertTrue(self.item_rows(invoice.name, BUILDING))
+		self.assertEqual(self.counts(), {"miss": 0, "late": 1, "deferred": 0})
+
+	def test_replay_marks_nothing_when_the_selector_is_off(self) -> None:
+		for select in ({"effective": "off"}, {"mode": "off"}):
+			with self.subTest(select=select):
+				_wipe(self.company)
+				state.create(self.company)
+				invoice = self.shadow_replay(**select)
+				self.run_delta(target=BUILDING)
+				self.assertTrue(self.item_rows(invoice.name, BUILDING))
+				self.assertEqual(self.counts(), {"miss": 1, "late": 0, "deferred": 0})
+
+	def test_marking_error_never_fails_the_replay(self) -> None:
+		invoice = self.shadow_replay()
+		name = invoice.name
+		with (
+			patch.object(open_selector, "mark_replayed", side_effect=ValueError(f"cannot mark {name}")),
+			patch.object(frappe, "logger") as logger,
+		):
+			outcome = self.run_delta(target=BUILDING)
+		self.assertEqual(outcome.status, "done")
+		self.assertTrue(self.item_rows(invoice.name, BUILDING))
+		logged = " ".join(str(call) for call in logger.mock_calls)
+		self.assertIn("ValueError", logged)
+		self.assertNotIn(name, logged)
+		self.assertEqual(self.counts(), {"miss": 1, "late": 0, "deferred": 0})
+
+	def test_marking_error_is_alerted_and_kept_for_the_verdict(self) -> None:
+		"""M2: the failed marks are no silent warning: an alert (class and errno), and `select.mark_error` in the checkpoint."""
+		invoice = self.shadow_replay()
+		with patch.object(
+			open_selector,
+			"mark_replayed",
+			side_effect=frappe.db.ProgrammingError(1146, f"no table {invoice.name}"),
+		):
+			self.run_delta(target=BUILDING)
+		alerts = [
+			call.args for call in self.queue_alert.call_args_list if call.args[0] == "open_selector_failed"
+		]
+		self.assertEqual(len(alerts), 1)
+		self.assertIn("mark failed class=ProgrammingError errno=1146 phase=mark", alerts[0][2])
+		self.assertNotIn(invoice.name, alerts[0][2])
+		self.assertEqual(self.state().rebuild_checkpoint["select"]["mark_error"], "ProgrammingError")
+		self.assertEqual(
+			build_summary.verdict(self.state().rebuild_checkpoint, self.counts()["miss"]), "failed"
+		)  # the miss row that was not marked `late` is no proof of a miss
+
+	def test_marking_timeout_propagates(self) -> None:
+		self.shadow_replay()
+		with (
+			patch.object(open_selector, "mark_replayed", side_effect=TimeoutError),
+			self.assertRaises(TimeoutError),
+		):
+			self.run_delta(target=BUILDING)
+
+	def test_normal_delta_marks_nothing(self) -> None:
+		invoice = self.shadow_replay()
+		self.run_delta()
+		self.assertTrue(self.item_rows(invoice.name, BUILD))
+		self.assertEqual(self.counts(), {"miss": 1, "late": 0, "deferred": 0})
+
 
 class TestEmptySide(DeltaBase):
 	def empty_payable(self) -> None:
@@ -1031,7 +1112,7 @@ class TestBigParty(DeltaBase):
 		return invoice
 
 	def test_large_party_is_deferred_not_reconciled(self) -> None:
-		self.cancelled_party()
+		invoice = self.cancelled_party()
 		with (
 			patch.object(delta, "SOURCE3_PARTY_ROWS", 0),
 			patch.object(reconcile, "reconcile_parties", wraps=reconcile.reconcile_parties) as spy,
@@ -1039,6 +1120,7 @@ class TestBigParty(DeltaBase):
 			outcome = self.run_delta()
 		spy.assert_not_called()
 		self.assertEqual((outcome.status, outcome.deferred), ("done", 1))
+		self.assertEqual(outcome.deferred_parties, (("Customer", invoice.customer),))
 		calls = self.enqueued(".job_entries.job_reconcile")
 		self.assertEqual(len(calls), 1)
 		self.assertFalse(calls[0].kwargs["full"])
@@ -1076,6 +1158,7 @@ class TestBigParty(DeltaBase):
 		self.set_state(last_reconcile_at=stamp, last_full_reconcile_at=stamp)
 		outcome = self.run_in_maintenance()
 		self.assertEqual(outcome.deferred, 0)
+		self.assertEqual(outcome.deferred_parties, ())
 		row = self.state()
 		self.assertEqual(row.last_reconcile_at, stamp)
 		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")

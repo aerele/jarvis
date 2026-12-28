@@ -31,9 +31,22 @@ from datetime import datetime
 import frappe
 from frappe.utils import add_months, get_datetime, now_datetime
 
-from jarvis.payment_calendar.open_index import bench_slots, change_sources, jobs, state, writer
+from jarvis.payment_calendar.open_index import (
+	bench_slots,
+	build_summary,
+	change_sources,
+	isolation,
+	jobs,
+	metrics,
+	state,
+	writer,
+)
 from jarvis.payment_calendar.open_index import rebuild_reads as reads
 from jarvis.payment_calendar.open_index.constants import (
+	CANDIDATE_TABLE,
+	DEFERRED_MARK_MAX_S,
+	DEFERRED_PARTIES_MAX,
+	DOCTYPE_CANDIDATE,
 	DOCTYPE_STATE,
 	INDEX_DOCTYPES,
 	INDEX_TABLES,
@@ -42,6 +55,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	REBUILD_SLICE_S,
 	SIDES,
 	STATE_TABLE,
+	present,
 )
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
 from jarvis.payment_calendar.open_index.purge import delete_build_chunk
@@ -54,6 +68,9 @@ WAITING = "waiting_slot"
 # Two budgets and the retry delay fit within the 300 s janitor job limit (RES-m4).
 JANITOR_SLICE_S = 120
 CATCH_UP_ROUNDS = 3  # catch-up runs inside one lock tenure before the slice lets go and tries again
+_SUMMARY_SAVEPOINT = "pcal_summary"
+_FLIP_MARGIN_S = 30  # of the job timeout, kept for the rest of the flip after the Build Summary
+_SAVE_TRIES = 3  # saves of a deferral under a busy writer lock (each waits `LOCK_TIMEOUT_S`) before the run is called busy
 
 
 # -- public API -------------------------------------------------------------------------------
@@ -90,6 +107,9 @@ def janitor() -> int:
 def janitor_company(company: str, *, requeue=jobs.enqueue_janitor_retry) -> int:
 	"""Delete the rows of the builds of `company` that are neither current nor building. Return the rows deleted.
 
+	The Open Candidate rows of the CURRENT build go too: their evidence is in the Build Summary row that the flip wrote
+	(`_live_versions`).
+
 	Each batch runs under the writer lock after `begin_write` re-read the pointers: a build that became the
 	building one since the sweep began is never touched. A lost fence stops this company. A busy lock, or the
 	end of `JANITOR_SLICE_S`, queues the janitor job again and stops (RES-m4). Maintenance mode stops this company
@@ -100,11 +120,10 @@ def janitor_company(company: str, *, requeue=jobs.enqueue_janitor_retry) -> int:
 	row = state.get(company)
 	if row is None:
 		return 0
-	live = {row.build_version, row.building_version}
 	deadline = time.monotonic() + JANITOR_SLICE_S
 	check = switches.MaintenanceCheck()
 	deleted = 0
-	for table, version in _versions_of(company, exclude=live):
+	for table, version in _versions_of(company, row):
 		while True:
 			try:
 				count = _guarded_batch(company, table, version)
@@ -140,8 +159,9 @@ def sweep_orphans(*, requeue=jobs.enqueue_janitor_retry) -> int:
 	deadline = time.monotonic() + JANITOR_SLICE_S
 	check = switches.MaintenanceCheck()
 	deleted = 0
+	tables = present(INDEX_TABLES)
 	for company, version in sorted(pairs):
-		for table in INDEX_TABLES:
+		for table in tables:
 			while state.get(company) is None:
 				count = delete_build_chunk(table, company, version)
 				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist each orphan delete and recheck state in a fresh transaction
@@ -168,6 +188,8 @@ class _Replay:
 		self.started = time.monotonic()
 		self.slot = None
 		self.check_slot = None
+		self.timed = False  # a build with a selector keeps the time of its replay for the Build Summary
+		self.pending_ms = 0  # replay time that a busy lock kept from being saved: the next save takes it
 
 	def run(self) -> str:
 		frappe.db.rollback()  # the reads of the run must see what is committed now
@@ -176,6 +198,7 @@ class _Replay:
 			return LOST
 		if row.building_version != self.build_version:
 			return STALE
+		self.timed = "select" in (row.rebuild_checkpoint or {})
 		try:
 			verdict = self._touch_heartbeat()
 		except (WriterBusy, LockLost):
@@ -241,28 +264,56 @@ class _Replay:
 		"""`run_delta` into the building build. Its `done` is returned as "done"; the others as slice outcomes."""
 		from jarvis.payment_calendar.open_index import delta  # a cycle at import time: delta imports rebuild
 
+		began = time.monotonic()
 		outcome = delta.run_delta(self.company, target=self.build_version, lock=lock)
-		if outcome.deferred:
-			self._remember_deferred(lock, outcome.deferred)
+		if outcome.deferred or self.timed:
+			self._remember_deferred(
+				lock,
+				outcome.deferred,
+				outcome.deferred_parties,
+				round((time.monotonic() - began) * 1000) if self.timed else 0,
+			)
 		status = outcome.status
 		return {delta.DONE: "done", delta.CONTINUE: CONTINUE, delta.BUSY: BUSY}.get(status, status)
 
-	def _remember_deferred(self, lock, count: int) -> None:
+	def _remember_deferred(self, lock, count: int, parties=(), ms: int = 0) -> None:
 		"""A party too large for a replay slice is left to a reconcile job; the flip queues it (the replay never
-		does). The count is kept in the checkpoint, which the next replay run and the flip read again."""
-		if lock is None:
-			with writer_lock(self.company) as own:
-				self._save_deferred(own, count)
-		else:
-			self._save_deferred(lock, count)
+		does). The count is kept in the checkpoint, which the next replay run and the flip read again. A shadow
+		build keeps the parties too (the flip tells a missed voucher of such a party from a true miss) and the
+		time of its replay runs."""
+		ms += self.pending_ms
+		urgent = bool(
+			count or parties
+		)  # a deferral is lost with the run; the time alone can wait for the next save
+		for attempt in range(_SAVE_TRIES if urgent else 1):
+			try:
+				if lock is None:
+					with writer_lock(self.company) as own:
+						self._save_deferred(own, count, parties, ms)
+				else:
+					self._save_deferred(lock, count, parties, ms)
+			except WriterBusy:
+				if urgent and attempt + 1 == _SAVE_TRIES:
+					raise
+				continue
+			self.pending_ms = 0
+			return
+		self.pending_ms = ms
 
-	def _save_deferred(self, lock, count: int) -> None:
+	def _save_deferred(self, lock, count: int, parties=(), ms: int = 0) -> None:
 		row = state.begin_write(lock)
 		if row.building_version != self.build_version:
 			frappe.db.rollback()
 			return
 		checkpoint = dict(row.rebuild_checkpoint or {})
-		checkpoint["deferred"] = checkpoint.get("deferred", 0) + count
+		if count:
+			checkpoint["deferred"] = checkpoint.get("deferred", 0) + count
+		if "select" in checkpoint:
+			checkpoint["select"] = _with_parties(checkpoint["select"], parties)
+			if ms:
+				spent = dict(checkpoint.get("phase_ms") or {})
+				spent["replay"] = spent.get("replay", 0) + ms
+				checkpoint["phase_ms"] = spent
 		state.save(lock, row, {"rebuild_checkpoint": checkpoint})
 		lock.assert_held()
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- save the deferred count for later replay and flip
@@ -306,7 +357,7 @@ class _Replay:
 					return outcome
 				verdict = self._verdict(row, reached)
 				if verdict == FLIPPED:
-					_Flip(lock, row).run()  # commits
+					_Flip(lock, row, elapsed_s=time.monotonic() - self.started).run()  # commits
 					return FLIPPED
 				if verdict:
 					frappe.db.rollback()
@@ -396,25 +447,79 @@ class _SideWindow:
 class _Flip:
 	"""The atomic swap: ONE fenced UPDATE of Index State, then the commit."""
 
-	def __init__(self, lock, row: state.IndexState):
+	def __init__(self, lock, row: state.IndexState, *, elapsed_s: float = 0.0):
 		self.lock = lock
 		self.row = row
 		self.checkpoint = row.rebuild_checkpoint or {}
 		self.reached = _reached(row)
+		self.elapsed_s = (
+			elapsed_s  # of the slice that flips: the settling of deferred parties must fit what is left
+		)
 
 	def run(self) -> None:
+		self._summarize()  # before the save: it reads the building build, which the save clears
 		state.save(self.lock, self.row, self._fields())
 		self.lock.assert_held()  # a lost lock stops here, before the commit
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish the new active build before queueing cleanup and reconcile
+		# A build with deferred parties owes the partial run for them, and no full run at once: a repair of a deferred
+		# party says nothing about the selector, so the daily full run is the re-proof of such a build.
+		deferred, reproof = bool(self.checkpoint.get("deferred")), self._open_pass_built()
 		if switches.maintenance_on():
-			# The flip itself is not blocked; `pcal_daily` and the tick restart both chains later. The reconcile
-			# of the large parties is not queued: it is marked as due, for the tick to queue after maintenance.
-			if self.checkpoint.get("deferred"):
+			# The flip itself is not blocked; `pcal_daily` and the tick restart both chains later. A reconcile job does
+			# nothing in maintenance: what it owes is marked as due, for the tick to queue after maintenance.
+			if deferred:
 				state.mark_reconcile_due(self.row.company)
+			elif reproof:
+				state.mark_full_reconcile_due(self.row.company)
 			return
 		jobs.enqueue_janitor(self.row.company)  # the old build's rows go in the janitor job (BN-37)
-		if self.checkpoint.get("deferred"):
+		if deferred:
 			jobs.enqueue_reconcile(self.row.company, False)  # the large parties the replay left out (BN-41)
+		elif reproof:
+			jobs.enqueue_reconcile(self.row.company, True)  # the full run that re-proves the build, at once
+
+	def _open_pass_built(self) -> bool:
+		"""True when the flipped build ran in mode `on` and its open pass built the calendar (no fallback of any kind).
+
+		The index of such a build holds only what the selector chose: a full reconcile reads the ledger again and tells
+		whether a voucher was left out. The reconcile side decides what a repair means: a hold of the company."""
+		return build_summary.open_pass_ran(self.checkpoint.get("select"))
+
+	def _marks_after_flip(self) -> dict:
+		"""The `reconcile_mark` after the flip: without the cursor of a full run when the open pass built this build.
+
+		A full run that started before the flip read the old build. Its cursor would serve the run that the flip queues:
+		that run would go on from the old position and end as a run that started before the flip, so the build would
+		never be re-proved. With no cursor the next full run starts fresh. The other marks of the last finished run stay.
+		A running job finds the cursor gone at its next step and ends."""
+		mark = self.row.reconcile_mark or {}
+		cursor = mark.get("cursor")
+		if not isinstance(cursor, dict) or not cursor.get("full") or not self._open_pass_built():
+			return {}
+		return {"reconcile_mark": {key: value for key, value in mark.items() if key != "cursor"}}
+
+	def _summarize(self) -> None:
+		"""Write the Build Summary row of the build, in a savepoint: a failure never stops the flip.
+
+		It is alerted by class and errno (`open_selector_summary_failed`): the build has no row, so the hold
+		read cannot see it and nothing else says so.
+		"""
+		with isolation.isolated(_SUMMARY_SAVEPOINT) as step:
+			build_summary.record(self.row, self.checkpoint, mark_s=self._mark_seconds())
+		if step.error:
+			frappe.logger("payment_calendar").warning(
+				"pcal2_summary failed class=%s", type(step.error).__name__
+			)
+			metrics.queue_alert(
+				"open_selector_summary_failed",
+				self.row.company,
+				f"summary failed {metrics.error_detail(step.error)} phase=summary",
+				self.row.building_version,
+			)
+
+	def _mark_seconds(self) -> float:
+		"""The time for settling the `miss` rows of deferred parties: the cap, and what the job timeout leaves."""
+		return max(min(DEFERRED_MARK_MAX_S, jobs.LONG_TIMEOUT_S - _FLIP_MARGIN_S - self.elapsed_s), 0.0)
 
 	def _fields(self) -> dict:
 		row, now = self.row, now_datetime()
@@ -436,6 +541,7 @@ class _Flip:
 			"window_set": row.building_window_set,
 			**self._windows(),
 			**marks,
+			**self._marks_after_flip(),
 			"ple_cursor": None,
 			"invoice_cursor": None,
 			"seen_set": self._seen(marks["ple_wm"]),
@@ -486,6 +592,22 @@ class _Flip:
 		)[0][0]
 
 
+def _with_parties(select: dict, parties) -> dict:
+	"""`select` with `parties` added to its deferred ones: sorted, without duplicates, at most `DEFERRED_PARTIES_MAX`.
+
+	More than that sets `deferred_overflow`: the flip then cannot tell every missed voucher of a deferred party, and its
+	verdict is `incomplete`.
+	"""
+	merged = {tuple(party) for party in (*select.get("deferred_parties", ()), *parties)}
+	if not merged:
+		return select
+	ordered = sorted(merged, key=change_sources.party_sort_key)
+	kept = {"deferred_parties": [list(party) for party in ordered[:DEFERRED_PARTIES_MAX]]}
+	if len(ordered) > DEFERRED_PARTIES_MAX:
+		kept["deferred_overflow"] = True
+	return {**select, **kept}
+
+
 def _reached(row: state.IndexState) -> dict:
 	return ((row.rebuild_checkpoint or {}).get("replay") or {}).get("reached") or {}
 
@@ -521,7 +643,7 @@ def companies_with_orphaned_builds() -> list[str]:
 	frappe.db.rollback()
 	index_state = frappe.qb.DocType(DOCTYPE_STATE)
 	live = {
-		company: {build_version, building_version}
+		company: (build_version, building_version)
 		for company, build_version, building_version in (
 			frappe.qb.from_(index_state)
 			.select(index_state.name, index_state.build_version, index_state.building_version)
@@ -529,10 +651,14 @@ def companies_with_orphaned_builds() -> list[str]:
 		)
 	}
 	stale = set()
-	for doctype in INDEX_DOCTYPES:
+	for doctype in present(INDEX_DOCTYPES):  # a table of a DocType that a migrate has not made yet is skipped
 		table = frappe.qb.DocType(doctype)
 		pairs = frappe.qb.from_(table).select(table.company, table.build_version).distinct().run()
-		stale |= {company for company, version in pairs if company in live and version not in live[company]}
+		stale |= {
+			company
+			for company, version in pairs
+			if company in live and version not in _live_versions(doctype == DOCTYPE_CANDIDATE, *live[company])
+		}
 	frappe.db.rollback()
 	return sorted(stale)
 
@@ -544,7 +670,7 @@ def _guarded_batch(company: str, table: str, version: int) -> int | None:
 	try:
 		with writer_lock(company) as lock:
 			row = state.begin_write(lock)
-			if version in (row.build_version, row.building_version):
+			if version in _live_versions(table == CANDIDATE_TABLE, row.build_version, row.building_version):
 				frappe.db.rollback()
 				return 0
 			count = delete_build_chunk(table, company, version)
@@ -556,21 +682,31 @@ def _guarded_batch(company: str, table: str, version: int) -> int | None:
 		return None
 
 
-def _versions_of(company: str, exclude: set) -> list[tuple[str, int]]:
-	"""(table, build_version) pairs of the company that are not in `exclude`, read now."""
+def _live_versions(candidates: bool, build_version: int, building_version: int) -> set:
+	"""The builds whose rows the janitor leaves: the current and the building one.
+
+	For the Open Candidate rows (`candidates`) only the building one: the rows of the current build served the compare
+	of that build, and the Build Summary row that the flip wrote holds what it found.
+	"""
+	return {building_version} if candidates else {build_version, building_version}
+
+
+def _versions_of(company: str, row: state.IndexState) -> list[tuple[str, int]]:
+	"""(table, build_version) pairs of the company that the janitor may delete (`_live_versions`), read now."""
 	pairs = []
-	for table in INDEX_TABLES:
+	for table in present(INDEX_TABLES):
 		rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- table comes from INDEX_TABLES, company is bound
 			f"SELECT DISTINCT build_version FROM `{table}` WHERE company = %s", (company,)
 		)
-		pairs += [(table, row[0]) for row in rows if row[0] not in exclude]
+		live = _live_versions(table == CANDIDATE_TABLE, row.build_version, row.building_version)
+		pairs += [(table, found[0]) for found in rows if found[0] not in live]
 	return pairs
 
 
 def _captured_pairs() -> set[tuple[str, int]]:
 	"""(company, build_version) of every index row of a company that has no Index State, read now."""
 	pairs = set()
-	for table in INDEX_TABLES:
+	for table in present(INDEX_TABLES):
 		pairs |= {
 			tuple(row)
 			for row in frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- table comes from INDEX_TABLES

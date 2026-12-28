@@ -23,6 +23,8 @@ from jarvis.tests.payment_calendar_fixtures import (
 )
 
 _COMPANY_ROWS = (
+	"Jarvis Payment Calendar Build Summary",  # shadow builds of fixture companies write these two (Fix B)
+	"Jarvis Payment Calendar Open Candidate",
 	"Advance Payment Ledger Entry",
 	"Payment Ledger Entry",
 	"GL Entry",

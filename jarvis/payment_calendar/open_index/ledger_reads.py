@@ -12,6 +12,8 @@ Amount reads skip `delinked = 1` rows (E-d). Only `ple_keys_any_state` sees them
 from decimal import Decimal
 
 import frappe
+from frappe.query_builder.functions import IfNull
+from pypika.terms import Not
 
 from jarvis.payment_calendar.open_index import metrics
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE, PS_PARENT_CHUNK
@@ -68,6 +70,18 @@ _PLE_COLUMNS = (
 )
 # The AR report's party_type <> 'Employee' also drops NULL and keeps an empty string.
 REPORT_LINES = "NOT (IFNULL(account_type, '') = 'Receivable' AND IFNULL(party_type, 'Employee') = 'Employee')"
+
+
+def against_target(against_type, against_no) -> tuple[str, str] | None:
+	"""The voucher a ledger row settles, or None: a row needs BOTH an against type and an against no.
+
+	NULL, '' and a blank (MariaDB PAD SPACE) are empty, as the selector counts them. A row with no target counts
+	on the voucher that wrote it. Every reader of a row's target takes it from here, so the keys they build can be
+	sorted and compared (a `(None, no)` key makes `sorted` raise `TypeError`).
+	"""
+	if (against_type or "").rstrip(" ") and (against_no or "").rstrip(" "):
+		return against_type, against_no
+	return None
 
 
 def ple_for_invoices(company: str, side: str, names: list[str]) -> dict[str, list]:
@@ -346,11 +360,29 @@ def party_index_hint(company: str) -> str:
 	return _hint(_PARTY_INDEX, company)
 
 
-def _hint(index: str, company: str, doctype: str = "Payment Ledger Entry") -> str:
-	"""` FORCE INDEX (x) ` when the index exists, else a space: a hint on a missing index is a SQL error.
+def index_present(index: str, company: str = "") -> bool:
+	"""True when the ledger has `index`, so a `frappe.qb` read may `.force_index(index)` (same cache and alert)."""
+	return _has_index(index, company, "Payment Ledger Entry")
 
-	The check runs once per process, site and table. A missing index falls back to the plain query, with a
-	warning and an `index_missing` alert (index and doctype only). The caller flushes the alert after its commit.
+
+def report_lines(table):
+	"""`REPORT_LINES` as a `frappe.qb` criterion on `table` (a Payment Ledger Entry): the AR report's own filter."""
+	return Not(
+		(IfNull(table.account_type, "") == "Receivable")
+		& (IfNull(table.party_type, "Employee") == "Employee")
+	)
+
+
+def _hint(index: str, company: str, doctype: str = "Payment Ledger Entry") -> str:
+	"""` FORCE INDEX (x) ` when the index exists, else a space: a hint on a missing index is a SQL error."""
+	return f" FORCE INDEX ({index}) " if _has_index(index, company, doctype) else " "
+
+
+def _has_index(index: str, company: str, doctype: str) -> bool:
+	"""True when `doctype` has `index`. The check runs once per process, site and table.
+
+	A missing index falls back to the plain query, with a warning and an `index_missing` alert (index and doctype
+	only). The caller flushes the alert after its commit.
 	"""
 	cache_key = (frappe.local.site, doctype, index)
 	if cache_key not in _INDEX_PRESENT:
@@ -358,7 +390,7 @@ def _hint(index: str, company: str, doctype: str = "Payment Ledger Entry") -> st
 		if not _INDEX_PRESENT[cache_key]:
 			frappe.logger("payment_calendar").warning("ledger_reads: %s index %s is missing", doctype, index)
 			metrics.queue_alert("index_missing", company, f"doctype={doctype} index={index}")
-	return f" FORCE INDEX ({index}) " if _INDEX_PRESENT[cache_key] else " "
+	return _INDEX_PRESENT[cache_key]
 
 
 def _select(sql: str, values: dict) -> list:

@@ -54,8 +54,6 @@ _unrelated(
     get_billing_profile
     get_invoices
     get_llm_apply_operation
-    get_llm_connection_health
-    get_llm_connection_status
     get_llm_usage
     get_subscription_status
     is_onboarded
@@ -391,6 +389,14 @@ _unrelated(
     get_routine_proposal
     get_proposal_record_fields
     save_routine_proposal
+    """,
+)
+
+_unrelated(
+	"jarvis.api",
+	"Plugin-signed write-ledger status: the signed session bearer alone selects the conversation, and the call id is looked up only inside it; chat identifiers grant no authority.",
+	"""
+    tool_call_status
     """,
 )
 

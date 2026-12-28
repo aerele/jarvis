@@ -11,14 +11,23 @@ from frappe.utils.background_jobs import get_queue
 from redis.exceptions import RedisError
 from rq.job import Job
 
+from jarvis.payment_calendar import guard
 from jarvis.payment_calendar.duck import build as duck_build
 from jarvis.payment_calendar.duck import gate as duck_gate
 from jarvis.payment_calendar.duck import jobs as duck_jobs
 from jarvis.payment_calendar.duck import parity
 from jarvis.payment_calendar.errors import TIMEOUTS
-from jarvis.payment_calendar.open_index import bench_slots, metrics, purge, rebuild, rebuild_flip, state
+from jarvis.payment_calendar.open_index import (
+	bench_slots,
+	metrics,
+	open_selector,
+	purge,
+	rebuild,
+	rebuild_flip,
+	state,
+)
 from jarvis.payment_calendar.open_index import jobs as index_jobs
-from jarvis.payment_calendar.open_index.constants import DOCTYPE_STATE
+from jarvis.payment_calendar.open_index.constants import DOCTYPE_BUILD_SUMMARY, DOCTYPE_STATE
 from jarvis.payment_calendar.v2 import constants, export_job, switches, warm
 from jarvis.payment_calendar.v2.triggers import ACTIVE_FOR, duck_recovery_due
 
@@ -68,6 +77,7 @@ def pcal_daily():
 	if not switches.jobs_allowed():
 		return "stopped"
 	_run(purge.RETENTION_OPERATION, lambda: purge.retention_drop(now_datetime() - constants.RETENTION))
+	_run("schedule_summaries", purge.drop_old_summaries)
 	swept = _run("schedule_orphans", rebuild_flip.sweep_orphans, flush=True)
 	_run("schedule_janitors", _requeue_janitors, flush=True)
 	return swept
@@ -86,13 +96,39 @@ def recover(company):
 	return _run("recover", lambda: _recover(company), flush=True)
 
 
+# The selector report of a site that has no table to read (before `migrate`): company counts, all zero.
+_NO_SELECTOR = {"on": 0, "fell_back": 0, "failed": 0, "held": 0}
+
+
+def _selector_report() -> dict:
+	"""The key `mode` and the company counts of `open_selector.selector_counts`: on, fell_back, failed, held.
+
+	A report that cannot be read must not take the health check down with it: any error that the caller's transaction
+	survives is logged by class and the counts read as zeros.
+	"""
+	mode = {"mode": switches.open_selector_mode() or "unreadable"}  # the site key: off, shadow, on
+	if not frappe.db.table_exists(DOCTYPE_BUILD_SUMMARY):
+		return mode | _NO_SELECTOR
+	try:
+		return mode | open_selector.selector_counts()
+	except Exception as exc:
+		if guard.propagates(exc):
+			raise
+		frappe.logger("payment_calendar").warning(
+			"pcal2_health selector_report failed class=%s", type(exc).__name__
+		)
+		return mode | _NO_SELECTOR
+
+
 def health() -> dict:
 	"""Return site counts and bench queue ages, with no row or job identifiers."""
 	now = now_datetime()
 	if frappe.db.table_exists(DOCTYPE_STATE):
 		counts, oldest_delta = rebuild.index_health(now - ACTIVE_FOR)
+		selector = _selector_report()
 	else:
 		counts, oldest_delta = dict.fromkeys(("ready", "building", "parked", "failed"), 0), None
+		selector = {"mode": switches.open_selector_mode() or "unreadable"} | _NO_SELECTOR
 	errors, slot_wait, backlog = _error_health(now)
 	allowed, reason = switches.gate_state()
 	ci = os.environ.get("CI")
@@ -104,6 +140,7 @@ def health() -> dict:
 		"oldest_delta_age_s": _age_s(oldest_delta, now),
 		"error_log_last_hour": errors,
 		"alerts_last_hour": {"slot_wait": slot_wait, "queue_backlog": backlog},
+		"open_selector": selector,
 		"queues": {name: _queue_health(name) for name in ("long", "default")},
 		"last_execution": _last_execution(),
 		"jobs_allowed": allowed,
@@ -177,7 +214,7 @@ class _Tick:
 		if row is None:
 			return
 		if not state.company_exists(company):
-			purge.purge_and_commit(company)
+			purge.purge_and_commit(company, blank_sample=True)
 			return
 		if row.building_version:
 			rebuild.check_waiting(row, now=self.now, bench_park_count=bench_park_count)

@@ -31,6 +31,8 @@ from jarvis.payment_calendar.open_index import lock as lock_mod
 from jarvis.payment_calendar.open_index.constants import (
 	ADJUSTMENT_KINDS,
 	DOCTYPE_BOOK_MONTH,
+	DOCTYPE_BUILD_SUMMARY,
+	DOCTYPE_CANDIDATE,
 	DOCTYPE_OPEN_DAY,
 	DOCTYPE_OPEN_ITEM,
 	DOCTYPE_OUTLIER,
@@ -49,6 +51,8 @@ DAY = f"tab{DOCTYPE_OPEN_DAY}"
 OUTLIER = f"tab{DOCTYPE_OUTLIER}"
 STATE = f"tab{DOCTYPE_STATE}"
 BOOK = f"tab{DOCTYPE_BOOK_MONTH}"
+CANDIDATE = f"tab{DOCTYPE_CANDIDATE}"
+SUMMARY = f"tab{DOCTYPE_BUILD_SUMMARY}"
 PLE = "Payment Ledger Entry"
 INVOICES = frozenset(INVOICE_DOCTYPE.values())
 TERM_KINDS = ("term", "due")
@@ -504,7 +508,7 @@ def _wipe(*companies: str) -> None:
 	"""Every index row of the companies (committed). A company filter only: other runs' rows are left alone."""
 	frappe.db.rollback()
 	for company in companies:
-		for table in (ITEM, DAY, OUTLIER, BOOK):
+		for table in (ITEM, DAY, OUTLIER, BOOK, CANDIDATE, SUMMARY):
 			frappe.db.sql(f"DELETE FROM `{table}` WHERE company = %s", (company,))  # nosemgrep
 		frappe.db.sql(f"DELETE FROM `{STATE}` WHERE name = %s", (company,))  # nosemgrep
 	frappe.db.commit()

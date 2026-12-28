@@ -3,6 +3,7 @@ import frappe
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tools._bulk import _MAX_BATCH
 from jarvis.tools._doc_parts import DocPart
+from jarvis.tools._secret_guard import refuse_secret_doctype, refuse_secret_fields, strip_secret_fields
 
 _NO_NAME_MESSAGE = (
 	"Pass name (one document) or names (a non-empty list). For a single "
@@ -58,6 +59,7 @@ def get_doc(
 	if not frappe.db.exists("DocType", doctype):
 		raise InvalidArgumentError(f"unknown doctype: {doctype}")
 	part = DocPart(fields, child_table, start, limit, text_offset, text_length)
+	_refuse_secret_request(doctype, part)
 
 	if frappe.get_meta(doctype).issingle:
 		# names=[...] on a Single is meaningless as a name list (its one
@@ -89,6 +91,19 @@ def get_doc(
 	return part.of(_get_doc_one(doctype, name))
 
 
+def _refuse_secret_request(doctype: str, part: DocPart) -> None:
+	"""A credentials doctype is not read; a part read may not name a secret field of
+	the document (or of the child table it pages)."""
+	refuse_secret_doctype(doctype)
+	target = doctype
+	if part.child_table:
+		df = frappe.get_meta(doctype).get_field(part.child_table)
+		target = df.options if df and df.options else doctype
+		refuse_secret_doctype(target)
+	if part.fields:
+		refuse_secret_fields(target, part.fields)
+
+
 def _get_doc_one(doctype: str, name: str) -> dict:
 	"""Existence + per-record read-permission check, then the doc dict."""
 	if not frappe.db.exists(doctype, name):
@@ -106,7 +121,7 @@ def _get_doc_one(doctype: str, name: str) -> dict:
 		raise PermissionDeniedError(f"no read permission on {doctype} {name}")
 
 	doc.apply_fieldlevel_read_permissions()
-	return doc.as_dict(no_default_fields=False)
+	return strip_secret_fields(doctype, doc.as_dict(no_default_fields=False))
 
 
 def _get_single(doctype: str) -> dict:
@@ -120,7 +135,7 @@ def _get_single(doctype: str) -> dict:
 
 	doc = frappe.get_single(doctype)
 	doc.apply_fieldlevel_read_permissions()
-	return doc.as_dict(no_default_fields=False)
+	return strip_secret_fields(doctype, doc.as_dict(no_default_fields=False))
 
 
 def _get_doc_batch(doctype: str, names: list) -> dict:
