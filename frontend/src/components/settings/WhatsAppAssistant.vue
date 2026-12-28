@@ -29,8 +29,8 @@
 					title="Answer messages from your team"
 					help="A listed person writes to your business number and mentions the assistant's name. Replies come from that number."
 					:model-value="state.enabled"
-					:disabled="saving || !form.name.trim()"
-					@update:model-value="(on) => save(on)"
+					:disabled="saving || (!state.enabled && !form.name.trim())"
+					@update:model-value="(on) => (on ? save(true) : turnOff())"
 				/>
 				<FormControl
 					v-model="form.name"
@@ -279,6 +279,19 @@ async function save(enabled) {
 		toast.success("Assistant saved");
 	} catch (e) {
 		toast.error(errHtml(e, "Could not save the assistant."));
+	} finally {
+		saving.value = false;
+	}
+}
+
+// Sends what is saved, not what is typed: a mistake in the form must never keep it on.
+async function turnOff() {
+	saving.value = true;
+	try {
+		apply(await whatsappSaveAssistant({ ...saved.value, enabled: false }));
+		toast.success("Assistant turned off");
+	} catch (e) {
+		toast.error(errHtml(e, "Could not turn off the assistant."));
 	} finally {
 		saving.value = false;
 	}
