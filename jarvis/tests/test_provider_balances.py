@@ -400,6 +400,22 @@ class TestFailures(CreditCase):
 			self.assertEqual(self.fetch()[0]["status"], "available")
 		self.assertEqual([url for url, _ in self.asked], [DEEPSEEK])
 
+	def test_retry_also_asks_a_provider_that_gave_no_amount(self):
+		self.web[DEEPSEEK] = {"balance_infos": []}
+		self.assertEqual(self.fetch()[0]["status"], "unavailable")
+		with self.later(cache.RETRY_GAP_S + 1):
+			self.read(retry=True)
+			self.assertTrue(self.out["refreshing"])
+			self.web[DEEPSEEK] = deepseek()
+			self.assertEqual(self.fetch()[0]["status"], "available")
+
+	def test_a_crash_of_the_first_job_still_shows_an_error(self):
+		with patch.object(pb, "_row", side_effect=RuntimeError("bug")), patch("frappe.log_error"):
+			self.web[DEEPSEEK] = deepseek()
+			self.assertEqual(self.fetch(), [])
+		self.assertTrue(self.out["hasBalanceProviders"])
+		self.assertFalse(self.out["refreshing"])
+
 	def test_retry_after_stays_within_limits(self):
 		now = 1_800_000_000
 		for text, seconds in (

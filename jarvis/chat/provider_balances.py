@@ -41,6 +41,8 @@ MAX_WORKERS = 4
 REQUEST_TIMEOUT_S = 8
 MAX_RESPONSE_BYTES = 262144
 RETRYABLE = ("rate_limited", "temporarily_unavailable")
+# What the user's own Retry asks again. A 429 says itself how long to wait.
+FAILED = ("temporarily_unavailable", "unavailable")
 
 
 def read_provider_balances(user: str, *, retry: bool = False) -> dict:
@@ -63,7 +65,7 @@ def read_provider_balances(user: str, *, retry: bool = False) -> dict:
 		key, "jarvis.chat.provider_balances.refresh_provider_balances", retry=retry
 	)
 	out["providers"] = reading.get("rows", [])
-	out["hasBalanceProviders"] = bool(out["providers"]) or not reading
+	out["hasBalanceProviders"] = bool(out["providers"]) or not reading or reading["failed"]
 	out["updatedAt"] = max((r["updatedAt"] for r in out["providers"]), default=None)
 	return out
 
@@ -91,7 +93,7 @@ def _new_reading(settings, old: dict[str, dict]) -> dict:
 			ref = acc["account_id"] + path
 			answer = old.get(ref)
 			# A failed answer is asked again; one with a time to wait (429) is not.
-			if answer and answer["expires_at"] > now and answer["status"] != "temporarily_unavailable":
+			if answer and answer["expires_at"] > now and answer["status"] not in FAILED:
 				answers[ref] = answer
 			else:
 				due.append((ref, acc, path))
@@ -109,7 +111,7 @@ def _new_reading(settings, old: dict[str, dict]) -> dict:
 	return {
 		"read_at": now,
 		"due_at": min((a["expires_at"] for a in answers.values()), default=now + CACHE_TTL_S),
-		"failed": any(a["status"] == "temporarily_unavailable" for a in answers.values()),
+		"failed": any(a["status"] in FAILED for a in answers.values()),
 		"answers": answers,
 		"rows": _show_shared_credit_once(rows),
 	}
