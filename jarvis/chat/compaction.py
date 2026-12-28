@@ -331,6 +331,35 @@ def run_compact(conversation: str, user: str, hint: str = "") -> None:
 				)
 			else:
 				after_row = _gateway_session_row(sess, session_key) or None
+				compact_run_id = str(res.get("run_id") or "").strip() if isinstance(res, dict) else ""
+				before_run_id = str(row.get("lastRunId") or "").strip() if isinstance(row, dict) else ""
+				after_run_id = (
+					str(after_row.get("lastRunId") or "").strip() if isinstance(after_row, dict) else ""
+				)
+				is_compaction_measurement = bool(
+					isinstance(after_row, dict)
+					and after_row.get("totalTokensFresh")
+					and after_row.get("inputTokens") is not None
+					and after_run_id
+					and after_run_id != before_run_id
+					and (not compact_run_id or after_run_id == compact_run_id)
+				)
+				if is_compaction_measurement:
+					resolved_m, resolved_p = usage.resolved_model_identity(after_row)
+					eff_user = (user or "").strip()
+					if eff_user in ("Administrator", "Guest"):
+						eff_user = ""
+					usage.record_auxiliary_usage(
+						after_row,
+						feature="compaction",
+						model=resolved_m,
+						provider=resolved_p,
+						user=eff_user,
+						session_key=session_key,
+						run_id=after_run_id,
+						conversation=conversation,
+						attribution_scope="user" if eff_user else "workspace",
+					)
 
 				def _write() -> None:
 					write_compaction_result(session_key, after_row)

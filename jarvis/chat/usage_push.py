@@ -207,7 +207,8 @@ _USER_AGGREGATES_SQL = """
 		   MAX(cache_reported) AS cache_reported,
 		   MAX(tokens_out_estimated) AS tokens_out_estimated
 	FROM `tabJarvis Turn Usage`
-	WHERE user != '' AND day >= %(start)s AND day < %(next_month)s
+	WHERE user != '' AND COALESCE(profile_tier, '') != 'auxiliary'
+	  AND day >= %(start)s AND day < %(next_month)s
 	GROUP BY user, profile_agent_id
 	ORDER BY user, cnt DESC, last_seen DESC
 """
@@ -287,7 +288,8 @@ def _by_profile(start: str, next_month: str) -> list[dict]:
 			   MAX(cs.profile_n_tools) AS n_tools
 		FROM `tabJarvis Turn Usage` tu
 		LEFT JOIN `tabJarvis Chat Session` cs ON cs.session_key = tu.session_key
-		WHERE tu.user != '' AND tu.day >= %(start)s AND tu.day < %(next_month)s
+		WHERE tu.user != '' AND COALESCE(tu.profile_tier, '') != 'auxiliary'
+		  AND tu.day >= %(start)s AND tu.day < %(next_month)s
 		GROUP BY tu.user, tu.profile_agent_id
 		""",
 		{"start": start, "next_month": next_month},
@@ -542,7 +544,8 @@ def _users_daily_rollup() -> list[dict]:
 			   SUM(tokens_in) AS tokens_in,
 			   SUM(tokens_out) AS tokens_out
 		FROM `tabJarvis Turn Usage`
-		WHERE user != '' AND day >= %(start)s AND day <= %(today)s
+		WHERE user != '' AND COALESCE(profile_tier, '') != 'auxiliary'
+		  AND day >= %(start)s AND day <= %(today)s
 		GROUP BY user, day, model
 		ORDER BY user, day, (SUM(tokens_in) + SUM(tokens_out)) DESC
 		""",
