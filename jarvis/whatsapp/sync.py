@@ -29,7 +29,6 @@ _NUDGED = "pull"
 _NUDGES_KEY = "jarvis:whatsapp:nudges"
 MAX_NUDGES_PER_MIN = 30
 NUDGE_WAIT_S = 30
-_REFRESH_SAVEPOINT = "whatsapp_template_refresh"
 _MESSAGE_SAVEPOINT = "whatsapp_message"
 STATUS_EVERY_MIN = 60
 # A number that stays on the Business app has 24 hours from its sign-in to finish setup, and the
@@ -37,6 +36,7 @@ STATUS_EVERY_MIN = 60
 PENDING_FOR_H = 26
 # Not a status of Meta's: the list of a newly connected account could not be read yet.
 NOT_CHECKED = "NOT_CHECKED"
+_TEMPLATE_KINDS = ("template_status", "template_category")
 _MALFORMED = (KeyError, TypeError, ValueError, AttributeError)
 
 
@@ -58,25 +58,39 @@ def pull_now() -> None:
 	"""The nudge's job."""
 	# nosemgrep: frappe-setuser -- queued by a guest call; it does the cron's work, as the cron's user
 	frappe.set_user("Administrator")
+	pull_if_connected(wait_s=NUDGE_WAIT_S, waited=_wait_is_over)
+
+
+def _wait_is_over() -> None:
 	queue.started(_NUDGED)
-	pull_if_connected(wait_s=NUDGE_WAIT_S)
+	# This job has written nothing yet. Without a new transaction it would still see the cursor
+	# from before the wait, and take the page that the other pull has just stored.
+	frappe.db.rollback()
 
 
-def pull_if_connected(wait_s: int = 0) -> None:
+def pull_if_connected(wait_s: int = 0, waited=None) -> None:
 	"""Cron entry, every minute."""
-	if frappe.db.get_single_value(SETTINGS_DT, "connected"):
-		pull(wait_s)
-		from jarvis.whatsapp.assistant import intake
+	if not frappe.db.get_single_value(SETTINGS_DT, "connected"):
+		if waited:
+			waited()
+		return
+	pull(wait_s, waited)
+	from jarvis.whatsapp.assistant import intake
 
-		intake.queue_waiting()  # also what an earlier pull or a dead job left behind
+	intake.queue_waiting()  # also what an earlier pull or a dead job left behind
 
 
-def pull(wait_s: int = 0) -> int:
+def pull(wait_s: int = 0, waited=None) -> int:
 	"""Fetch, apply and ack pending events. Returns how many events were applied. A pull that is
-	already running may have read before the newest event: ``wait_s`` waits for it, then looks."""
+	already running may have read before the newest event: ``wait_s`` waits for it, then looks.
+
+	``waited`` runs when that wait is over, before the first read. A nudge gives its mark back
+	there: earlier, each new nudge would queue one more job that also waits."""
 	applied = 0
 	try:
 		with redis_lock(_lock_name(), timeout_s=120, blocking_timeout_s=wait_s) as got:
+			if waited:
+				waited()
 			if not got:
 				return 0  # another worker is already pulling
 			for _ in range(MAX_PAGES):
@@ -161,7 +175,14 @@ def refresh_status_if_due() -> None:
 
 def refresh_templates() -> int:
 	"""Replace the template cache with admin's current list."""
-	rows = client.list_templates().get("templates") or []
+	return _store_templates(_listed_templates())
+
+
+def _listed_templates() -> list[dict]:
+	return client.list_templates().get("templates") or []
+
+
+def _store_templates(rows: list[dict]) -> int:
 	keep = set()
 	for row in rows:
 		key = f"{row['name']}:{row['language']}"
@@ -186,9 +207,12 @@ def apply_orphan(wamid: str) -> None:
 
 def _apply_page(page: dict) -> int:
 	items = page.get("items") or []
-	unknown = [item for item in items if not _apply_or_skip(item)]
-	if unknown:
-		_refresh_for_unknown()
+	# Asked before a row is written: a slow answer must not keep the people's rows locked.
+	listed = _list_for_unknown() if any(_is_unknown_template(item) for item in items) else None
+	for item in items:
+		_apply_or_skip(item)
+	if listed is not None:
+		_store_templates(listed)
 	before, after = _cursor(), int(page.get("next_seq") or 0)
 	if after <= before:
 		return len(items)  # nothing new: no write and no ack, which an idle minute would repeat
@@ -199,42 +223,45 @@ def _apply_page(page: dict) -> int:
 	return len(items)
 
 
-def _refresh_for_unknown() -> None:
+def _is_unknown_template(item) -> bool:
+	if not isinstance(item, dict) or item.get("kind") not in _TEMPLATE_KINDS:
+		return False
+	name, language = item.get("name"), item.get("language")
+	return bool(name and language) and not frappe.db.exists(TEMPLATE_DT, f"{name}:{language}")
+
+
+def _list_for_unknown() -> list[dict] | None:
 	"""A template made in Meta's own tools: fetch its full definition.
 
 	If admin refuses (no number after a disconnect, a token Meta revoked, Meta down) those
 	template events are skipped and the page still moves on. Otherwise one refusal would
 	hold back every delivery status behind it. The next Refresh in the pane fetches them.
 	"""
-	frappe.db.savepoint(_REFRESH_SAVEPOINT)
 	try:
-		refresh_templates()
+		return _listed_templates()
 	except JarvisError:
-		frappe.db.rollback(save_point=_REFRESH_SAVEPOINT)
 		frappe.log_error(title="whatsapp sync: template refresh refused, events skipped")
+		return None
 
 
-def _apply_or_skip(item: dict) -> bool:
+def _apply_or_skip(item: dict) -> None:
 	"""A malformed event is logged and skipped, or it would hold back every event after it
 	on every pull. Nothing is written before its keys are read. Database errors still undo
 	the whole page, because skipping those would lose good events."""
 	try:
-		return _apply(item)
+		_apply(item)
 	except _MALFORMED:
 		frappe.log_error(title="whatsapp sync: malformed event skipped")
-		return True
 
 
-def _apply(item: dict) -> bool:
-	"""False only for a template this site has not seen yet."""
+def _apply(item: dict) -> None:
 	kind = item.get("kind")
 	if kind == "status":
 		_apply_status(item)
-	elif kind in ("template_status", "template_category"):
-		return _apply_template(item)
+	elif kind in _TEMPLATE_KINDS:
+		_apply_template(item)
 	elif kind == "message":
 		_apply_message(item)
-	return True
 
 
 def _apply_message(item: dict) -> None:
@@ -269,10 +296,11 @@ def _apply_status(item: dict) -> None:
 		reply.report_later(name)
 
 
-def _apply_template(item: dict) -> bool:
+def _apply_template(item: dict) -> None:
+	"""One this site has not seen yet comes with the full list (``_list_for_unknown``)."""
 	key = f"{item['name']}:{item['language']}"
 	if not frappe.db.exists(TEMPLATE_DT, key):
-		return False
+		return
 	field, value = (
 		("status", item["value"]) if item["kind"] == "template_status" else ("category", item["value"])
 	)
@@ -280,7 +308,6 @@ def _apply_template(item: dict) -> bool:
 	if item.get("reason") and item["reason"] != "NONE":
 		changes["reason"] = item["reason"]
 	frappe.db.set_value(TEMPLATE_DT, key, changes)
-	return True
 
 
 def _upsert_template(key: str, row: dict) -> None:
