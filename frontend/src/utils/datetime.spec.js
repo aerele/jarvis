@@ -23,7 +23,20 @@ import {
 	formatTime12h,
 	onAnotherClock,
 	siteTimezone,
+	timeAgoUtc,
 } from "./datetime";
+
+describe("timeAgoUtc", () => {
+	it("reads a UTC time as it is, whatever the site's timezone", async () => {
+		const dayjs = (await vi.importActual("dayjs")).default;
+		dayjs.extend((await vi.importActual("dayjs/plugin/relativeTime")).default);
+		config.systemTimezone = "Asia/Kolkata";
+		const stamp = new Date(Date.now() - 120_000).toISOString();
+		expect(timeAgoUtc(stamp)).toBe("2 minutes ago");
+		expect(timeAgoUtc(null)).toBe("");
+		delete config.systemTimezone;
+	});
+});
 
 describe("formatTime12h", () => {
 	it("prints a stored time-of-day the way the time picker shows it", () => {

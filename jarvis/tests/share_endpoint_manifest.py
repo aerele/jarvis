@@ -238,11 +238,14 @@ _unrelated(
 
 _unrelated(
 	"jarvis.chat.api",
-	"Workspace catalogue/search/prewarm or doctype metadata, not a conversation-directed operation.",
+	"Workspace catalogue/search/prewarm, usage dashboard or doctype metadata, not a conversation-directed operation.",
 	"""
     get_chat_ui_settings
     get_doctype_fields
     get_model_catalog_ui
+    get_provider_balances
+    get_subscription_usage
+    get_usage_dashboard
     list_tools
     search_workspace
     warm_session
@@ -550,7 +553,9 @@ _unrelated(
 	"jarvis.chat.user_settings_api",
 	"Caller preferences and admin usage controls, separate from conversation access.",
 	"""
+    admin_get_user_usage_report
     admin_list_user_usage
+    admin_reset_user_tokens
     admin_set_user_limit
     admin_set_user_model_limit
     admin_sync_usage
