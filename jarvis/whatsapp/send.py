@@ -88,7 +88,7 @@ def send_document(
 	if no_opt_in and not opt_in_confirmed:
 		frappe.throw(_opt_in_message(recipient))
 	# Made before the row is saved: a PDF that fails must not leave a message stuck as Queued.
-	pdf = frappe.get_print(doctype, name, as_pdf=True) if _wants_pdf(tpl) else None
+	pdf = make_pdf(doctype, name) if _wants_pdf(tpl) else None
 	message = _queue(
 		template,
 		language,
@@ -173,6 +173,17 @@ def _clean_params(params: list[str], slots: int) -> list[str]:
 	if not all(cleaned):
 		frappe.throw(_("Every template value must be filled in."))
 	return cleaned
+
+
+def make_pdf(doctype: str, name: str) -> bytes:
+	"""A PDF that fails is a refusal: nothing went out, so nobody is told to check first."""
+	try:
+		return frappe.get_print(doctype, name, as_pdf=True)
+	except frappe.ValidationError:
+		raise
+	except Exception:
+		_log("whatsapp send: PDF failed", "(none)", f"{doctype} {name}")
+		frappe.throw(_("The PDF could not be made, so nothing was sent."), exc=WhatsAppRefused)
 
 
 def _queue(template, language, number, *, reference, contact, no_opt_in) -> str:

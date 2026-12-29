@@ -47,8 +47,7 @@ def parked_call(resolved: dict) -> dict:
 
 def deliver(resolved: dict) -> dict:
 	doctype, name = resolved["doctype"], resolved["name"]
-	# Made before the row is saved: a PDF that fails must not leave a message stuck as Queued.
-	pdf = frappe.get_print(doctype, name, as_pdf=True)
+	pdf = send.make_pdf(doctype, name)
 	message = send._queue(None, None, resolved["to"], reference=(doctype, name), contact="", no_opt_in=False)
 	sent = send._send(
 		message,
@@ -61,8 +60,8 @@ def deliver(resolved: dict) -> dict:
 
 
 def _check_document(doctype: str, name: str) -> None:
-	if privacy.is_pay(doctype):
-		raise InvalidArgumentError("Pay documents are never sent on WhatsApp. Open it in Jarvis.")
+	if privacy.shows_pay(doctype):
+		raise InvalidArgumentError("A document with pay is never sent on WhatsApp. Open it in Jarvis.")
 	if not frappe.get_meta(doctype).is_submittable:
 		raise InvalidArgumentError(f"{doctype} cannot be sent as a PDF, only documents such as invoices.")
 	frappe.has_permission(doctype, "print", doc=name, throw=True)

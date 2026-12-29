@@ -93,6 +93,11 @@ def is_pay(doctype: str) -> bool:
 	return bool({name, stored} & PAY_DOCTYPES) or _module("DocType", name) == PAY_MODULE
 
 
+def shows_pay(doctype: str) -> bool:
+	"""Whether a whole document shows pay: a pay document, or one with pay in some fields."""
+	return is_pay(doctype) or doctype in PAY_FIELDS
+
+
 def hidden_fields(meta) -> set[str]:
 	if not is_on():
 		return set()
