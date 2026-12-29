@@ -1,4 +1,4 @@
-"""Send an approved WhatsApp template for a Sales Invoice or Payment Request, or, with
+"""Send a document to its customer or supplier with an approved WhatsApp template, or, with
 ``to`` "me", any printable document as a PDF to the user's own number (``whatsapp.own_pdf``).
 
 Mirrors the Desk "Send on WhatsApp" button: validates permissions and submitted
@@ -75,18 +75,23 @@ def _whatsapp_modules():
 
 
 def _resolve_template(doc, approved: list[dict], template: str | None, language: str | None) -> dict:
+	from jarvis.whatsapp import documents
+
 	_facts, mapping, send, _tpls = _whatsapp_modules()
 	if not approved:
 		raise InvalidArgumentError(
 			"No approved WhatsApp templates are available. Sync approved templates in WhatsApp settings first."
 		)
+	kind = documents.kind(doc)
+	fitting = [row for row in approved if mapping.fits(doc, row["use_for"])]
 	name_arg = (template or "").strip()
 	lang_arg = (language or "").strip()
 	if not name_arg:
-		suggested_key = mapping.suggest(doc, approved)
+		suggested_key = mapping.suggest(doc, fitting)
 		if not suggested_key:
 			raise InvalidArgumentError(
-				"No approved WhatsApp template matches this document. Pass `template` explicitly."
+				f"No approved WhatsApp template is for a {kind}. The user can add one in Jarvis Settings > "
+				"WhatsApp, and Meta reviews it first."
 			)
 		for row in approved:
 			if row["key"] == suggested_key:
@@ -143,21 +148,21 @@ def _template_values(doc, tpl: dict) -> list[str]:
 def _missing_number(doctype: str, name: str, choices: list[dict]) -> str:
 	if not choices:
 		return (
-			f"`to`: no WhatsApp number is known for {doctype} {name} (no Contact of the customer has a "
-			"mobile number). Ask the user for the number and pass it as `to`."
+			f"`to`: no WhatsApp number is known for {doctype} {name} (no Contact of its customer, supplier or "
+			"lead has a mobile number). Ask the user for the number and pass it as `to`."
 		)
 	from jarvis.whatsapp.assistant import privacy
 
 	if privacy.is_on():  # a chat from WhatsApp never shows a number, so nobody could choose there
 		return (
-			f"`to`: the customer of {doctype} {name} has several Contacts with a mobile number, and numbers "
+			f"`to`: {doctype} {name} has several Contacts with a mobile number, and numbers "
 			"are hidden here. Tell the user to send this one from Jarvis, where they can choose."
 		)
 	listed = "; ".join(
 		f"{c['contact']}: {c['number']}" + (" (opted in)" if c["opt_in"] else "") for c in choices
 	)
 	return (
-		f"`to`: the customer of {doctype} {name} has several Contacts with a mobile number ({listed}). "
+		f"`to`: {doctype} {name} has several Contacts with a mobile number ({listed}). "
 		"Ask the user which one to use and pass it as `to`."
 	)
 
@@ -186,14 +191,14 @@ def resolve_send(
 	"""Validate permissions, WhatsApp connection, template, values, number, and opt-in."""
 	_require_text(doctype=doctype, name=name, template=template, language=language, to=to)
 	facts, _mapping, send, _templates = _whatsapp_modules()
-	from jarvis.whatsapp import own_pdf
+	from jarvis.whatsapp import documents, own_pdf
 
 	doctype = _canonical_doctype((doctype or "").strip())
 	name = (name or "").strip()
 	require_doctype_and_name(doctype, name)
 	own = own_pdf.is_own(to)
-	if doctype not in facts.DOCTYPES and not own:
-		allowed = ", ".join(facts.DOCTYPES)
+	if doctype not in documents.DOCTYPES and not own:
+		allowed = ", ".join(documents.DOCTYPES)
 		raise InvalidArgumentError(f"{doctype} cannot be sent on WhatsApp (supported: {allowed}).")
 	if not frappe.db.exists(doctype, name):
 		raise InvalidArgumentError(f"unknown {doctype}: {name}")
@@ -209,7 +214,7 @@ def resolve_send(
 		raise InvalidArgumentError(str(exc)) from exc
 
 	_require_connection(send)
-	doc = facts.load(doctype, name)
+	doc = documents.load(doctype, name)
 	approved = [row for row in _templates() if row["status"] == "APPROVED"]
 	tpl = _resolve_template(doc, approved, template, language)
 	values = _template_values(doc, tpl)
@@ -289,7 +294,7 @@ def send_whatsapp(
 	opt_in_confirmed: bool = False,
 	params: list[str] | None = None,
 ) -> dict:
-	"""Send a Sales Invoice or Payment Request to a customer using an approved WhatsApp template.
+	"""Send a document (documents.DOCTYPES) to its customer or supplier with an approved template.
 
 	The values always come from the template's mapping and the document. `params` is not
 	for the model: a parked call carries the values its card showed, and a send whose
