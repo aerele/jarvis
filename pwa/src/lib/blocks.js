@@ -11,7 +11,12 @@
 //
 // A relative import, not the @shared alias, so bare `node --test` can run this file.
 import { actionBlockState, normaliseAction } from "../../../frontend/src/lib/chatAction.js";
-import { stripBlocks } from "../../../frontend/src/lib/chatBlocks.js";
+import {
+	askFallbackText,
+	humanizeFieldname,
+	parseAsk,
+} from "../../../frontend/src/lib/chatAsk.js";
+import { ownParagraph, stripBlocks } from "../../../frontend/src/lib/chatBlocks.js";
 import { parseGoto } from "../../../frontend/src/lib/chatGoto.js";
 
 export { actionBlockState };
@@ -24,7 +29,6 @@ const XY_RE = /```mermaid[ \t]*\n([\s\S]*?)```/g;
 const STRIP_RES = [
 	/```jarvis-action[ \t]*\n[\s\S]*?```/g,
 	/```confirm[ \t]*\n[\s\S]*?```/g,
-	/```jarvis-ask[ \t]*\n[\s\S]*?```/g,
 	/```jarvis-cards[ \t]*\n[\s\S]*?```/g,
 	/```jarvis-skill[ \t]*\n[\s\S]*?```/g,
 	/```jarvis-macro[ \t]*\n[\s\S]*?```/g,
@@ -42,13 +46,29 @@ const STRIP_RES = [
 // Separate object (not shared with STRIP_RES) so its /g lastIndex can't collide.
 const DIAGRAM_RE = /```mermaid[ \t]*\n(?![ \t]*xychart-beta)[\s\S]*?```/g;
 
+const ASK_BLOCK_RE = /```jarvis-ask[ \t]*\n[\s\S]*?```/g;
+
+// The phone has no question card, so an ask block becomes a list of its questions
+// and choices. Dropping it would leave the user with no sign that the agent waits.
+function askAsText(block) {
+	const spec = parseAsk(block);
+	if (!spec) return askFallbackText(block);
+	return spec.questions
+		.map((q) => {
+			const text = q.q || humanizeFieldname(q.fieldname);
+			const choices = q.type === "yesno" && !q.options.length ? ["Yes", "No"] : q.options;
+			return "- " + text + (choices.length ? " (" + choices.join(" / ") + ")" : "");
+		})
+		.join("\n");
+}
+
 /**
- * The agent's prose, with every control block removed. While `streaming`, an
- * unclosed opener and a half-typed fence tag are hidden too (stripBlocks owns
- * that part); the PWA list above still removes non-xychart mermaid.
+ * The agent's prose, with every control block removed and a question turned into
+ * text. While `streaming`, an unclosed opener and a half-typed fence tag are
+ * hidden too (stripBlocks owns that part); the PWA list above still removes non-xychart mermaid.
  */
 export function stripAgentBlocks(text, streaming = false) {
-	let t = text || "";
+	let t = (text || "").replace(ASK_BLOCK_RE, (block) => ownParagraph(askAsText(block)));
 	for (const re of STRIP_RES) t = t.replace(re, "");
 	if (streaming) t = stripBlocks(t, true);
 	return t.replace(/\n{3,}/g, "\n\n").trim();
