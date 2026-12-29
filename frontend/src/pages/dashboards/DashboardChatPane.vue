@@ -405,7 +405,7 @@ import UsagePill from "@/components/chat/UsagePill.vue";
 import { myUsage, loadMyUsage, takeUsage } from "@/stores/usage";
 import ModelEffortPicker from "@/components/chat/ModelEffortPicker.vue";
 import { renderMarkdown } from "@/markdown";
-import { parseAsk } from "@/lib/chatAsk";
+import { askFallbackText, parseAsk } from "@/lib/chatAsk";
 import { builderCanvasFrame } from "@/lib/dashboardRestore";
 import { gotoFiredKey, parseFiredStamp, encodeFiredStamp } from "@/lib/chatGoto";
 import {
@@ -841,14 +841,15 @@ const retryText = computed(() => retryLabel(retryRows.value));
 // confirms, cards…) never render as raw fences in the pane. `jarvis-ask` is
 // stripped from the PROSE here too, but unlike the others it is not discarded:
 // <AskCard> renders it below the bubble (see activeAsk), so the clarifying
-// questions the agent asks before building are answerable in this pane.
+// questions the agent asks before building are answerable in this pane. When no
+// card can be drawn from the block, its question texts stay in the prose.
 // `jarvis-goto` (a hand-off to a page of the app) is dropped for any page: this
 // pane is already on Dashboards, and nothing here follows it.
 function stripBlocks(text) {
 	return (text || "")
 		.replace(/```jarvis-action[ \t]*\n[\s\S]*?```/g, "")
 		.replace(/```confirm[ \t]*\n[\s\S]*?```/g, "")
-		.replace(/```jarvis-ask[ \t]*\n[\s\S]*?```/g, "")
+		.replace(/```jarvis-ask[ \t]*\n[\s\S]*?```/g, askFallbackText)
 		.replace(/```jarvis-cards[ \t]*\n[\s\S]*?```/g, "")
 		.replace(/```jarvis-skill[ \t]*\n[\s\S]*?```/g, "")
 		.replace(/```jarvis-macro[ \t]*\n[\s\S]*?```/g, "")
