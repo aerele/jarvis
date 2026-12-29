@@ -72,13 +72,13 @@ def _current_site() -> str:
 def _same_site(paired_site: str, current_site: str) -> bool:
 	"""Whether both names open the same site. A bench can serve one site under a second
 	hostname through a symlink in ``sites/``, and that is not a copy. A name with no
-	folder here, or any read error, counts as a different site."""
+	folder here counts as a different site; any other error is for ``status`` to handle."""
 	if paired_site == current_site:
 		return True
 	try:
 		sites = frappe.local.sites_path
 		return os.path.samefile(os.path.join(sites, paired_site), os.path.join(sites, current_site))
-	except Exception:
+	except (OSError, ValueError):
 		return False
 
 
@@ -93,11 +93,12 @@ def status() -> dict:
 		paired_site = (raw.get("paired_site") or "").strip()
 		flag = str(raw.get("pairing_blocked") or "0").strip().lower() in ("1", "true")
 		reason = (raw.get("pairing_blocked_reason") or "").strip()
+		blocked = flag or bool(paired_site and not _same_site(paired_site, current_site))
 	except Exception:
 		_log_read_failure()
 		return {"blocked": False, "paired_site": "", "current_site": current_site, "reason": ""}
 	return {
-		"blocked": flag or bool(paired_site and not _same_site(paired_site, current_site)),
+		"blocked": blocked,
 		"paired_site": paired_site,
 		"current_site": current_site,
 		"reason": reason,

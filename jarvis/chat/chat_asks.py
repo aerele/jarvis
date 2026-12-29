@@ -100,6 +100,10 @@ def _nested_field(value):
 # Frappe fieldtypes a model writes in a ``fields`` form (chatAsk.js FORM_TYPES).
 _FORM_TYPES = {"check": "yesno"}
 
+# Types whose ``options`` string is a list of choices; elsewhere it is a setting
+# (chatAsk.js CHOICE_TYPES).
+_CHOICE_TYPES = ("single", "multi", "yesno", "boolean", "select")
+
 
 def _form_question(f: dict, lead: str) -> dict:
 	"""Port of chatAsk.js ``formQuestion``: one entry of a ``fields`` form as a
@@ -108,17 +112,18 @@ def _form_question(f: dict, lead: str) -> dict:
 	raw = next((f[key] for key in ("type", "kind", "fieldtype") if f.get(key) is not None), "")
 	raw = str(raw).strip().lower()
 	options = f.get("options")
+	text = options if isinstance(options, str) else ""
+	is_list = isinstance(options, list) or (not raw and "\n" in text)
 	qtype = _FORM_TYPES.get(raw)
 	if not qtype:
-		qtype = raw if raw in _ASK_KINDS else ("single" if isinstance(options, list) else "text")
+		qtype = raw if raw in _ASK_KINDS else ("single" if is_list else "text")
 	if _nested_field(f.get("field")):
 		qtype = "field"
 	question = {**f, "type": qtype, "q": lead or _ask_text(f) or humanize_fieldname(f.get("fieldname"))}
-	if isinstance(options, str):
-		if qtype == "link":
-			question["doctype"] = f.get("doctype") or f.get("link") or options
-		else:
-			question["options"] = options.split("\n")
+	if qtype == "link":
+		question["doctype"] = f.get("doctype") or f.get("link") or text
+	elif text and qtype in _CHOICE_TYPES:
+		question["options"] = text.split("\n")
 	return question
 
 

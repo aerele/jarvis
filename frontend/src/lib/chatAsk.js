@@ -66,6 +66,9 @@ export function optionText(o) {
 // Frappe fieldtypes a model writes in a `fields` form, as ask types. Any other
 // type becomes a typed answer (chat_asks._FORM_TYPES agrees).
 const FORM_TYPES = { check: "yesno" };
+// Types whose `options` string is a list of choices. On any other Frappe field it
+// is a setting ("Email" on a Data field), so it is not shown.
+const CHOICE_TYPES = ["single", "multi", "yesno", "boolean", "select"];
 
 // One entry of a `fields` form as a question. Frappe writes a Select's choices as
 // one newline-separated string, and a Link's DocType in the same `options` key.
@@ -73,7 +76,8 @@ function formQuestion(f, lead) {
 	const raw = String(f.type ?? f.kind ?? f.fieldtype ?? "")
 		.trim()
 		.toLowerCase();
-	const list = Array.isArray(f.options);
+	const text = typeof f.options === "string" ? f.options : "";
+	const list = Array.isArray(f.options) || (!raw && text.includes("\n"));
 	let type = FORM_TYPES[raw] || (ASK_KINDS.includes(raw) ? raw : list ? "single" : "text");
 	if (nestedField(f.field)) type = "field";
 	const question = {
@@ -81,10 +85,8 @@ function formQuestion(f, lead) {
 		type,
 		q: lead || askText(f) || humanizeFieldname(f.fieldname),
 	};
-	if (typeof f.options === "string") {
-		if (type === "link") question.doctype = f.doctype || f.link || f.options;
-		else question.options = f.options.split("\n");
-	}
+	if (type === "link") question.doctype = f.doctype || f.link || text;
+	else if (text && CHOICE_TYPES.includes(type)) question.options = text.split("\n");
 	return question;
 }
 
@@ -205,6 +207,8 @@ export function parseAsk(content) {
 	}
 }
 
+// A choice's label is not a question. The list may be cut short by the broken JSON.
+const ASK_OPTIONS_RE = /"options"\s*:\s*\[(?:"(?:[^"\\]|\\.)*"|[^\]"])*(?:\]|"?[^\]"]*$)/g;
 const ASK_TEXT_RE = /"(?:q|question|label|title|prompt)"\s*:\s*("(?:[^"\\]|\\.)*")/g;
 
 /**
@@ -217,7 +221,9 @@ const ASK_TEXT_RE = /"(?:q|question|label|title|prompt)"\s*:\s*("(?:[^"\\]|\\.)*
 export function askFallbackText(block) {
 	if (parseAsk(block)) return "";
 	const lines = [];
-	for (const mt of String(block || "").matchAll(ASK_TEXT_RE)) {
+	for (const mt of String(block || "")
+		.replace(ASK_OPTIONS_RE, "")
+		.matchAll(ASK_TEXT_RE)) {
 		try {
 			const text = JSON.parse(mt[1]).replace(/\s+/g, " ").trim();
 			if (text) lines.push("- " + text);
