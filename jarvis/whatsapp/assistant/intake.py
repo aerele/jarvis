@@ -34,6 +34,7 @@ MAX_ATTEMPTS = 5
 RETRY_EVERY_S = 50  # a little less than the minute between two runs of the cron
 _MAX_ROWS = 200
 _TEXT_ONLY = "Jarvis can only read text messages from WhatsApp for now. Send it again as text."
+_NO_EDITS = "Jarvis does not read changes to a WhatsApp message. Send the change as a new message."
 
 
 def queue_waiting() -> None:
@@ -365,7 +366,12 @@ def _recent_chat(number: str, user: str, minutes: int) -> str | None:
 def _text_only(conversation: str, rows: list) -> None:
 	_ignore(rows)
 	owner = frappe.db.get_value(chat.CONV, conversation, "owner")
-	if owner:
+	if not owner:
+		return
+	edits = [r for r in rows if r.message_type == "edit"]
+	if edits:
+		chat.notify(owner, "WhatsApp message not read", _NO_EDITS, conversation)
+	if len(edits) < len(rows):
 		chat.notify(owner, "WhatsApp message not read", _TEXT_ONLY, conversation)
 
 
