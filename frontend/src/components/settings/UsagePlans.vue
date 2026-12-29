@@ -18,10 +18,10 @@
 		</div>
 
 		<ul class="mt-2 border-t border-outline-gray-1 divide-y divide-outline-gray-1">
-			<!-- Connected subscriptions and their limits -->
+			<!-- Each connected account and its limits -->
 			<li
 				v-for="p in limits"
-				:key="p.provider"
+				:key="p.accountKey"
 				class="min-w-0 py-3 last:pb-0"
 				data-testid="subscription-provider"
 			>
@@ -34,10 +34,10 @@
 						>· {{ p.plan }}</span
 					>
 					<span
-						v-if="accountLabel(p)"
+						v-if="p.accountName"
 						class="min-w-0 break-words [overflow-wrap:anywhere] text-xs font-normal text-ink-gray-6"
 					>
-						· {{ accountLabel(p) }}
+						· {{ p.accountName }}
 					</span>
 				</div>
 				<time
@@ -46,6 +46,9 @@
 					class="mt-1 block text-xs text-ink-gray-6"
 					>Updated {{ timeAgoUtc(p.updatedAt) }}</time
 				>
+				<p v-if="!hasLimits(p)" class="mt-1 text-xs text-ink-gray-6">
+					Limits are not available just now.
+				</p>
 				<div
 					v-for="w in normalizeSubscriptionWindows(p)"
 					:key="w.key"
@@ -69,7 +72,11 @@
 					<UsageLimitBar
 						class="mt-1.5"
 						:used-pct="w.usedRaw"
-						:aria-label="`${usageProviderName(p.provider)} ${w.label}`"
+						:aria-label="
+							[usageProviderName(p.provider), p.accountName, w.label]
+								.filter(Boolean)
+								.join(' ')
+						"
 						:aria-valuetext="`${formatCapacityPct(
 							w.usedRaw
 						)} used, ${formatCapacityPct(w.remainingPct)} remaining`"
@@ -114,20 +121,16 @@ const props = defineProps({
 });
 
 const sharedUpdatedAt = computed(() => {
-	const stamps = props.limits.map((p) => p?.updatedAt).filter(Boolean);
-	return stamps.length === props.limits.length && new Set(stamps).size === 1
-		? stamps[0]
-		: undefined;
+	const stamps = new Set(props.limits.filter(hasLimits).map((p) => p.updatedAt));
+	return stamps.size === 1 ? [...stamps][0] : undefined;
 });
 
 const sharedUpdatedLabel = computed(() =>
 	sharedUpdatedAt.value ? timeAgoUtc(sharedUpdatedAt.value) : ""
 );
 
-// With several accounts the limits are those of the one in use.
-function accountLabel(p) {
-	const n = Number(p.accountCountConfigured || 0);
-	return n > 1 ? `1 of ${n} accounts` : "";
+function hasLimits(p) {
+	return normalizeSubscriptionWindows(p).length > 0;
 }
 
 function remainingClass(status) {

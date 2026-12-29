@@ -618,15 +618,18 @@ function stripExpiredPlanWindows(providers, nowMs = Date.now()) {
 				validWindows[k] = w;
 			}
 		}
-		if (Object.keys(validWindows).length > 0) out.push({ ...p, windows: validWindows });
+		out.push({ ...p, windows: validWindows });
 	}
-	return out;
+	// An account without limits is listed next to the others, never on its own.
+	return out.some(hasWindows) ? out : [];
 }
 
-// Shown in place of the bars when a Claude or ChatGPT plan is connected but has none.
+const hasWindows = (p) => Object.keys(p.windows).length > 0;
+
+// Shown in place of the bars when a plan is connected but none of its accounts has any.
 const planLimitsState = computed(() => {
 	const connected = (dashboard.value?.subscriptionProviders || []).some((p) =>
-		["anthropic", "openai"].includes(normalizeProviderKey(p))
+		["anthropic", "openai", "moonshot", "xai"].includes(normalizeProviderKey(p))
 	);
 	if (planLimits.value.length || !connected) return "";
 	return planLimitsSettled.value ? "failed" : "checking";
@@ -706,7 +709,7 @@ async function loadPlanLimits({ clearExisting = false, isReread = false, retry =
 		const rows = stripExpiredPlanWindows(Array.isArray(res?.providers) ? res.providers : []);
 		const askAgain = !!res?.refreshing && planLimitsReread.again();
 		planLimits.value = askAgain
-			? withRowsOnScreen(rows, planLimits.value, (p) => p.provider)
+			? withRowsOnScreen(rows.filter(hasWindows), planLimits.value, (p) => p.accountKey)
 			: rows;
 		planLimitsSettled.value = !askAgain;
 		planLimitsConfigVersion = reqConfigVersion;
