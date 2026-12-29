@@ -59,6 +59,14 @@ describe("day hover popup", () => {
 			expect(args).toMatchObject({ kind: "day", date: busy, view: book.view, page_size: 5 });
 	});
 
+	it("asks for the hovered day when another day is selected", async () => {
+		const getList = vi.spyOn(api, "getList").mockResolvedValue(list());
+		const other = book.days.find((day) => day.date !== busy && day.payable?.count > 0).date;
+		await hover(other);
+		expect(getList).toHaveBeenCalled();
+		for (const [args] of getList.mock.calls) expect(args.date).toBe(other);
+	});
+
 	it("reads each day once, and again after a failed read", async () => {
 		const getList = vi.spyOn(api, "getList").mockResolvedValue({ ok: false });
 		await hover(busy);
