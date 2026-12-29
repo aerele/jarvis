@@ -54,6 +54,21 @@ class TestSitePin(FrappeTestCase):
 				_set(paired_site="copy.example.com")
 				self.assertTrue(site_pin.status()["blocked"])
 
+	def test_a_missing_folder_or_a_dead_alias_is_a_copy(self):
+		with tempfile.TemporaryDirectory() as sites:
+			os.mkdir(os.path.join(sites, frappe.local.site))
+			os.symlink("gone.example.com", os.path.join(sites, "dead.example.com"))
+			with patch.object(frappe.local, "sites_path", sites):
+				for name in ("gone.example.com", "dead.example.com"):
+					_set(paired_site=name)
+					self.assertTrue(site_pin.status()["blocked"], name)
+
+	def test_an_unreadable_sites_folder_does_not_block(self):
+		_set(paired_site="alias.example.com")
+		with patch.object(site_pin.os.path, "samefile", side_effect=AttributeError("sites_path")):
+			self.assertFalse(site_pin.status()["blocked"])
+			site_pin.assert_not_copy()
+
 	def test_status_works_without_request(self):
 		saved = getattr(frappe.local, "request", None)
 		frappe.local.request = None

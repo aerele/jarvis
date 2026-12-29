@@ -593,3 +593,40 @@ test("a block no card can draw falls back to its question texts", () => {
 	assert.equal(askFallbackText(block('[{"q":"Fine?","type":"yesno"}]')), "");
 	assert.equal(askFallbackText(block('{"a":1}')), "");
 });
+
+test("a form field's setting is not a choice, and a bare list of lines is", () => {
+	const spec = parseAsk(
+		fence(
+			JSON.stringify({
+				fields: [
+					{ label: "Mail", fieldtype: "Data", options: "Email" },
+					{ label: "Amount", fieldtype: "Currency", options: "currency" },
+					{ label: "Party", fieldtype: "Dynamic Link", options: "party_type" },
+					{ label: "Save as", options: "Draft\nSubmitted" },
+				],
+			})
+		)
+	);
+	assert.deepEqual(
+		spec.questions.map((q) => [q.type, q.options]),
+		[
+			["text", []],
+			["text", []],
+			["text", []],
+			["single", ["Draft", "Submitted"]],
+		]
+	);
+});
+
+test("the fallback lists questions, never the labels of their options", () => {
+	const block = (body) => "```jarvis-ask\n" + body + "\n```";
+	const options = '"options":[{"label":"KEIL [HO]","value":"k"},{"label":"Vellore"}]';
+	assert.equal(
+		askFallbackText(block(`[{"q":"Which company?",${options}},{"q":"When?","type":"date"},]`)),
+		"- Which company?\n- When?"
+	);
+	assert.equal(
+		askFallbackText(block('[{"q":"Which company?","options":[{"label":"KEIL"},{"label":"Vel')),
+		"- Which company?"
+	);
+});
