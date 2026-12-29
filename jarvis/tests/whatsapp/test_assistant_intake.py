@@ -273,6 +273,19 @@ class TestWhoAndWhat(IntakeCase):
 		self.assertEqual((len(self.chats()), self.state(late)), (1, "Ignored"))
 		self.assertEqual(self.bell().count("WhatsApp message not read"), 2)
 
+	def test_an_edited_message_gets_its_own_notice(self):
+		self.store("Priya, bill this")
+		intake.handle_sender(NUMBER)
+		for kinds, told in (
+			(("edit",), [intake._NO_EDITS]),
+			(("edit", "image"), [intake._NO_EDITS, intake._TEXT_ONLY]),
+		):
+			names = [self.store("", message_type=kind) for kind in kinds]
+			with patch.object(chat, "notify") as notify:
+				intake.handle_sender(NUMBER)
+			self.assertEqual([c.args[2] for c in notify.call_args_list], told)
+			self.assertEqual({self.state(n) for n in names}, {"Ignored"})
+
 	def test_a_photo_alone_is_dropped_quietly(self):
 		photo = self.store("", message_type="image", minutes_ago=16)
 		intake.handle_sender(NUMBER)
