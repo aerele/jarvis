@@ -21,7 +21,7 @@ from jarvis.exceptions import (
 	AdminRejectedError,
 	AdminValidationError,
 )
-from jarvis.whatsapp import client, facts, mapping, sync
+from jarvis.whatsapp import client, consent, facts, mapping, sync
 from jarvis.whatsapp.db import committed
 from jarvis.whatsapp.facts import DOCTYPES
 from jarvis.whatsapp.numbers import BadNumber, to_whatsapp_number
@@ -74,7 +74,7 @@ def send_document(
 	caller: `params`, when given, must match them, so a stale dialog is refused instead of
 	sending text nobody checked. Opt-in belongs to the number messaged: it counts only when a
 	Contact of the document or its customer holds that number and opted in. Any other number
-	needs the user's confirmation, and the message records that they gave it.
+	needs a manager's confirmation, and the message records that they gave it.
 	"""
 	check_access(doctype, name)
 	doc = facts.load(doctype, name)
@@ -85,6 +85,8 @@ def send_document(
 	# document's own first, then the customer's. A number nobody holds has no opt-in.
 	recipient = facts.contact_for(doc, to)
 	no_opt_in = not recipient["opt_in"]
+	if no_opt_in and not consent.can_override():
+		frappe.throw(consent.refusal())
 	if no_opt_in and not opt_in_confirmed:
 		frappe.throw(_opt_in_message(recipient))
 	# Made before the row is saved: a PDF that fails must not leave a message stuck as Queued.
