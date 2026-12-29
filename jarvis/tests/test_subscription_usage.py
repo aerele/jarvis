@@ -34,6 +34,21 @@ def provider_row(provider="anthropic", plan="Max", five_hour=42, weekly=18, five
 	}
 
 
+def account_row(ref, **kw):
+	"""One entry of a provider's ``accounts``."""
+	row = provider_row(**kw)
+	return {"account_ref": ref, "plan": row["plan"], "windows": row["windows"]}
+
+
+def with_accounts(*accounts, provider="openai"):
+	"""A provider as an agent from contract 1.75 answers it."""
+	return {
+		"provider": provider,
+		**{k: accounts[0][k] for k in ("plan", "windows")},
+		"accounts": list(accounts),
+	}
+
+
 def answer(*rows) -> dict:
 	return {"providers": list(rows)}
 
@@ -46,11 +61,20 @@ class EncryptedRow(SimpleNamespace):
 		return self.accounts_json
 
 
-def model(*upstreams, enabled=1, credential_type="subscription", refs=None):
-	accounts = [
-		{"upstream": u, "account_ref": (refs or {}).get(i, f"SUB_{i}"), "oauth_blob": "sk-ant-secret"}
-		for i, u in enumerate(upstreams)
-	]
+def account(ref, email="", account_id="", upstream="openai", **fields):
+	blob = {"access": "sk-ant-secret", "email": email, "accountId": account_id}
+	return {
+		"upstream": upstream,
+		"account_ref": ref,
+		"label": email,
+		"oauth_blob": json.dumps(blob),
+		**fields,
+	}
+
+
+def model(*accounts, enabled=1, credential_type="subscription"):
+	"""A subscription model with these accounts; a plain provider name is an account of it."""
+	accounts = [account(f"SUB_{i}", upstream=a) if isinstance(a, str) else a for i, a in enumerate(accounts)]
 	return EncryptedRow(
 		enabled=enabled,
 		credential_type=credential_type,
@@ -68,6 +92,7 @@ def settings_doc(*models, modified="1", **values):
 		llm_auth_mode="api_key",
 		llm_provider="",
 		llm_oauth_connected_at=None,
+		llm_oauth_account_email="",
 		llm_pool_synced_at=None,
 		llm_direct_synced_at=None,
 		last_sync_status="",
@@ -94,7 +119,7 @@ class PlanLimitsCase(FrappeTestCase):
 		enqueue = patch("frappe.enqueue")
 		self.enqueue = enqueue.start()
 		self.addCleanup(enqueue.stop)
-		frappe.cache.delete_value("jarvis:plan-limits:failure-logged")
+		frappe.cache.delete_value("jarvis:account-limits:failure-logged")
 
 	def connect(self, *models, **values):
 		self.settings = settings_doc(*models, **values)
@@ -107,10 +132,19 @@ class PlanLimitsCase(FrappeTestCase):
 		return call
 
 	def read(self, **kw) -> dict:
-		"""``{provider: {window: used_pct}}`` as the page gets it."""
+		"""``{provider: {window: used_pct}}`` of what was read, as the page gets it."""
 		self.out = su.read_plan_usage("admin@example.test", **kw)
 		return {
-			p["provider"]: {k: w["used_pct"] for k, w in p["windows"].items()} for p in self.out["providers"]
+			p["provider"]: {k: w["used_pct"] for k, w in p["windows"].items()}
+			for p in self.out["providers"]
+			if p["windows"]
+		}
+
+	def five_hour(self) -> dict:
+		"""``{account name: 5-hour used_pct}``, None for an account that was not read."""
+		self.read()
+		return {
+			p["accountName"]: p["windows"].get("five_hour", {}).get("used_pct") for p in self.out["providers"]
 		}
 
 	def later(self, seconds: float):
@@ -175,15 +209,18 @@ class TestReadPlanUsage(PlanLimitsCase):
 		self.enqueue.assert_not_called()
 
 	def test_the_older_single_sign_in_counts(self):
-		self.connect(llm_auth_mode="oauth", llm_provider="OpenAI", llm_oauth_connected_at="2026-12-01")
-		self.job(answer(provider_row("openai")))
-		self.assertEqual(list(self.read()), ["openai"])
+		self.connect(
+			llm_auth_mode="oauth",
+			llm_provider="OpenAI",
+			llm_oauth_connected_at="2026-12-01",
+			llm_oauth_account_email="one@example.test",
+		)
+		self.job(answer({**provider_row("openai"), "accounts": []}))
+		self.assertEqual(self.five_hour(), {"one@example.test": 42.0})
 
-	def test_only_signed_in_providers_and_how_many_accounts_each_has(self):
-		self.connect(model("anthropic", "anthropic"), model("anthropic", refs={0: "SUB_0"}))
+	def test_only_providers_that_are_signed_in(self):
 		self.job(answer(provider_row(), provider_row("openai")))
 		self.assertEqual(list(self.read()), ["anthropic"])
-		self.assertEqual(self.out["providers"][0]["accountCountConfigured"], 2)
 		self.assertEqual(self.out["providers"][0]["plan"], "Max")
 
 	def test_reads_again_after_five_minutes(self):
@@ -210,6 +247,86 @@ class TestReadPlanUsage(PlanLimitsCase):
 		with self.later(su.FAILED_TTL_S + 1):
 			self.assertEqual(self.read(), {"anthropic": {"weekly": 18.0}})
 			self.assertFalse(self.out["refreshing"])
+
+
+class TestEachAccount(PlanLimitsCase):
+	ONE = account("SUB_A1", "one@example.test", "workspace-1")
+	TWO = account("SUB_B2", "two@example.test", "workspace-1")
+
+	def test_each_account_has_its_own_limits(self):
+		self.connect(model(self.ONE, self.TWO))
+		self.job(
+			answer(
+				with_accounts(
+					account_row("sub_b2", five_hour=7, plan="Plus"), account_row("sub_a1", five_hour=100)
+				)
+			)
+		)
+		self.assertEqual(self.five_hour(), {"one@example.test": 100.0, "two@example.test": 7.0})
+		self.assertEqual([p["plan"] for p in self.out["providers"]], ["Max", "Plus"])
+		self.assertEqual(len({p["accountKey"] for p in self.out["providers"]}), 2)
+
+	def test_every_provider_with_plan_limits(self):
+		kimi = account("SUB_K1", upstream="kimi", label="Kimi ab12")
+		grok = account("SUB_X1", "x@example.test", upstream="xai")
+		self.connect(model(kimi), model(grok), model("anthropic"), model("google"))
+		self.job(
+			answer(
+				provider_row(),
+				with_accounts(account_row("sub_k1", five_hour=1), provider="kimi"),
+				with_accounts(account_row("sub_x1", five_hour=2), provider="xai"),
+			)
+		)
+		self.assertEqual(self.five_hour(), {"Account sub_0": 42.0, "Kimi ab12": 1.0, "x@example.test": 2.0})
+		self.assertEqual([p["provider"] for p in self.out["providers"]], ["anthropic", "moonshot", "xai"])
+
+	def test_an_account_that_cannot_be_read_is_listed_without_limits(self):
+		self.connect(model(self.ONE, self.TWO))
+		self.job(answer(with_accounts(account_row("sub_a1"))))
+		self.assertEqual(self.five_hour(), {"one@example.test": 42.0, "two@example.test": None})
+
+	def test_an_account_keeps_its_own_last_good_limits(self):
+		self.connect(model(self.ONE, self.TWO))
+		self.job(answer(with_accounts(account_row("sub_a1"), account_row("sub_b2", five_hour=7))))
+		with self.later(60):
+			self.job(answer(with_accounts(account_row("sub_a1", five_hour=50))))
+			self.assertEqual(self.five_hour(), {"one@example.test": 50.0, "two@example.test": 7.0})
+
+	def test_one_account_connected_for_two_models_is_shown_once(self):
+		again = account("SUB_C3", "one@example.test", "workspace-1")
+		self.connect(model(self.ONE), model(again))
+		self.job(answer(with_accounts(account_row("sub_c3"))))
+		self.assertEqual(self.five_hour(), {"one@example.test": 42.0})
+		self.assertEqual(len(self.out["providers"]), 1)
+
+	def test_one_email_in_two_chatgpt_workspaces_is_two_accounts(self):
+		self.connect(model(self.ONE, account("SUB_C3", "one@example.test", "workspace-2")))
+		self.job(answer(with_accounts(account_row("sub_a1"))))
+		self.read()
+		self.assertEqual(len(self.out["providers"]), 2)
+
+	def test_limits_of_an_account_no_longer_connected_are_never_shown(self):
+		self.connect(model(self.ONE))
+		self.job(answer(with_accounts(account_row("sub_old"))))
+		self.assertEqual(self.five_hour(), {"one@example.test": None})
+
+	def test_a_direct_sign_in_of_the_agent_counts_for_the_one_account(self):
+		self.connect(model(self.ONE))
+		self.job(answer({**provider_row("openai"), "accounts": []}))
+		self.assertEqual(self.five_hour(), {"one@example.test": 42.0})
+
+	def test_an_older_agent_reads_one_account_and_does_not_say_which(self):
+		self.connect(model(self.ONE, self.TWO))
+		self.job(answer(provider_row("openai")))
+		self.assertEqual(self.five_hour(), {"1 of 2 accounts": 42.0})
+		self.connect(model(self.ONE), modified="2")
+		self.job(answer(provider_row("openai")))
+		self.assertEqual(self.five_hour(), {"one@example.test": 42.0})
+
+	def test_the_internal_account_ref_is_never_the_name(self):
+		self.connect(model(account("SUB_abcdef123456", label="SUB_abcdef123456")))
+		self.job(answer(provider_row("openai")))
+		self.assertEqual(self.five_hour(), {"Account 123456": 42.0})
 
 
 class TestFailedPlanUsage(PlanLimitsCase):
@@ -318,7 +435,7 @@ class TestAdminAnswer(PlanLimitsCase):
 		self.assertTrue(post.call_args.args[0].endswith("api.tenant.subscription_usage"))
 		self.assertEqual(self.read(), {"anthropic": {"five_hour": 42.0, "weekly": 18.0}})
 		row = self.out["providers"][0]
-		self.assertEqual(set(row), {"provider", "plan", "windows", "accountCountConfigured", "updatedAt"})
+		self.assertEqual(set(row), {"provider", "accountKey", "accountName", "plan", "windows", "updatedAt"})
 		self.assertEqual(row["windows"]["five_hour"]["remaining_pct"], 58.0)
 		self.assertNotIn("checked_at", json.dumps(self.out))
 
