@@ -4960,6 +4960,17 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 
 	# S6: a tool body (e.g. run_method -> call_tool) must never re-enter the gate.
 	refuse_in_tool_dispatch()
+	# A chat started from WhatsApp: only its few reads and one carded draft, ahead of
+	# every route below that can run a write without a card.
+	from jarvis.whatsapp.assistant.chat import is_assistant_chat
+
+	from_whatsapp = is_assistant_chat(conversation)
+	if from_whatsapp:
+		from jarvis.whatsapp.assistant import gate as whatsapp_gate
+
+		if refused := whatsapp_gate.refusal(tool):
+			_record_denied_call(tool, refused["error"]["code"])  # activity, plan 4.3(3)
+			return refused
 	# #493: "Enable Business Wiki" is the operator's only wiki kill switch, so it
 	# must refuse the agent-facing wiki tools too, not only the automatic
 	# behaviours. Checked HERE, ahead of everything, because update_wiki is a
@@ -4980,6 +4991,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		args = _parse_args(raw_args, tool)
 	except JarvisError as e:
 		return _error(type(e).__name__, str(e))
+	if from_whatsapp and is_write:
+		return whatsapp_gate.propose(args, conversation)
 	if shared_permit:
 		from jarvis.chat.collaboration_tools import tool_kind, validate_targets
 

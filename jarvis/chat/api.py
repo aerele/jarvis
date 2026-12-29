@@ -238,10 +238,15 @@ def list_conversations(refresh: bool = False) -> list[dict]:
 
 	if not frappe.utils.cint(refresh):
 		prewarm.enqueue_warm_if_due()
+	from jarvis.whatsapp.assistant.chat import flag_ready
+
 	user = frappe.session.user
 	rows = frappe.db.sql(
 		"""
 		SELECT c.name, c.title, c.last_active_at, c.starred, c.file_box,
+		       """
+		+ ("c.whatsapp_assistant" if flag_ready() else "0 AS whatsapp_assistant")
+		+ """,
 		       (SELECT COUNT(*) FROM `tabJarvis Conversation Share` s
 		        WHERE s.conversation = c.name) AS shared_count,
 		       (SELECT COUNT(*) FROM `tabJarvis Chat Message` m
@@ -683,7 +688,10 @@ def create_or_focus_empty(origin_page: str = "") -> str:
 	# uploaded File attached - reusing THAT as a "New Chat" would silently inherit
 	# the file_box confirm-card bypass (jarvis.api.call_tool auto-applies reversible
 	# writes on file_box convs) and adopt a stray File. Exclude both, mirroring
-	# session_lifecycle._reap_empty (which now spares such rows from reaping too).
+	# session_lifecycle._reap_empty (which now spares such rows from reaping too). A chat
+	# started from WhatsApp keeps its limits for good, so it is never a "New Chat" either.
+	from jarvis.whatsapp.assistant.chat import flag_ready
+
 	empty = frappe.db.sql(
 		"""
 		SELECT c.name
@@ -691,6 +699,9 @@ def create_or_focus_empty(origin_page: str = "") -> str:
 		WHERE c.owner = %s AND c.status = 'Active'
 		  AND COALESCE(c.origin_page, '') = %s
 		  AND c.file_box = 0
+		  """
+		+ ("AND c.whatsapp_assistant = 0" if flag_ready() else "")
+		+ """
 		  AND NOT EXISTS (
 		    SELECT 1 FROM `tabJarvis Chat Message` m
 		    WHERE m.conversation = c.name

@@ -423,6 +423,10 @@ def _candidate_conversations(watermark, cutoff) -> list:
 	machine.update(
 		frappe.get_all("Jarvis Agent Run", filters={"conversation": ["in", names]}, pluck="conversation")
 	)
+	# WhatsApp requests quote what other people wrote: nothing to learn about the user.
+	from jarvis.whatsapp.assistant.chat import assistant_chats
+
+	machine.update(assistant_chats(names))
 	for r in rows:
 		info = meta.get(r.name)
 		r.owner = info.owner if info else None

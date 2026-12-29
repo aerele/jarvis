@@ -96,11 +96,11 @@
       "fieldname": "origin",
       "fieldtype": "Select",
       "label": "Origin",
-      "options": "\nhuman\nboard_answer\ndelegated\nmacro\ncontinuation\nfile_box\nagent\nsystem",
+      "options": "\nhuman\nboard_answer\ndelegated\nmacro\ncontinuation\nfile_box\nagent\nsystem\nwhatsapp",
       "read_only": 1,
       "hidden": 1,
       "no_copy": 1,
-      "description": "Which server path wrote this user row (human send, board answer, delegated send, macro step, continuation, File-Box drop, agent finding, system). Stamped only by server writers; blank on legacy and non-user rows."
+      "description": "Which server path wrote this user row (human send, board answer, delegated send, macro step, continuation, File-Box drop, agent finding, system, WhatsApp request). Stamped only by server writers; blank on legacy and non-user rows."
     },
     {
       "fieldname": "streaming",

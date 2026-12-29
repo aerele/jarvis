@@ -16,6 +16,7 @@ from frappe.utils import add_to_date, now_datetime
 
 from jarvis.exceptions import JarvisError
 from jarvis.whatsapp import client, send, sync
+from jarvis.whatsapp.assistant import reply as assistant_reply
 from jarvis.whatsapp.db import committed
 
 MESSAGE_DT = "Jarvis WhatsApp Message"
@@ -72,6 +73,7 @@ def _recheck(message: str) -> None:
 					"error_message": str(reply.get("error_message") or "")[:300],
 				},
 			)
+			assistant_reply.report_later(message)
 	# Pending, or an answer this site does not know: still unsure, the age limit settles it.
 
 
@@ -88,6 +90,8 @@ def _mark_unconfirmed() -> None:
 		.set(msg.modified, now_datetime())
 		.where(msg.name.isin(names) & (msg.status == "Queued"))
 	).run()
+	for name in names:
+		assistant_reply.report_later(name)
 
 
 def _queued(older_than: int) -> list[str]:
