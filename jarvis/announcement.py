@@ -37,7 +37,9 @@ def _norm(field: str, value) -> str:
 		if not value:
 			return ""
 		try:
-			return str(get_datetime(value))
+			parsed = get_datetime(value)
+			# Frappe 16 reads an empty Datetime on a Single back as year 1.
+			return "" if parsed.year == 1 else str(parsed)
 		except Exception:
 			return str(value)
 	return str(value if value is not None else "")
