@@ -9,7 +9,8 @@ const CLOSE_DELAY_MS = 150;
 
 // The invoice popup of a hovered day: which day it shows, and one short list read per side. An answer
 // is kept until the pointer opens a day of other calendar figures.
-export function useDayPreview() {
+// `onRefused` hears that the user may no longer see ledger figures, as from every other list read.
+export function useDayPreview(onRefused) {
 	const shown = shallowRef(null);
 	const answers = reactive(new Map());
 	let answersOf;
@@ -83,6 +84,10 @@ export function useDayPreview() {
 		});
 		// A list that is still being calculated has no rows. The day's dialog waits for it; a popup does not.
 		if (answersOf !== book) return;
+		if (result.code === "ledger_scope") {
+			close();
+			return onRefused(result.code);
+		}
 		answers.set(key, result.ok && result.data.rows ? { list: result.data } : { failed: true });
 	}
 }

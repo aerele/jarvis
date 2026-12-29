@@ -274,8 +274,10 @@ const props = defineProps({
 	canNext: Boolean,
 	todayEnabled: Boolean,
 });
-const emit = defineEmits(["move", "today", "display", "select"]);
-const { shown, answerOf, enter, keep, leave, close } = useDayPreview();
+const emit = defineEmits(["move", "today", "display", "select", "refused"]);
+const { shown, answerOf, enter, keep, leave, close } = useDayPreview((code) =>
+	emit("refused", code)
+);
 const scroller = ref(null);
 const focusDate = ref(props.selected);
 const displays = [
