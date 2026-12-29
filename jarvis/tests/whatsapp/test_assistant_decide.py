@@ -9,6 +9,7 @@ from jarvis.exceptions import AdminAmbiguousError, AdminAuthError, AdminContract
 from jarvis.tests._erpnext_masters import UOM
 from jarvis.tests._pending_action_helpers import CONV, OTHER, OWNER, PA, SM_USER, as_user
 from jarvis.tests.whatsapp._assistant_helpers import (
+	COMPANY,
 	CUSTOMER,
 	ITEM,
 	MESSAGE_DT,
@@ -77,12 +78,11 @@ class TestCard(DecideCase):
 
 	def test_the_lines_and_charges_always_add_up_to_the_total(self):
 		"""With ERPNext's own calculation, not made-up totals."""
-		company = frappe.db.get_value("Company", {}, "name")
 		for included in (0, 1):
 			for discount_on in (None, "Net Total", "Grand Total"):
 				doc = frappe.new_doc("Quotation")
 				doc.update(
-					{"company": company, "currency": "INR", "conversion_rate": 1, "plc_conversion_rate": 1}
+					{"company": COMPANY, "currency": "INR", "conversion_rate": 1, "plc_conversion_rate": 1}
 				)
 				doc.append("items", {"item_code": "x", "qty": 3, "rate": 1180.35, "conversion_factor": 1})
 				doc.append(
