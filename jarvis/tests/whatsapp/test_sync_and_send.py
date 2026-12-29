@@ -505,6 +505,71 @@ class TestFootprint(FrappeTestCase):
 		frappe.db.set_single_value(SETTINGS_DT, "cursor", 0)
 
 
+class TestTemplatesFollowTheNumber(FrappeTestCase):
+	"""The list on the site is the list of the account that is connected now."""
+
+	NEW = {"name": "new_one", "language": "en", "status": "APPROVED", "category": "UTILITY", "components": []}
+
+	def setUp(self):
+		self.addCleanup(self._reset)
+		self._reset()
+		_template(name="old_one")
+
+	def _reset(self):
+		frappe.db.delete(TEMPLATE_DT)
+		fields = dict.fromkeys(("templates_number_id", "status_checked_at", "connect_pending_since"))
+		frappe.db.set_single_value(SETTINGS_DT, {**fields, "connected": 0})
+		frappe.db.commit()
+
+	def _connected(self, number, error=None, templates=None):
+		account = {"status": "Active", "phone_number_id": number}
+		listed = {"templates": [self.NEW] if templates is None else templates}
+		with (
+			patch("jarvis.whatsapp.sync.client.get_status", return_value={"accounts": [account]}),
+			patch(
+				"jarvis.whatsapp.sync.client.list_templates", side_effect=error, return_value=listed
+			) as call,
+			patch("jarvis.whatsapp.sync.install.ensure_opt_in_field"),
+		):
+			sync.refresh_status()
+		return call.call_count
+
+	def _statuses(self):
+		return dict(frappe.get_all(TEMPLATE_DT, fields=["template_name", "status"], as_list=True))
+
+	def test_another_number_brings_its_own_list_and_the_same_one_asks_nothing(self):
+		self.assertEqual(self._connected("111"), 1)
+		self.assertEqual(self._statuses(), {"new_one": "APPROVED"})
+		self.assertEqual(self._connected("111"), 0)
+		self.assertEqual(self._connected("222", templates=[]), 1)
+		self.assertEqual(self._statuses(), {})
+
+	def test_a_list_that_cannot_be_read_offers_no_template_of_the_old_account(self):
+		frappe.db.set_single_value(SETTINGS_DT, "templates_number_id", "111")
+		self.assertEqual(self._connected("222", error=AdminUnreachableError("down")), 1)
+		self.assertEqual(self._statuses(), {"old_one": sync.NOT_CHECKED})
+		with self.assertRaisesRegex(frappe.ValidationError, "not approved"):
+			send._approved_template("old_one", "en")
+		# The cron tries again on its next run, and the mapping the user saved is still there.
+		account = {"status": "Active", "phone_number_id": "222"}
+		again = {**self.NEW, "name": "old_one", "components": json.loads(self._components("old_one"))}
+		with (
+			patch("jarvis.whatsapp.sync.client.get_status", return_value={"accounts": [account]}),
+			patch("jarvis.whatsapp.sync.client.list_templates", return_value={"templates": [again]}),
+			patch("jarvis.whatsapp.sync.install.ensure_opt_in_field"),
+		):
+			sync.refresh_status_if_due()
+		self.assertEqual(self._statuses(), {"old_one": "APPROVED"})
+		self.assertEqual(json.loads(frappe.db.get_value(TEMPLATE_DT, "old_one:en", "fills")), FILLS)
+
+	def _components(self, name):
+		return frappe.db.get_value(TEMPLATE_DT, f"{name}:en", "components")
+
+	def test_a_site_from_before_this_keeps_sending_when_the_first_fetch_fails(self):
+		self.assertEqual(self._connected("111", error=AdminUnreachableError("down")), 1)
+		self.assertEqual(self._statuses(), {"old_one": "APPROVED"})
+
+
 class TestDeleteTemplate(FrappeTestCase):
 	def setUp(self):
 		frappe.set_user("Administrator")

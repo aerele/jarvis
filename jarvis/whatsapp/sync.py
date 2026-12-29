@@ -35,6 +35,8 @@ STATUS_EVERY_MIN = 60
 # A number that stays on the Business app has 24 hours from its sign-in to finish setup, and the
 # sign-in comes a little after Connect is pressed.
 PENDING_FOR_H = 26
+# Not a status of Meta's: the list of a newly connected account could not be read yet.
+NOT_CHECKED = "NOT_CHECKED"
 _MALFORMED = (KeyError, TypeError, ValueError, AttributeError)
 
 
@@ -108,7 +110,27 @@ def refresh_status() -> dict:
 		if old.senders_pushed_hash and (old.connect_pending_since or not cint(old.connected)):
 			changes["senders_pushed_hash"] = senders.UNKNOWN
 	frappe.db.set_single_value(SETTINGS_DT, changes)
+	if active:
+		_follow_templates(active.get("phone_number_id") or "")
 	return data
+
+
+def _follow_templates(number_id: str) -> None:
+	"""Templates belong to the WhatsApp account of the number. After another number is connected,
+	the old list would offer templates that WhatsApp refuses, so fetch the new one."""
+	had = frappe.db.get_single_value(SETTINGS_DT, "templates_number_id")
+	if not number_id or number_id == had:
+		return
+	try:
+		refresh_templates()
+	except JarvisError as exc:
+		if had:  # a list that was never tied to a number may still be the right one
+			frappe.db.set_value(TEMPLATE_DT, {"status": "APPROVED"}, "status", NOT_CHECKED)
+		# The status cron looks again on its next run, not in an hour.
+		frappe.db.set_single_value(SETTINGS_DT, "status_checked_at", None)
+		frappe.logger("jarvis.whatsapp").warning(f"whatsapp templates not fetched: {type(exc).__name__}")
+		return
+	frappe.db.set_single_value(SETTINGS_DT, "templates_number_id", number_id)
 
 
 def refresh_status_if_due() -> None:
