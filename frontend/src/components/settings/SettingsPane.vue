@@ -13,7 +13,7 @@
 	     flight (AiModelsPane, jarvis#559) - a scrim scoped only to the pane's body
 	     would still leave the header and any status line outside the body sharp
 	     and clickable. Empty for every other pane. -->
-	<div class="relative flex h-full flex-col gap-6 px-10 py-8 text-ink-gray-8">
+	<div class="relative flex h-full flex-col gap-6 px-4 py-6 text-ink-gray-8 sm:px-10 sm:py-8">
 		<div class="flex items-start justify-between gap-4">
 			<div class="flex flex-col gap-1">
 				<h2 class="flex items-center gap-2 text-lg font-semibold text-ink-gray-8">

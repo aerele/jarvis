@@ -174,6 +174,11 @@ class TestRoutes(Base):
 		self.assertEqual(row.label, "Create macro")
 		self.assertEqual(row.actor_name, frappe.db.get_value("User", USER, "full_name"))
 
+	def test_a_token_reset_records_whose_tokens(self):
+		self.call(_path("jarvis.chat.user_settings_api.admin_reset_user_tokens"), form={"user": OTHER})
+		row = self.one()
+		self.assertEqual((row.actor, row.ref_doctype, row.ref_name), (USER, "User", OTHER))
+
 	def test_v1_prefix_path(self):
 		self.call(f"/api/v1/method/{CREATE_MACRO}")
 		self.assertEqual(self.one().method, CREATE_MACRO)

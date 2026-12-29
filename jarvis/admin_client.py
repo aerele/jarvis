@@ -2342,6 +2342,21 @@ def post_llm_auth_status() -> dict:
 	)
 
 
+def post_subscription_usage() -> dict:
+	"""Plan limits of the tenant's Claude and ChatGPT subscriptions: how much of the
+	5-hour and weekly windows is used, and when each resets.
+	Chain: fleet-agent ``GET /subscription-usage`` -> admin
+	``api.tenant.subscription_usage`` -> here.
+
+	The fleet agent reads the sign-in it already holds in the container and asks the
+	provider itself. No token crosses this boundary: the answer is only
+	``{"providers": [{"provider", "plan", "windows": {"five_hour", "weekly"}}]}``
+	with each window ``{"used_pct", "resets_at"}``.
+
+	Raises AdminAuthError / AdminUnreachableError / AdminValidationError."""
+	return _post(path=_m("api.tenant.subscription_usage"), body={}, timeout_s=20)
+
+
 def get_llm_usage() -> dict:
 	"""Curated real Bifrost usage for the customer's tenant (monitor tab).
 	Chain: fleet-agent /llm-usage -> admin api.tenant.get_llm_usage -> here.
