@@ -54,6 +54,9 @@
 				/>
 			</div>
 
+			<!-- Shows itself, rule included, only for a user with a linked number. -->
+			<MyWhatsApp />
+
 			<hr class="my-8" />
 
 			<template v-if="isSM">
@@ -175,6 +178,7 @@ import { useKeptAlive } from "@/composables/useKeptAlive";
 import { useAutoModeConsent } from "@/composables/useAutoModeConsent";
 import { AUTO_MODE_COPY } from "@/lib/autoMode";
 import SettingsPane from "@/components/settings/SettingsPane.vue";
+import MyWhatsApp from "@/components/settings/MyWhatsApp.vue";
 import ToggleRow from "@/components/settings/ToggleRow.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
 import { brand } from "@/branding";
