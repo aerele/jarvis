@@ -738,7 +738,8 @@
 	width: 340px;
 	max-width: calc(100vw - 16px);
 	max-height: calc(100vh - 16px);
-	overflow: hidden;
+	overflow-y: auto;
+	overscroll-behavior: contain;
 	padding: 12px;
 	border: 1px solid var(--pc-border);
 	border-radius: var(--pc-radius-preview);
