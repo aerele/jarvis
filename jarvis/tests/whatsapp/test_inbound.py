@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
+from frappe.tests.utils import FrappeTestCase
 from frappe.utils import get_datetime
 
 from jarvis.whatsapp import client, inbound
@@ -51,7 +51,7 @@ def message(wamid="wamid.IN1", number=RAVI_NUMBER, text="Priya, invoice ABC", **
 	}
 
 
-class InboundCase(IntegrationTestCase):
+class InboundCase(FrappeTestCase):
 	def setUp(self):
 		self.addCleanup(self._cleanup)
 		make_user(RAVI, "Jarvis User")
@@ -150,7 +150,7 @@ class TestPrivacy(InboundCase):
 			frappe.get_list(USER_DT, filters={"code_hash": ("like", "s%")})
 
 
-class TestClient(IntegrationTestCase):
+class TestClient(FrappeTestCase):
 	def test_calls_reach_the_right_admin_methods(self):
 		with patch("jarvis.whatsapp.client.admin_client._post", return_value={}) as post:
 			client.set_allowed_senders([RAVI_NUMBER])
