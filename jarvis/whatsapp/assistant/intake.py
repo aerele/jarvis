@@ -265,7 +265,7 @@ def _over_limit(user: str) -> bool:
 
 def _tell_over_limit(user: str) -> None:
 	key = f"jarvis:whatsapp:assistant_limit:{user}"
-	if frappe.cache().get_value(key):
+	if frappe.cache().get_value(key, expires=True):
 		return
 	frappe.cache().set_value(key, 1, expires_in_sec=3600)
 	chat.notify(
@@ -279,7 +279,7 @@ def _tell_over_limit(user: str) -> None:
 def _retry_or_give_up(user: str, request: list, reason: str) -> None:
 	"""The messages stay New, so the next minute tries again, a few times."""
 	key = f"jarvis:whatsapp:assistant_attempts:{request[0].name}"
-	attempts = cint(frappe.cache().get_value(key)) + 1
+	attempts = cint(frappe.cache().get_value(key, expires=True)) + 1
 	if attempts < MAX_ATTEMPTS:
 		frappe.cache().set_value(key, attempts, expires_in_sec=86400)
 		return
