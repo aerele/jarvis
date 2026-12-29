@@ -6,6 +6,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import get_datetime
 
+from jarvis.tests.whatsapp._real_site import skip_on_a_real_site
 from jarvis.whatsapp import client, inbound
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
@@ -53,6 +54,7 @@ def message(wamid="wamid.IN1", number=RAVI_NUMBER, text="Priya, invoice ABC", **
 
 class InboundCase(IntegrationTestCase):
 	def setUp(self):
+		skip_on_a_real_site()
 		self.addCleanup(self._cleanup)
 		make_user(RAVI, "Jarvis User")
 		make_user(MEENA, "Jarvis User")
@@ -161,5 +163,6 @@ class TestClient(IntegrationTestCase):
 		self.assertEqual(first["body"], {"numbers": [RAVI_NUMBER]})
 		self.assertEqual(first["timeout_s"], 15)  # a manager waits for this one
 		self.assertTrue(second["path"].endswith("api.whatsapp.send_text"))
+		self.assertEqual(second["timeout_s"], 45)  # admin waits up to 30 s for Meta
 		self.assertEqual(second["body"], {"idempotency_key": "k", "to": RAVI_NUMBER, "text": "Done"})
 		self.assertEqual(cleared["body"], {"numbers": []})  # admin refuses "" but takes []

@@ -40,6 +40,7 @@ from jarvis.permissions import (
 from jarvis.tools import _report_snapshots
 from jarvis.tools._result_guard import MAX_RESULT_CHARS, enforce_result_budget, measure
 from jarvis.tools.registry import _ACCEPTED_PARAMS, _OPTIONAL_PARAMS, dispatch
+from jarvis.whatsapp.assistant import privacy as whatsapp_privacy
 
 _REGISTERED_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,79}$")
 _PRIVATE_INPUT_RECOVERY_BODY = b"{}"
@@ -4926,6 +4927,7 @@ def _waiting_card_label(conversation: str | None, owner_user: str | None) -> str
 	return f' (the waiting card: "{summary}")' if summary else ""
 
 
+@whatsapp_privacy.for_chat
 def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | None = None) -> dict:
 	"""Parse args + dispatch + wrap in the bench's standard envelope.
 
@@ -4962,8 +4964,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 
 	# S6: a tool body (e.g. run_method -> call_tool) must never re-enter the gate.
 	refuse_in_tool_dispatch()
-	# A chat started from WhatsApp: only its few reads and one carded draft, ahead of
-	# every route below that can run a write without a card.
+	# A chat started from WhatsApp: a write that never asks is refused here, and every
+	# other one waits for a card (``_must_card`` below).
 	from jarvis.whatsapp.assistant.chat import is_assistant_chat
 
 	from_whatsapp = is_assistant_chat(conversation)
@@ -4993,8 +4995,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		args = _parse_args(raw_args, tool)
 	except JarvisError as e:
 		return _error(type(e).__name__, str(e))
-	if from_whatsapp and is_write:
-		return whatsapp_gate.propose(args, conversation)
+	if from_whatsapp and is_write and (answer := whatsapp_gate.write(tool, args, conversation)):
+		return answer
 	if shared_permit:
 		from jarvis.chat.collaboration_tools import tool_kind, validate_targets
 
@@ -5033,7 +5035,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# does a run_method or a workflow action that deletes or cancels: those verbs are
 	# braked as tools (_BRAKE), and nothing else may be the way around that.
 	_must_card = (
-		_risk == "sensitive"
+		from_whatsapp  # forwarded text is in its context: a person sees every change
+		or _risk == "sensitive"
 		or _guarded
 		or (tool == "run_method" and _run_method_brakes(args))
 		or (tool == "apply_workflow_action" and _workflow_brakes(args))
@@ -5065,7 +5068,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# File Box write policy (PR-2c): FIRST, after the P0d normalisation, so an
 	# unattended File Box run never reaches the preview / park / auto-apply paths
 	# below with a write the policy did not decide. None = not its call.
-	if conversation and is_write and not shared_permit:
+	if conversation and is_write and not shared_permit and not from_whatsapp:
 		from jarvis.chat import held_writes
 
 		verdict = held_writes.apply(tool, args, conversation)
@@ -5148,7 +5151,10 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# row lookup. call_connector stays in _GATED_WRITES / _ARMED_SKIP_NEVER /
 	# _SKILL_AUTORUN_NEVER unchanged (writes still park; the partition invariants
 	# hold); only a proven safe read is exempted here.
-	_connector_safe_read = tool == "call_connector" and _connector_call_is_safe_read(args)
+	# In a WhatsApp chat it parks too: even a read sends its arguments to another company.
+	_connector_safe_read = (
+		tool == "call_connector" and not from_whatsapp and _connector_call_is_safe_read(args)
+	)
 	if (
 		tool in _GATED_WRITES
 		or (is_write and _is_bulk_call(args))
@@ -5283,7 +5289,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# run the raw, unfenced tool). Placed ABOVE the armed-macro, skill-autorun and
 		# "confirm all" branches too, so no uncarded run pre-empts the fence into the
 		# raw covered write (a typed "confirm all" arms request_autorun on any chat).
-		if conv and tool == "update_wiki" and _conv_flags.get("file_box"):
+		if conv and tool == "update_wiki" and _conv_flags.get("file_box") and not from_whatsapp:
 			# REVIEW-BEFORE-LANDING: an unattended file-box run never writes the
 			# shared org wiki directly. HOLD the fenced write as a Pending reviewer
 			# proposal (approvals_api.approve_wiki_write replays it through the same
@@ -5868,6 +5874,12 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		if draft_for_model is not None:
 			# A parked draft: the person reads the card, the model gets a short result.
 			return draft_card.short_result(tool, draft_for_model, preview)
+		if from_whatsapp:
+			# The trial run holds the whole record, with the fields this chat hides from the
+			# model. The person reads the card in Jarvis.
+			note = preview.get("note") if isinstance(preview, dict) else None
+			data = {"status": "pending_confirmation", "tool": tool, **({"note": note} if note else {})}
+			return {"ok": True, "data": data}
 		return {
 			"ok": True,
 			"data": {

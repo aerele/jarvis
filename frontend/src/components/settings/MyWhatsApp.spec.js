@@ -69,7 +69,9 @@ describe("MyWhatsApp", () => {
 	it("says it is an AI and which number the messages come from", async () => {
 		await open(info("none"));
 		expect(wrapper.text()).toContain("Priya is an AI, not a person.");
-		expect(wrapper.text()).toContain("come from +91 80000 00000");
+		expect(wrapper.text()).toContain("answers from +91 80000 00000");
+		expect(wrapper.text()).toContain("waits for your approval");
+		expect(wrapper.text()).toContain("are stored in Jarvis");
 	});
 
 	it.each([
@@ -107,7 +109,7 @@ describe("MyWhatsApp", () => {
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(wrapper.find("[data-code]").exists()).toBe(false);
 		expect(wrapper.text()).toContain("Verified");
-		expect(wrapper.text()).toContain("mention Priya in your message");
+		expect(wrapper.text()).toContain("For 10 minutes after that");
 		expect(toast.success).toHaveBeenCalled();
 		const calls = api.whatsappMyNumbers.mock.calls.length;
 		await vi.advanceTimersByTimeAsync(20000);

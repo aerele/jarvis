@@ -309,8 +309,8 @@ after_migrate = [
 scheduler_events = {
 	"cron": {
 		"* * * * *": [
-			# WhatsApp: pull delivery statuses, template changes and messages from admin. Does nothing
-			# until a number is connected.
+			# WhatsApp: pull delivery statuses, template changes and messages from admin, also those
+			# whose nudge was lost. Does nothing until a number is connected.
 			"jarvis.whatsapp.sync.pull_if_connected",
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
@@ -1352,6 +1352,11 @@ has_permission.update(
 # one-line history hint already told a chat's session. Without them every watchdog clear would
 # make the next turn repeat the line. 30-day TTL.
 persistent_cache_keys = [
+	# WhatsApp assistant: the give-up counter of a request, the hourly limit, a failure status that
+	# came before its message id, which message carried the buttons, and the one-bell claim. A
+	# full clear restarted the counter, made a rejected reply read as Sent and rang twice.
+	"jarvis:whatsapp:",
+	"whatsapp_waiting:",
 	"jarvis:connection_heal:",  # The one-heal-a-minute latch, the no-progress backoff and the health notes.
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
 	"jarvis:key_resync:",  # The 10-minute stale-key self-heal throttle must survive the 5-minute clear.

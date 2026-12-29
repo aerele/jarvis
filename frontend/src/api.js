@@ -1285,7 +1285,8 @@ const WAA = "jarvis.whatsapp.assistant_api.";
 export const whatsappAssistant = () => call(WAA + "get_assistant");
 export const whatsappSaveAssistant = ({ enabled, name, aliases, days }) =>
 	call(WAA + "save_assistant", {
-		enabled: enabled ? 1 : 0,
+		// Left out by the form's Save: the server then keeps the switch as it is.
+		...(enabled === undefined ? {} : { enabled: enabled ? 1 : 0 }),
 		name,
 		aliases,
 		message_retention_days: days,
