@@ -41,19 +41,26 @@ class TestSendAccess(FrappeTestCase):
 			with self.assertRaises(frappe.ValidationError):
 				send.check_access("Sales Invoice", name)
 
-	def test_a_submitted_payment_request_may_be_sent(self):
+	def test_a_submitted_payment_request_may_be_sent_unless_it_asks_us_to_pay(self):
 		# Payment Request has no is_return column; the check must not read one.
 		frappe.db.delete("Payment Request", {"name": "ACC-PRQ-WA-1"})
 		frappe.get_doc({"doctype": "Payment Request", "name": "ACC-PRQ-WA-1", "docstatus": 1}).db_insert()
 		self.addCleanup(frappe.db.delete, "Payment Request", {"name": "ACC-PRQ-WA-1"})
 		send.check_access("Payment Request", "ACC-PRQ-WA-1")
+		frappe.db.set_value("Payment Request", "ACC-PRQ-WA-1", "payment_request_type", "Outward")
+		with self.assertRaisesRegex(frappe.ValidationError, "request to pay"):
+			send.check_access("Payment Request", "ACC-PRQ-WA-1")
 
-	def test_a_credit_note_is_refused(self):
-		credit_note = _invoice_row("ACC-SINV-WA-RETURN", 1, is_return=1)
-		with self.assertRaisesRegex(frappe.ValidationError, "Credit notes"):
-			send.check_access("Sales Invoice", credit_note)
+	def test_a_credit_note_may_be_sent_and_a_returned_delivery_may_not(self):
+		send.check_access("Sales Invoice", _invoice_row("ACC-SINV-WA-RETURN", 1, is_return=1))
+		frappe.get_doc(
+			{"doctype": "Delivery Note", "name": "MAT-DN-WA-RETURN", "docstatus": 1, "is_return": 1}
+		).db_insert()
+		self.addCleanup(frappe.db.delete, "Delivery Note", {"name": "MAT-DN-WA-RETURN"})
+		with self.assertRaisesRegex(frappe.ValidationError, "returned delivery"):
+			send.check_access("Delivery Note", "MAT-DN-WA-RETURN")
 
-	def test_a_doctype_that_is_not_an_invoice_or_payment_request_is_refused(self):
+	def test_a_doctype_that_is_not_listed_is_refused(self):
 		with self.assertRaises(frappe.ValidationError):
 			send.check_access("ToDo", self.submitted)
 

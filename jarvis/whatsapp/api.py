@@ -13,7 +13,7 @@ from jarvis.exceptions import (
 	AdminUnreachableError,
 	AdminValidationError,
 )
-from jarvis.whatsapp import client, consent, facts, mapping, presets, send, sync
+from jarvis.whatsapp import client, consent, documents, facts, mapping, presets, send, sync
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 MESSAGE_DT = "Jarvis WhatsApp Message"
@@ -35,7 +35,14 @@ def get_status() -> dict:
 		**data,
 		"templates": _templates(),
 		"presets": presets.for_form(),
-		"facts": [{"value": key, "label": label} for key, label in mapping.FACTS.items()],
+		"facts": [
+			{
+				"value": key,
+				"label": label,
+				"purposes": [p for p, known in mapping.FACTS_FOR.items() if key in known],
+			}
+			for key, label in mapping.FACTS.items()
+		],
 		"purposes": list(mapping.PURPOSES),
 		"default_country_code": frappe.db.get_single_value(SETTINGS_DT, "default_country_code") or "",
 		"country_codes": _country_codes(),
@@ -81,15 +88,16 @@ def delete_template(template_key: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def set_template_mapping(template_key: str, use_for: str = "", fills: str = "[]") -> dict:
-	"""Save which invoice fact fills each {{n}} of a template, and which invoices it is for."""
+	"""Save which fact fills each {{n}} of a template, and which documents it is for."""
 	frappe.only_for(_SETUP_ROLES)
 	components = frappe.db.get_value(TEMPLATE_DT, template_key, "components")
 	if components is None:
 		frappe.throw(_("That template is not on this site. Refresh the templates."))
 	chosen = mapping.stored_fills(fills)
 	if use_for and use_for not in mapping.PURPOSES:
-		frappe.throw(_("Choose invoice, reminder or receipt."))
-	if not mapping.is_ready(chosen, json.loads(components or "[]")):
+		frappe.throw(_("Choose what this template is for from the list."))
+	known = mapping.FACTS_FOR[use_for or ""]
+	if not mapping.is_ready(chosen, json.loads(components or "[]")) or not set(chosen) <= set(known):
 		frappe.throw(_("Choose a value for every variable in the template."))
 	frappe.db.set_value(TEMPLATE_DT, template_key, {"use_for": use_for, "fills": json.dumps(chosen)})
 	return {"templates": _templates()}
@@ -146,8 +154,8 @@ def set_default_country_code(code: str = "") -> dict:
 def prepare_send(doctype: str, name: str) -> dict:
 	"""Everything the Send dialog needs: who to message, which templates, suggested values."""
 	send.check_access(doctype, name)
-	doc = facts.load(doctype, name)
-	approved = [t for t in _templates() if t["status"] == "APPROVED"]
+	doc = documents.load(doctype, name)
+	approved = [t for t in _templates() if t["status"] == "APPROVED" and mapping.fits(doc, t["use_for"])]
 	suggested = mapping.suggest(doc, approved)
 	approved.sort(key=lambda t: t["key"] != suggested)  # the suggestion first, then by name
 	for t in approved:
@@ -160,6 +168,7 @@ def prepare_send(doctype: str, name: str) -> dict:
 		"can_override": consent.can_override(),
 		"templates": approved,
 		"suggested": suggested,
+		"kind": documents.kind(doc),
 		"history": _history(doctype, name),
 	}
 

@@ -210,7 +210,7 @@ class TestSync(FrappeTestCase):
 
 
 def _invoice(**over):
-	"""What facts.load returns for a Sales Invoice: only the fields a send reads."""
+	"""What documents.load returns for a Sales Invoice: only the fields a send reads."""
 	return frappe._dict(
 		{
 			"doctype": "Sales Invoice",
@@ -256,7 +256,7 @@ class TestSend(FrappeTestCase):
 		}
 		with (
 			patch.object(send, "check_access"),
-			patch.object(send.facts, "load", return_value=doc or _invoice()),
+			patch.object(send.documents, "load", return_value=doc or _invoice()),
 			patch.object(
 				send.facts, "contact_for", return_value=recipient or self.OPTED_IN
 			) as self.contact_for,
@@ -418,7 +418,7 @@ class TestSend(FrappeTestCase):
 	def test_a_pdf_that_fails_to_render_leaves_no_queued_message(self):
 		with (
 			patch.object(send, "check_access"),
-			patch.object(send.facts, "load", return_value=_invoice()),
+			patch.object(send.documents, "load", return_value=_invoice()),
 			patch.object(send.facts, "contact_for", return_value=self.OPTED_IN),
 			patch.object(send.frappe, "get_print", side_effect=frappe.ValidationError("no print format")),
 		):
