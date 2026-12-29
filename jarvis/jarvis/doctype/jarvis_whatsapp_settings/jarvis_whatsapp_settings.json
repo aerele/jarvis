@@ -20,7 +20,8 @@
     "message_retention_days",
     "business_number",
     "senders_pushed_hash",
-    "senders_push_error"
+    "senders_push_error",
+    "templates_number_id"
   ],
   "fields": [
     {
@@ -111,6 +112,14 @@
       "fieldname": "senders_push_error",
       "fieldtype": "Small Text",
       "label": "Senders Push Error",
+      "read_only": 1
+    },
+    {
+      "fieldname": "templates_number_id",
+      "fieldtype": "Data",
+      "label": "Templates Number ID",
+      "hidden": 1,
+      "description": "The connected number the template list was fetched for.",
       "read_only": 1
     }
   ],
