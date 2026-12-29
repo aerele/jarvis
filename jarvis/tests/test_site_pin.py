@@ -1,3 +1,5 @@
+import os
+import tempfile
 from unittest.mock import patch
 
 import frappe
@@ -40,6 +42,17 @@ class TestSitePin(FrappeTestCase):
 		st = site_pin.status()
 		self.assertTrue(st["blocked"])
 		self.assertEqual(st["paired_site"], "erp.example.com")
+
+	def test_an_alias_of_the_same_site_folder_is_not_a_copy(self):
+		with tempfile.TemporaryDirectory() as sites:
+			for name in (frappe.local.site, "copy.example.com"):
+				os.mkdir(os.path.join(sites, name))
+			os.symlink(frappe.local.site, os.path.join(sites, "alias.example.com"))
+			with patch.object(frappe.local, "sites_path", sites):
+				_set(paired_site="alias.example.com")
+				self.assertFalse(site_pin.status()["blocked"])
+				_set(paired_site="copy.example.com")
+				self.assertTrue(site_pin.status()["blocked"])
 
 	def test_status_works_without_request(self):
 		saved = getattr(frappe.local, "request", None)

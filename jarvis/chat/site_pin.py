@@ -2,12 +2,15 @@
 
 A restored copy of a customer's site carries the same agent URL and tokens, so
 without a pin it could drive that customer's agent. The pin is the folder name
-of the site (``frappe.local.site``), never a header, payload or hostname, and
-the check needs no HTTP request so jobs and workers can run it too.
+of the site (``frappe.local.site``), never a header, payload or hostname. A symlink
+to the paired site's folder counts as that site. The check needs no HTTP request, so
+jobs and workers can run it too.
 
 Flags are written with ``set_single_value``: ``Jarvis Settings.save()`` would
 sync to the remote admin. Secrets are never wiped on a block.
 """
+
+import os
 
 import frappe
 
@@ -66,6 +69,19 @@ def _current_site() -> str:
 		return ""
 
 
+def _same_site(paired_site: str, current_site: str) -> bool:
+	"""Whether both names open the same site. A bench can serve one site under a second
+	hostname through a symlink in ``sites/``, and that is not a copy. A name with no
+	folder here, or any read error, counts as a different site."""
+	if paired_site == current_site:
+		return True
+	try:
+		sites = frappe.local.sites_path
+		return os.path.samefile(os.path.join(sites, paired_site), os.path.join(sites, current_site))
+	except Exception:
+		return False
+
+
 def status() -> dict:
 	"""Fails OPEN: any error reading the pin reports not blocked, so an
 	infrastructure fault can never lock the real site out."""
@@ -81,7 +97,7 @@ def status() -> dict:
 		_log_read_failure()
 		return {"blocked": False, "paired_site": "", "current_site": current_site, "reason": ""}
 	return {
-		"blocked": flag or bool(paired_site and paired_site != current_site),
+		"blocked": flag or bool(paired_site and not _same_site(paired_site, current_site)),
 		"paired_site": paired_site,
 		"current_site": current_site,
 		"reason": reason,
