@@ -772,6 +772,10 @@ doc_events["User"] = {
 	],
 }
 
+doc_events["Contact"] = {
+	"validate": "jarvis.whatsapp.consent.guard_contact",
+}
+
 doc_events["Jarvis Approval Request"] = {
 	"on_trash": "jarvis.chat.approval_reviewers.on_approval_trash",
 }

@@ -90,6 +90,7 @@ const jarvis_whatsapp = {
 				// The server refuses without this unless the number is the opted-in contact's own
 				// mobile. Shown whenever that is not plainly so; the server decides.
 				{ fieldname: "opt_in", fieldtype: "Check" },
+				{ fieldname: "opt_in_note", fieldtype: "HTML" },
 			],
 			primary_action_label: __("Send"),
 			primary_action: (values) => jarvis_whatsapp.send(frm, data, dialog, values),
@@ -183,8 +184,18 @@ const jarvis_whatsapp = {
 			label = __("This contact has not opted in to WhatsApp. Send anyway.");
 		}
 		dialog.set_df_property("opt_in", "label", label);
-		dialog.set_df_property("opt_in", "hidden", covered ? 1 : 0);
-		if (covered) dialog.set_value("opt_in", 0);
+		// Only a manager may override. Others read why the send would be refused; the server
+		// still decides, since a number typed here can belong to an opted-in contact.
+		const offered = !covered && data.can_override;
+		dialog.set_df_property("opt_in", "hidden", offered ? 0 : 1);
+		if (!offered) dialog.set_value("opt_in", 0);
+		dialog.fields_dict.opt_in_note.$wrapper.html(
+			covered || offered
+				? ""
+				: `<div class="text-muted small">${__(
+						"No opt-in found for this number. Only a manager can send without one."
+				  )}</div>`
+		);
 	},
 
 	// Earlier attempts for this document, so nobody sends the same invoice twice by mistake.
