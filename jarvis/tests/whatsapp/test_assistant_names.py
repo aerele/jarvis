@@ -2,12 +2,12 @@
 
 import unicodedata
 
-from frappe.tests import UnitTestCase
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis.whatsapp.assistant.names import mentions
 
 
-class TestMentions(UnitTestCase):
+class TestMentions(FrappeTestCase):
 	def _check(self, name, texts, expected):
 		for text in texts:
 			with self.subTest(name=name, text=text):

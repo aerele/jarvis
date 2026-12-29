@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import UnitTestCase
+from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime
 
 from jarvis.chat import admission
@@ -261,7 +261,7 @@ class TestPrompt(IntakeCase):
 		self.assertIn("Priya, invoice ABC", sent)
 
 
-class TestSplit(UnitTestCase):
+class TestSplit(FrappeTestCase):
 	def _row(self, text, minutes_ago, **over):
 		at = add_to_date(now_datetime(), minutes=-minutes_ago)
 		base = {"name": text, "text": text, "message_type": "text", "forwarded": 0, "received_at": at}

@@ -7,7 +7,7 @@ from unittest import addModuleCleanup
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
+from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime
 
 from jarvis import api
@@ -86,7 +86,7 @@ def draft_args(doctype="Sales Invoice", **values) -> dict:
 	}
 
 
-class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
+class AssistantCase(PendingActionTestMixin, FrappeTestCase):
 	"""One verified sender: OWNER at NUMBER. OTHER may use Jarvis but not create invoices."""
 
 	@classmethod
