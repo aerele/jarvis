@@ -8,6 +8,7 @@ from frappe.utils import add_to_date, now_datetime
 from jarvis.chat.pending_actions._store import get_row
 from jarvis.tests._pending_action_helpers import OTHER, OWNER, PA, as_user
 from jarvis.tests.whatsapp._assistant_helpers import (
+	COMPANY,
 	CUSTOMER,
 	INBOUND_DT,
 	ITEM,
@@ -30,7 +31,7 @@ def purchase_args() -> dict:
 	return {
 		"doctype": "Purchase Invoice",
 		"values": {
-			"company": frappe.db.get_value("Company", {}, "name"),
+			"company": COMPANY,
 			"supplier": SUPPLIER,
 			"items": [{"item_code": ITEM, "qty": 100, "rate": 200}],
 		},

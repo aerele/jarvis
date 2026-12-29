@@ -92,12 +92,12 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 
 	@classmethod
 	def setUpClass(cls):
+		skip_on_a_real_site()
 		super().setUpClass()
 		addModuleCleanup(drop_company)  # one company for the whole file: making it takes seconds
 		make_masters()
 
 	def setUp(self):
-		skip_on_a_real_site()
 		super().setUp()
 		self.addCleanup(self._assistant_cleanup)
 		ensure_user(OWNER, SALES_ROLES)
