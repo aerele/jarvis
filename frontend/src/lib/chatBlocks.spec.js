@@ -24,6 +24,14 @@ describe("stripBlocks, settled reply", () => {
 		}
 	});
 
+	it("keeps the question text of an ask block no card can be drawn from (tracker #97)", () => {
+		const text = 'Choose one.\n\n```jarvis-ask\n[{"q":"Which mode?","type":"single"}]\n```';
+		expect(stripBlocks(text)).toBe("Choose one.\n\n- Which mode?");
+		expect(stripBlocks('Go?\n\n```jarvis-ask\n[{"q":"Sure?","type":"yesno"}]\n```')).toBe(
+			"Go?"
+		);
+	});
+
 	it("removes a settled jarvis-goto block (jarvis#884: rendered as the redirect card, not raw JSON)", () => {
 		const text =
 			'Sure thing.\n\n```jarvis-goto\n{"page":"dashboards","prompt":"Monthly sales"}\n```\n\nOne moment.';

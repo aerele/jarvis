@@ -63,11 +63,48 @@ export function optionText(o) {
 	return "";
 }
 
-// A bare array, `{questions: [...]}`, or one question object on its own.
+// Frappe fieldtypes a model writes in a `fields` form, as ask types. Any other
+// type becomes a typed answer (chat_asks._FORM_TYPES agrees).
+const FORM_TYPES = { check: "yesno" };
+
+// One entry of a `fields` form as a question. Frappe writes a Select's choices as
+// one newline-separated string, and a Link's DocType in the same `options` key.
+function formQuestion(f, lead) {
+	const raw = String(f.type ?? f.kind ?? f.fieldtype ?? "")
+		.trim()
+		.toLowerCase();
+	const list = Array.isArray(f.options);
+	let type = FORM_TYPES[raw] || (ASK_KINDS.includes(raw) ? raw : list ? "single" : "text");
+	if (nestedField(f.field)) type = "field";
+	const question = {
+		...f,
+		type,
+		q: lead || askText(f) || humanizeFieldname(f.fieldname),
+	};
+	if (typeof f.options === "string") {
+		if (type === "link") question.doctype = f.doctype || f.link || f.options;
+		else question.options = f.options.split("\n");
+	}
+	return question;
+}
+
+// `{question, fields: [...]}`: a small form, one question per field. With a single
+// field the form's own question is the clearer text, so it is the one shown.
+function formItems(a) {
+	if (!Array.isArray(a.fields) || Array.isArray(a.options)) return null;
+	const fields = a.fields.filter((f) => f && typeof f === "object" && !Array.isArray(f));
+	const lead = fields.length === 1 ? askText(a) : "";
+	return fields.length ? fields.map((f) => formQuestion(f, lead)) : null;
+}
+
+// A bare array, `{questions: [...]}`, a `{fields: [...]}` form, or one question
+// object on its own.
 function askItems(a) {
 	if (Array.isArray(a)) return a;
 	if (!a || typeof a !== "object") return null;
 	if ("questions" in a) return a.questions;
+	const form = formItems(a);
+	if (form) return form;
 	return askText(a) || a.type || a.kind ? [a] : null;
 }
 
@@ -166,6 +203,29 @@ export function parseAsk(content) {
 	} catch (e) {
 		return null;
 	}
+}
+
+const ASK_TEXT_RE = /"(?:q|question|label|title|prompt)"\s*:\s*("(?:[^"\\]|\\.)*")/g;
+
+/**
+ * What to show in the reply for an ask block no card can be drawn from: its
+ * question texts as a list, so the user knows a question is waiting and can type
+ * the answer. "" when the card draws, or when the block names no question. Read
+ * with a pattern, not JSON.parse, because broken JSON is one of the causes.
+ * @param {string} block one complete ```jarvis-ask fence
+ */
+export function askFallbackText(block) {
+	if (parseAsk(block)) return "";
+	const lines = [];
+	for (const mt of String(block || "").matchAll(ASK_TEXT_RE)) {
+		try {
+			const text = JSON.parse(mt[1]).replace(/\s+/g, " ").trim();
+			if (text) lines.push("- " + text);
+		} catch (e) {
+			/* a broken escape: skip this one text */
+		}
+	}
+	return lines.join("\n");
 }
 
 // Nothing picked or typed for a question.
