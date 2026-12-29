@@ -1,4 +1,5 @@
-"""Keep this site in step with admin: connection status, templates and delivery events.
+"""Keep this site in step with admin: connection status, templates, delivery events and
+incoming messages.
 
 Admin holds every Meta secret and the webhook. This site pulls its own events once a
 minute, but only while a number is connected, so sites without WhatsApp cost nothing.
@@ -7,15 +8,15 @@ events (harmless: statuses only move forward) and never loses one.
 """
 
 import json
-from datetime import UTC, datetime
 
 import frappe
-from frappe.utils import add_to_date, cint, convert_utc_to_system_timezone, get_datetime, now_datetime
+from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from jarvis._redis_lock import redis_lock
 from jarvis.exceptions import JarvisError
-from jarvis.whatsapp import client, install, mapping
+from jarvis.whatsapp import client, inbound, install, mapping, senders
 from jarvis.whatsapp.db import committed
+from jarvis.whatsapp.times import local_time
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 MESSAGE_DT = "Jarvis WhatsApp Message"
@@ -25,8 +26,11 @@ _RANK = {"Queued": 0, "Sent": 1, "Delivered": 2, "Read": 3}
 _ORPHAN_TTL_S = 3600
 _LOCK = "jarvis_whatsapp_pull"
 _REFRESH_SAVEPOINT = "whatsapp_template_refresh"
+_MESSAGE_SAVEPOINT = "whatsapp_message"
 STATUS_EVERY_MIN = 60
-PENDING_FOR_H = 24
+# A number that stays on the Business app has 24 hours from its sign-in to finish setup, and the
+# sign-in comes a little after Connect is pressed.
+PENDING_FOR_H = 26
 _MALFORMED = (KeyError, TypeError, ValueError, AttributeError)
 
 
@@ -60,12 +64,19 @@ def pull() -> int:
 def refresh_status() -> dict:
 	"""Ask admin for the numbers' status and remember whether any is Active."""
 	data = client.get_status()
-	active = any(a.get("status") == "Active" for a in data.get("accounts") or [])
+	active = next((a for a in data.get("accounts") or [] if a.get("status") == "Active"), None)
 	if active:
 		install.ensure_opt_in_field()
 	changes = {"connected": 1 if active else 0, "status_checked_at": now_datetime()}
 	if active:
 		changes["connect_pending_since"] = None
+		# People send their code to this number, and most of them may not ask admin for it.
+		changes["business_number"] = active.get("display_phone_number") or ""
+		old = frappe.db.get_singles_dict(SETTINGS_DT)
+		# Admin drops the list with a customer's last number. After a quick reconnect `connected`
+		# was never seen off, so a pending connect counts as a new connection too.
+		if old.senders_pushed_hash and (old.connect_pending_since or not cint(old.connected)):
+			changes["senders_pushed_hash"] = senders.UNKNOWN
 	frappe.db.set_single_value(SETTINGS_DT, changes)
 	return data
 
@@ -74,7 +85,7 @@ def refresh_status_if_due() -> None:
 	"""Cron entry, every 5 minutes. Keeps `connected` true to admin when nobody opens the pane:
 	a number that turns Active after the pane closed, or one Meta disconnected.
 
-	Asks admin only while a connect is pending (every run, for a day), or while connected
+	Asks admin only while a connect is pending (every run, for PENDING_FOR_H), or while connected
 	(every STATUS_EVERY_MIN). A site that never started a connect makes no call.
 	"""
 	row = frappe.db.get_singles_dict(SETTINGS_DT)
@@ -169,7 +180,22 @@ def _apply(item: dict) -> bool:
 		_apply_status(item)
 	elif kind in ("template_status", "template_category"):
 		return _apply_template(item)
+	elif kind == "message":
+		_apply_message(item)
 	return True
+
+
+def _apply_message(item: dict) -> None:
+	"""One message that cannot be stored must not hold back the page. The log gets no
+	traceback, because Frappe adds local variables to it: the text or a code."""
+	frappe.db.savepoint(_MESSAGE_SAVEPOINT)
+	try:
+		inbound.record(item)
+	except (*_MALFORMED, frappe.ValidationError, frappe.db.DataError) as exc:
+		frappe.db.rollback(save_point=_MESSAGE_SAVEPOINT)
+		frappe.log_error(
+			title="whatsapp sync: message skipped", message=f"{type(exc).__name__}, event {item.get('seq')}"
+		)
 
 
 def _apply_status(item: dict) -> None:
@@ -181,7 +207,7 @@ def _apply_status(item: dict) -> None:
 	status = str(item["status"]).capitalize()
 	if status != "Failed" and _RANK.get(status, -1) <= _RANK.get(current, 0):
 		return  # statuses arrive out of order and never move backwards
-	changes = {"status": status, "status_at": _local_time(item.get("timestamp"))}
+	changes = {"status": status, "status_at": local_time(item.get("timestamp"))}
 	if status == "Failed":
 		changes.update(error_code=item.get("error_code") or "", error_message=item.get("error_message") or "")
 	frappe.db.set_value(MESSAGE_DT, name, changes)
@@ -252,12 +278,3 @@ def _note(error: str) -> None:
 
 def _orphan_key(wamid: str) -> str:
 	return f"jarvis:whatsapp:orphan:{wamid}"
-
-
-def _local_time(epoch) -> str:
-	try:
-		return str(
-			convert_utc_to_system_timezone(datetime.fromtimestamp(int(epoch), tz=UTC)).replace(tzinfo=None)
-		)
-	except (TypeError, ValueError, OverflowError):
-		return str(now_datetime())

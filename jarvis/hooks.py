@@ -300,7 +300,7 @@ after_migrate = [
 scheduler_events = {
 	"cron": {
 		"* * * * *": [
-			# WhatsApp: pull delivery statuses and template changes from admin. Does nothing
+			# WhatsApp: pull delivery statuses, template changes and messages from admin. Does nothing
 			# until a number is connected.
 			"jarvis.whatsapp.sync.pull_if_connected",
 			# Shared delivery recovery also runs with rollout/admission off.
@@ -314,6 +314,8 @@ scheduler_events = {
 			# sends that never got an answer. Both do nothing on a site without WhatsApp.
 			"jarvis.whatsapp.sync.refresh_status_if_due",
 			"jarvis.whatsapp.recheck.settle_queued",
+			# WhatsApp: send admin the list of allowed numbers again if it did not accept it.
+			"jarvis.whatsapp.senders.push",
 			# Document Intake: start Queued files whose job was lost or found no slot.
 			"jarvis.intake.worker.pump",
 			"jarvis.chat.stale_scan.scan_and_mark_errored",
@@ -566,6 +568,8 @@ scheduler_events = {
 		"jarvis.chat.file_owner_fix.sweep",  # Remove in the chat File owner fix sunset release (OD-DF-7).
 	],
 	"daily": [
+		# WhatsApp: delete incoming messages older than the retention days.
+		"jarvis.whatsapp.inbound.purge_old",
 		"jarvis.onboarding.scheduled_sync_connection",
 		# Settled chat turns and their effects older than keep_finished_turns_days (default
 		# 30), only when no reader can still need them; see jarvis.chat.turn_retention.
@@ -755,6 +759,7 @@ doc_events["User"] = {
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_trash",
 		"jarvis.mobile.push.on_user_trash",
+		"jarvis.whatsapp.senders.on_user_trash",
 	],
 }
 
@@ -860,6 +865,9 @@ ignore_links_on_delete = [
 	# A write-ledger row (tool_write_ledger) is a 7-day record of how an agent write ended;
 	# it must never block deleting the chat it names.
 	"Jarvis Tool Write",
+	# An incoming WhatsApp message is kept only for the retention days, so it must never
+	# block deleting the chat, the user or the number it names.
+	"Jarvis WhatsApp Inbound",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1334,6 +1342,12 @@ persistent_cache_keys = [
 	"jarvis:activity_seen:",  # The 24 h app-action health counters (activity_actions) must survive it too.
 	"jarvis:report_snapshot",  # Report snapshot rows, meta, index, reload lock and rate survive the 5-minute full cache clear.
 ]
+
+# Incoming WhatsApp messages are private to the user their number is linked to. The rows are
+# written by a background job, so they are scoped by `user`, not by owner.
+_WA_INBOUND = "jarvis.jarvis.doctype.jarvis_whatsapp_inbound.jarvis_whatsapp_inbound"
+permission_query_conditions["Jarvis WhatsApp Inbound"] = f"{_WA_INBOUND}.get_permission_query_conditions"
+has_permission["Jarvis WhatsApp Inbound"] = f"{_WA_INBOUND}.has_permission"
 
 # Durable background export state is owner-scoped, including direct REST reads.
 permission_query_conditions["Jarvis Export Job"] = (
