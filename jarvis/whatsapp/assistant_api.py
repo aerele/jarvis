@@ -133,7 +133,8 @@ def _senders() -> list[dict]:
 	rows = frappe.get_all(
 		USER_DT,
 		fields=["name as number", "user", "user.full_name as full_name", "enabled", "verified"],
-		order_by="creation asc",
+		# Named with its table: Frappe v15 leaves a bare "creation" ambiguous beside User's.
+		order_by="`tabJarvis WhatsApp User`.creation asc",
 	)
 	usable = senders.linkable({row["user"] for row in rows})
 	for row in rows:
