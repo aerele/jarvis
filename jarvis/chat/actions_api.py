@@ -557,6 +557,15 @@ def _require_own_conversation(conversation: str) -> None:
 	require_legacy_conversation(conversation)
 
 
+def _refuse_assistant_chat(conversation: str) -> None:
+	"""A chat started from WhatsApp saves its drafts on the Approval Board only, where the
+	person also sees the reply that goes out with them."""
+	from jarvis.whatsapp.assistant.chat import is_assistant_chat
+
+	if is_assistant_chat(conversation):
+		frappe.throw(_("Approve this draft on the Approval Board."), frappe.PermissionError)
+
+
 def _owns_conversation(conversation: str) -> bool:
 	"""Soft ownership check: True iff the current session user owns
 	``conversation``. Used to gate the conversation-less-token receipt +
@@ -849,6 +858,7 @@ def apply_action(action: dict | str | None = None) -> dict:
 	if not conversation:
 		raise InvalidArgumentError("conversation is required")
 	_require_own_conversation(conversation)
+	_refuse_assistant_chat(conversation)
 	# A Prompt-autonamed DocType (e.g. Server Script) has NO `name` FIELD - the
 	# human-entered document name arrives only as `name`, never inside `values`
 	# (the panel builds values from DocFields). Fold it in for a create so the doc
@@ -1540,6 +1550,7 @@ def save_draft_card(
 	``closed``. A retry of a save that went through answers saved again."""
 	refuse_in_tool_dispatch()
 	_require_own_conversation(conversation)
+	_refuse_assistant_chat(conversation)
 	from jarvis._session import authenticated_user
 	from jarvis.chat import draft_save
 

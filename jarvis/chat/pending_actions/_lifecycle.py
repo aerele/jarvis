@@ -11,6 +11,7 @@ from jarvis.chat.pending_actions._execute import _refusal, authorize
 from jarvis.chat.pending_actions._settle import settle
 from jarvis.chat.pending_actions._store import (
 	CANCELLED,
+	CHAT_BOUND,
 	DISCARDED,
 	EXECUTING,
 	FAILED,
@@ -178,9 +179,9 @@ def cancel_for_conversation(conversation: str, *, reason: str = "cancelled") -> 
 	# run) would otherwise leave its card Pending behind the sweep, confirmable once
 	# the run disarms. A Confirm that claims first leaves the row Executing instead.
 	chat = frappe.db.sql_list(
-		"SELECT name FROM `tabJarvis Pending Action` WHERE conversation=%(c)s AND kind='chat'"
+		"SELECT name FROM `tabJarvis Pending Action` WHERE conversation=%(c)s AND kind IN %(k)s"
 		" AND status='Pending' FOR UPDATE",
-		{"c": conversation},
+		{"c": conversation, "k": CHAT_BOUND},
 	)
 	cancelled = [n for n in chat if _transition(n, [PENDING], CANCELLED, reason_code=reason) == "ok"]
 	held = _held_parents(conversation)
@@ -203,9 +204,9 @@ def on_conversation_trash(doc, method=None) -> None:
 		return
 	conv = doc.name
 	rows = frappe.db.sql(
-		"SELECT name, status FROM `tabJarvis Pending Action` WHERE conversation=%(c)s AND kind='chat'"
+		"SELECT name, status FROM `tabJarvis Pending Action` WHERE conversation=%(c)s AND kind IN %(k)s"
 		" AND status != 'Executing' FOR UPDATE SKIP LOCKED",
-		{"c": conv},
+		{"c": conv, "k": CHAT_BOUND},
 		as_dict=True,
 	)
 	for r in rows:

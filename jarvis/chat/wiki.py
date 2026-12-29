@@ -905,10 +905,12 @@ def maybe_nudge(conversation_id: str, user: str, run_id: str | None = None) -> N
 
 
 def _maybe_nudge(conversation_id: str, user: str) -> None:
+	from jarvis.whatsapp.assistant.chat import is_assistant_chat
+
 	if not wiki_enabled():
 		return
 	conv = frappe.db.get_value(CONV, conversation_id, ["name", "file_box"], as_dict=True)
-	if not conv or cint(conv.file_box):
+	if not conv or cint(conv.file_box) or is_assistant_chat(conversation_id):
 		return
 	cache = frappe.cache()
 	if cache.get_value(_NUDGE_OFF_KEY.format(conv=conversation_id), expires=True):

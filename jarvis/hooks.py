@@ -792,6 +792,7 @@ doc_events["Jarvis Conversation"] = {
 		# every later save of those suggestions fails the link check.
 		"jarvis.learning.preference_suggest.on_conversation_trash",
 		"jarvis.chat.admission.on_conversation_trash",
+		"jarvis.whatsapp.assistant.chat.on_trash",
 		# Slice B: delete the conversation's Jarvis Import Announcement rows so the
 		# Link never blocks deletion (LinkExistsError) or orphans the poll.
 		"jarvis.chat.import_announce.on_conversation_trash",

@@ -38,6 +38,9 @@ def pull_if_connected() -> None:
 	"""Cron entry, every minute."""
 	if frappe.db.get_single_value(SETTINGS_DT, "connected"):
 		pull()
+		from jarvis.whatsapp.assistant import intake
+
+		intake.queue_waiting()  # also what an earlier pull or a dead job left behind
 
 
 def pull() -> int:
@@ -211,6 +214,10 @@ def _apply_status(item: dict) -> None:
 	if status == "Failed":
 		changes.update(error_code=item.get("error_code") or "", error_message=item.get("error_message") or "")
 	frappe.db.set_value(MESSAGE_DT, name, changes)
+	if status == "Failed" and current != "Failed":
+		from jarvis.whatsapp.assistant import reply
+
+		reply.report_later(name)
 
 
 def _apply_template(item: dict) -> bool:

@@ -65,7 +65,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Kind",
-   "options": "chat\nfile_box_held\nfile_box_sheet",
+   "options": "chat\nfile_box_held\nfile_box_sheet\nwhatsapp_draft",
    "reqd": 1
   },
   {

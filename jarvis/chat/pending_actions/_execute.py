@@ -35,6 +35,7 @@ from jarvis.chat.pending_actions._store import (
 	REASON_TEXT,
 	SHEET,
 	TERMINAL,
+	WHATSAPP,
 	_terminal_update,
 	claim,
 	clear_undo,
@@ -44,7 +45,7 @@ from jarvis.chat.pending_actions._store import (
 from jarvis.connectors.outcome import connector_reason
 from jarvis.permissions import is_valid_unattended_owner, refuse_in_tool_dispatch
 
-_PROVENANCE = {"chat": "chat", "file_box_held": "approval", SHEET: "approval"}
+_PROVENANCE = {"chat": "chat", "file_box_held": "approval", SHEET: "approval", WHATSAPP: "approval"}
 # Kinds a System Manager may act on for another user (the File Box dropper's).
 _SM_KINDS = frozenset({"file_box_held", SHEET})
 _SYSTEM_MANAGER = "System Manager"
