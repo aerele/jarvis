@@ -223,7 +223,7 @@ def resolve_send(
 		raise InvalidFieldValueError(f"`to`: {exc}") from exc
 
 	# Not opted in does not refuse here: the confirmation card warns, and Confirm on it
-	# is the override (prepare_park_args). A call that skips the card refuses in send_whatsapp.
+	# is a manager's override (prepare_park_args). A call that skips the card refuses in send_whatsapp.
 	confirmed = _as_bool(opt_in_confirmed)
 	opt_in = bool(rec["opt_in"])
 
@@ -256,7 +256,7 @@ def prepare_park_args(call: dict) -> tuple[dict, dict]:
 	(``params``) into the parked call. Confirm makes the values again from the mapping and
 	refuses when they differ, so a card never sends text it did not show.
 	"""
-	from jarvis.whatsapp import own_pdf
+	from jarvis.whatsapp import consent, own_pdf
 
 	resolved = resolve_send(
 		call.get("doctype") or "",
@@ -268,6 +268,8 @@ def prepare_park_args(call: dict) -> tuple[dict, dict]:
 	)
 	if resolved.get("own"):
 		return own_pdf.parked_call(resolved), resolved
+	if not resolved["opt_in"] and not consent.can_override():
+		raise InvalidArgumentError(consent.refusal())
 	canonical_args = {k: resolved[k] for k in _CALL_KEYS if k in resolved}
 	# The card shows "not opted in" and Confirm on it is the user's consent, so the parked
 	# call carries it. Never taken from the model: a value it sent is replaced here.

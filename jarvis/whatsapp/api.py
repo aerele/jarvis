@@ -13,7 +13,7 @@ from jarvis.exceptions import (
 	AdminUnreachableError,
 	AdminValidationError,
 )
-from jarvis.whatsapp import client, facts, mapping, presets, send, sync
+from jarvis.whatsapp import client, consent, facts, mapping, presets, send, sync
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 MESSAGE_DT = "Jarvis WhatsApp Message"
@@ -157,6 +157,7 @@ def prepare_send(doctype: str, name: str) -> dict:
 		# The dialog compares numbers as the server does: national ones get this code.
 		"default_country_code": frappe.db.get_single_value(SETTINGS_DT, "default_country_code") or "",
 		**facts.contact_for(doc),
+		"can_override": consent.can_override(),
 		"templates": approved,
 		"suggested": suggested,
 		"history": _history(doctype, name),
