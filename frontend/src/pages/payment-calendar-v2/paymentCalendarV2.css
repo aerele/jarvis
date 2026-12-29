@@ -851,7 +851,7 @@
 .pcal-v2 .pcal2-tile-net-label,
 .pcal-v2 .pcal2-tile-party {
 	color: var(--pcal2-label-ink, var(--pc-text-2));
-	font-size: 10px;
+	font-size: var(--pc-fs-micro);
 	font-weight: 500;
 }
 .pcal-v2 .pcal2-tile-amount {
@@ -860,7 +860,7 @@
 	text-overflow: ellipsis;
 	text-align: right;
 	white-space: nowrap;
-	font-size: 10px;
+	font-size: var(--pc-fs-micro);
 	font-weight: 600;
 	line-height: 16px;
 	color: var(--pcal2-amount-ink, var(--pc-text-2));
@@ -876,7 +876,7 @@
 }
 .pcal-v2 .pcal2-tile-outstanding-label {
 	color: var(--pc-text-2);
-	font-size: 10px;
+	font-size: var(--pc-fs-micro);
 	line-height: 14px;
 }
 .pcal-v2 .pcal2-tile-party {
@@ -898,7 +898,7 @@
 }
 .pcal-v2 .pcal2-tile-balance b.pcal2-updtxt {
 	color: var(--pc-text-2);
-	font-size: 10px;
+	font-size: var(--pc-fs-micro);
 	font-weight: 500;
 }
 .pcal-v2 .pcal2-hid {
@@ -978,7 +978,7 @@
 .pcal-v2 .pcal2-tbl small {
 	display: block;
 	margin-top: 2px;
-	font-size: 10.5px;
+	font-size: var(--pc-fs-micro);
 	color: var(--pc-text-2);
 }
 .pcal-v2 .pcal2-tbl .pcal2-linkbtn {
@@ -1062,7 +1062,7 @@
 	font-weight: 650;
 }
 .pcal-v2 .pcal2-card .pcal2-side {
-	font-size: 10.5px;
+	font-size: var(--pc-fs-micro);
 	font-weight: 650;
 	letter-spacing: 0.6px;
 	text-transform: uppercase;
