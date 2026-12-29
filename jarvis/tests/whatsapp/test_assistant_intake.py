@@ -46,6 +46,10 @@ class IntakeCase(AssistantCase):
 	def state(self, name):
 		return frappe.db.get_value(INBOUND_DT, name, "state")
 
+	def a_minute_later(self, name):
+		"""A request that failed rests until the next minute."""
+		frappe.cache().delete_value(f"jarvis:whatsapp:assistant_rest:{name}")
+
 
 class TestRequest(IntakeCase):
 	def test_forwards_and_the_ask_become_one_request(self):
@@ -193,9 +197,23 @@ class TestRequest(IntakeCase):
 			for _ in range(intake.MAX_ATTEMPTS - 1):
 				intake.handle_sender(NUMBER)
 				self.assertEqual((self.chats(), self.state(name)), ([], "New"))
+				self.a_minute_later(name)
 			intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self.state(name)), ([], "Ignored"))
 		self.assertIn("WhatsApp request not started", self.bell())
+
+	def test_messages_of_others_do_not_use_up_the_tries(self):
+		name = self.store()
+		self.addCleanup(frappe.cache().delete_value, f"jarvis:whatsapp:assistant_attempts:{name}")
+		self.addCleanup(self.a_minute_later, name)
+		refused = patch.object(chat_api, "validate_can_send", return_value=(False, "Busy."))
+		with refused as asked:
+			for _ in range(intake.MAX_ATTEMPTS + 2):  # each message to the site looks at all who wait
+				intake.handle_sender(NUMBER)
+		self.assertEqual((asked.call_count, self.state(name)), (1, "New"))
+		self.a_minute_later(name)
+		intake.handle_sender(NUMBER)
+		self.assertEqual((len(self.chats()), self.state(name)), (1, "Handled"))
 
 	def test_a_full_queue_releases_the_messages(self):
 		name = self.store()
@@ -203,6 +221,7 @@ class TestRequest(IntakeCase):
 		self.dispatch.return_value = {"overloaded": True, "reason": "busy"}
 		intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self.state(name)), ([], "New"))
+		self.a_minute_later(name)
 		self.dispatch.return_value = None
 		intake.handle_sender(NUMBER)
 		self.assertEqual((len(self.chats()), self.state(name)), (1, "Handled"))
@@ -400,6 +419,7 @@ class TestFollowUp(IntakeCase):
 			intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self._asked()), ([self.conv], 1))
 		self.assertEqual((self.state(self.first), self.state(second)), ("Handled", "New"))
+		self.a_minute_later(second)
 		intake.handle_sender(NUMBER)
 		self.assertEqual((self.state(second), self._asked()), ("Handled", 2))
 

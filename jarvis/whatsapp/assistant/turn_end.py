@@ -1,6 +1,8 @@
 """The end of a turn in a WhatsApp chat: nothing may stop without the user seeing it."""
 
 import frappe
+from frappe.query_builder import Order
+from frappe.query_builder.functions import Min
 from frappe.utils import cint
 
 from jarvis._redis_lock import claim
@@ -59,21 +61,28 @@ def _guessed(conversation: str):
 def _next_reply_began(conversation: str, reply):
 	if not reply:
 		return None
-	return frappe.db.sql(
-		"SELECT MIN(m.creation) FROM `tabJarvis Chat Turn` t JOIN `tabJarvis Chat Message` m"
-		" ON m.name=t.assistant_message WHERE t.conversation=%(c)s AND m.seq>%(seq)s",
-		{"c": conversation, "seq": reply.seq},
-	)[0][0]
+	turn, message = frappe.qb.DocType(_TURN), frappe.qb.DocType(chat.MSG)
+	return (
+		frappe.qb.from_(turn)
+		.join(message)
+		.on(message.name == turn.assistant_message)
+		.select(Min(message.creation))
+		.where((turn.conversation == conversation) & (message.seq > reply.seq))
+	).run()[0][0]
 
 
 def _asked(conversation: str):
 	"""The user message of the turn that ended. A later one may already wait in the queue."""
-	name = frappe.db.sql(
-		"SELECT m.name FROM `tabJarvis Chat Message` m WHERE m.conversation=%(c)s AND m.role='user'"
-		" AND NOT EXISTS (SELECT 1 FROM `tabJarvis Chat Turn` t WHERE t.seed_message=m.name"
-		" AND t.state IN %(open)s) ORDER BY m.seq DESC LIMIT 1",
-		{"c": conversation, "open": _NOT_ENDED},
-	)
+	turn, message = frappe.qb.DocType(_TURN), frappe.qb.DocType(chat.MSG)
+	name = (
+		frappe.qb.from_(message)
+		.left_join(turn)
+		.on((turn.seed_message == message.name) & turn.state.isin(_NOT_ENDED))
+		.select(message.name)
+		.where((message.conversation == conversation) & (message.role == "user") & turn.name.isnull())
+		.orderby(message.seq, order=Order.desc)
+		.limit(1)
+	).run()
 	return _last_message(conversation, name=name[0][0]) if name else None
 
 

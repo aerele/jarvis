@@ -9,6 +9,7 @@ report with SQL, where ``privacy`` cannot tell which column a value came from.
 """
 
 import frappe
+from frappe.query_builder import Order
 
 from jarvis.chat.pending_actions._store import (
 	CANCELLED,
@@ -219,13 +220,19 @@ def _cards(conversation: str) -> list:
 def _running_turn(conversation: str) -> tuple:
 	"""``(began, by_person)`` of the turn that is calling tools. It began when it made its reply
 	row, which is before its first call. With no such turn, the messages alone decide."""
-	found = frappe.db.sql(
-		"SELECT m.creation, s.origin FROM `tabJarvis Chat Turn` t"
-		" JOIN `tabJarvis Chat Message` m ON m.name=t.assistant_message"
-		" LEFT JOIN `tabJarvis Chat Message` s ON s.name=t.seed_message"
-		" WHERE t.conversation=%(c)s AND t.state IN %(running)s ORDER BY m.creation DESC LIMIT 1",
-		{"c": conversation, "running": ("dispatching", "streaming")},
-	)
+	turn = frappe.qb.DocType("Jarvis Chat Turn")
+	answer, asked = frappe.qb.DocType(chat.MSG).as_("answer"), frappe.qb.DocType(chat.MSG).as_("asked")
+	found = (
+		frappe.qb.from_(turn)
+		.join(answer)
+		.on(answer.name == turn.assistant_message)
+		.left_join(asked)
+		.on(asked.name == turn.seed_message)
+		.select(answer.creation, asked.origin)
+		.where((turn.conversation == conversation) & turn.state.isin(["dispatching", "streaming"]))
+		.orderby(answer.creation, order=Order.desc)
+		.limit(1)
+	).run()
 	return (found[0][0], found[0][1] in _HUMAN) if found else (None, True)
 
 

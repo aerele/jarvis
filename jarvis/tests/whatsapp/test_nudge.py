@@ -20,8 +20,9 @@ class TestNudge(IntegrationTestCase):
 		skip_on_a_real_site()
 		self._forget()
 		self.addCleanup(self._forget)
-		frappe.db.set_single_value(SETTINGS_DT, {"connected": 1, "cursor": 0})
 		self.addCleanup(self._disconnect)
+		frappe.db.set_single_value(SETTINGS_DT, {"connected": 1, "cursor": 0})
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the job under test starts a new transaction
 
 	def _disconnect(self):
 		frappe.db.set_single_value(SETTINGS_DT, {"connected": 0, "cursor": 0})
@@ -71,6 +72,48 @@ class TestNudge(IntegrationTestCase):
 			threading.Timer(0.5, running.release).start()
 			sync.pull(wait_s=10)
 		self.assertEqual(pull.call_count, 1)
+
+	def test_only_one_job_waits_behind_a_slow_pull(self):
+		self.assertEqual(self._nudge(), 1)
+		running = frappe.cache().lock(LOCK_PREFIX + sync._lock_name(), timeout=20, thread_local=False)
+		self.assertTrue(running.acquire(blocking=False))
+		self.addCleanup(frappe.cache().delete, LOCK_PREFIX + sync._lock_name())
+		during = []
+
+		def while_it_waits(name, **kwargs):
+			during.append(self._nudge())
+			return real(name, **{**kwargs, "blocking_timeout_s": 0.2})
+
+		real = sync.redis_lock
+		with (
+			patch.object(sync, "redis_lock", side_effect=while_it_waits),
+			patch.object(sync.client, "pull_events", return_value=EMPTY) as pull,
+		):
+			sync.pull_now()
+		self.assertEqual((during, pull.call_count), ([0], 0))
+		self.assertEqual(self._nudge(), 1)  # it gave up, so the next one counts again
+
+	def test_after_the_wait_it_goes_on_from_the_cursor_the_other_pull_left(self):
+		def other_pull_ends(name, **kwargs):
+			with self.secondary_connection():
+				frappe.db.set_single_value(SETTINGS_DT, "cursor", 7)
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the other pull's own save
+			return real(name, **kwargs)
+
+		real = sync.redis_lock
+		with (
+			patch.object(sync, "redis_lock", side_effect=other_pull_ends),
+			patch.object(sync.client, "pull_events", return_value=EMPTY) as pull,
+		):
+			sync.pull_now()
+		pull.assert_called_once_with(7)
+
+	def test_a_site_that_was_disconnected_gives_the_mark_back(self):
+		self.assertEqual(self._nudge(), 1)
+		frappe.db.set_single_value(SETTINGS_DT, "connected", 0)
+		sync.pull_now()
+		frappe.db.set_single_value(SETTINGS_DT, "connected", 1)
+		self.assertEqual(self._nudge(), 1)
 
 	def test_a_flood_is_bounded(self):
 		queued = 0
