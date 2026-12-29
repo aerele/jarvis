@@ -1577,6 +1577,14 @@ def _assemble_prompt(
 	# before any attachment work; the same words are checked again on the finished prompt.
 	typed = user_message or ""
 	directive_filter.refuse_typed(typed)
+	whatsapp_clause = ""
+	if conv.get("whatsapp_assistant"):
+		from jarvis.whatsapp.assistant import prompt as whatsapp_prompt
+
+		whatsapp_clause = whatsapp_prompt.CLAUSE
+		if msg_row.get("origin") == "whatsapp":
+			# The stored message is for the reader. The model gets the forwarded text fenced.
+			user_message = whatsapp_prompt.model_text(conversation_id, user_message or "")
 	# Prepend today's date AND the chat user's Frappe id as a context line so
 	# the agent (AGENTS.md tells it to treat the leading ``[Context: ...]``
 	# as system, not user) can (a) resolve relative time expressions
@@ -1627,7 +1635,11 @@ def _assemble_prompt(
 	# typed a /slug in it, so a "/slug" inside the question, the lead-in, the title, the decision or
 	# the actor's name must not become a trusted "the user invoked these skills" clause. File Box
 	# routing answers use the same origin and keep today's behaviour.
-	if binding is not None or (msg_row.get("origin") == "board_answer" and not conv.file_box):
+	# A WhatsApp request (origin "whatsapp") may quote text that someone else wrote.
+	bench_written = msg_row.get("origin") == "whatsapp" or (
+		msg_row.get("origin") == "board_answer" and not conv.file_box
+	)
+	if binding is not None or bench_written:
 		skill_clause = ""
 	else:
 		skill_clause = invoked_skill_clause(msg_row.get("content") or "")
@@ -1686,7 +1698,7 @@ def _assemble_prompt(
 		# from; "N personal skills saved, search with find_skills" invited a search that
 		# ended in an unrelated write. File Box routing answers also use `board_answer`
 		# (filebox_skills.py), and keep the nudge.
-		if msg_row.get("origin") == "board_answer" and not conv.file_box:
+		if bench_written:
 			personal_clause = ""
 	except Exception:
 		personal_clause = ""
@@ -1791,7 +1803,7 @@ def _assemble_prompt(
 		# customizations clause is org-level too, so it sits with the org
 		# clauses - before personal, which stays last.
 		f"[Context: today is {today}{locale_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
-		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
+		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{whatsapp_clause}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
 		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{prefs_clause}{notes_clause}]"
 		f"{ground_block}{hint_marker}"
 		f"\n\n{user_message or ''}"
@@ -3130,13 +3142,14 @@ DRAFTING_CLAUSE = (
 
 def _runs_without_cards(conv, binding) -> bool:
 	"""Whether this chat runs ``create_doc`` / ``update_doc`` with no card for a person to
-	read, or is not a plain one-owner chat: a shared chat, a File Box chat, auto mode, an
-	armed macro, an approved skill run, a typed "confirm all". These are the conversation
+	read, or is not a plain one-owner chat: a shared chat, a File Box chat, a chat started
+	from WhatsApp (its card goes to the board), auto mode, an armed macro, an approved skill run, a typed "confirm all". These are the conversation
 	flags ``api._run_tool`` reads to skip or hold the park, so the waiting-draft reminder and
 	the drafting note skip on the same set."""
 	return bool(
 		binding is not None
 		or conv.get("file_box")
+		or conv.get("whatsapp_assistant")
 		or conv.get("auto_mode")
 		or conv.get("skip_confirmation")
 		or conv.get("skill_autorun")

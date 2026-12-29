@@ -11,6 +11,7 @@ from frappe.utils import add_to_date, now_datetime
 from jarvis.chat.pending_actions._settle import LATE_SETTLE_FLAG, MAX_SETTLE_ATTEMPTS, settle, settle_batch
 from jarvis.chat.pending_actions._store import (
 	CANCELLED,
+	CHAT_BOUND,
 	EXECUTED,
 	EXECUTING,
 	FAILED,
@@ -343,9 +344,9 @@ def _cancel_orphaned_chat() -> int:
 	"""Pending chat cards whose conversation was deleted without ``on_trash``."""
 	names = frappe.db.sql_list(
 		"SELECT pa.name FROM `tabJarvis Pending Action` pa LEFT JOIN `tabJarvis Conversation` c"
-		" ON c.name = pa.conversation WHERE pa.kind='chat' AND pa.status='Pending'"
+		" ON c.name = pa.conversation WHERE pa.kind IN %(k)s AND pa.status='Pending'"
 		" AND IFNULL(pa.conversation, '') != '' AND c.name IS NULL LIMIT %(lim)s",
-		{"lim": _SCAN},
+		{"lim": _SCAN, "k": CHAT_BOUND},
 	)
 	moved = [n for n in names if _transition(n, [PENDING], CANCELLED, reason_code="cancelled") == "ok"]
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist reconcile step

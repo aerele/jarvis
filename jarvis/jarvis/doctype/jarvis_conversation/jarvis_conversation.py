@@ -58,6 +58,7 @@ class JarvisConversation(NotRenamable, Document):
 		self._keep_skill_run_fields()
 		self._guard_request_autorun_enable()
 		self._guard_auto_mode()
+		self._guard_whatsapp_assistant()
 
 	def _guard_file_box_server_fields(self):
 		"""The File Box list reads these as ground truth (Draft created / Failed), so
@@ -207,3 +208,12 @@ class JarvisConversation(NotRenamable, Document):
 			frappe.throw(
 				_("Auto mode can only be turned on with the chat's first message."), frappe.PermissionError
 			)
+
+	def _guard_whatsapp_assistant(self):
+		"""The gate reads this flag to limit the chat, so no save may change it. Only
+		``whatsapp.assistant.chat.create`` sets it, on insert."""
+		previous = self.get_doc_before_save()
+		was_on = bool(previous and previous.get("whatsapp_assistant"))
+		if bool(self.get("whatsapp_assistant")) == was_on or self.flags.jarvis_server_write:
+			return
+		frappe.throw(_("Only the WhatsApp assistant can start such a chat."), frappe.PermissionError)
