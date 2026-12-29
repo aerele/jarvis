@@ -117,6 +117,8 @@ def assert_not_copy(*, admin: bool = False) -> None:
 			},
 			update_modified=False,
 		)
+		# Same transaction as the flag: one row per block, not one per refused call.
+		log_refusal("Blocked: this site is a copy", "site_is_copy")
 	from jarvis.exceptions import AdminSiteIsCopyError, SiteIsCopyError
 
 	raise (AdminSiteIsCopyError if admin else SiteIsCopyError)(st["paired_site"])
@@ -195,7 +197,32 @@ def reverify() -> dict:
 		)
 		if pin_rebound:
 			foreign_session.clear_instance_changed()
+	else:
+		# The request itself succeeds, so its own activity row says "ok".
+		log_refusal(
+			"Re-verify did not confirm this site",
+			error or "not_verified",
+			method="jarvis.chat.site_pin.reverify",
+			outcome="failed" if error == "unreachable" else "denied",
+		)
 	out = {**status(), "proved": proved, "pin_rebound": pin_rebound}
 	if error:
 		out["error"] = error
 	return out
+
+
+def log_refusal(
+	label: str, code: str, *, method: str = "", outcome: str = "denied", actor: str = ""
+) -> str | None:
+	"""One row in the User activity report: its name, or None when none was written.
+	Never raises (a worker thread may have no session), never names the other site."""
+	from jarvis import activity_log
+
+	return activity_log.record(
+		"denied_call",
+		actor=actor or getattr(getattr(frappe.local, "session", None), "user", None) or "",
+		method=method,
+		label=label,
+		outcome=outcome,
+		code=code,
+	)
