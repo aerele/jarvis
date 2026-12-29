@@ -9,11 +9,13 @@ one starts at most one chat, whatever runs twice or dies half way.
 import time
 
 import frappe
+from frappe.query_builder.functions import Count
 from frappe.utils import add_to_date, cint, now_datetime
 
 from jarvis._redis_lock import redis_lock
 from jarvis.whatsapp import senders, sync
 from jarvis.whatsapp.assistant import chat, names, prompt
+from jarvis.whatsapp.db import committed
 
 INBOUND_DT = "Jarvis WhatsApp Inbound"
 USER_DT = "Jarvis WhatsApp User"
@@ -242,20 +244,22 @@ def _text_only(conversation: str, rows: list) -> None:
 
 def _ignore(rows: list) -> None:
 	"""Nothing reads these again, so their text goes now, not after the retention time."""
-	if rows:
-		frappe.db.set_value(
-			INBOUND_DT, {"name": ("in", [r.name for r in rows]), "state": "New"}, senders.IGNORED
-		)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- one job, many requests
+	with committed():  # one job, many requests
+		if rows:
+			frappe.db.set_value(
+				INBOUND_DT, {"name": ("in", [r.name for r in rows]), "state": "New"}, senders.IGNORED
+			)
 
 
 def _over_limit(user: str) -> bool:
 	"""Counted on the messages, which the user cannot delete, not on their chats."""
-	started = frappe.db.sql(
-		"SELECT COUNT(DISTINCT conversation) FROM `tabJarvis WhatsApp Inbound`"
-		" WHERE user=%(u)s AND state='Handled' AND modified >= %(since)s",
-		{"u": user, "since": add_to_date(now_datetime(), hours=-1)},
-	)[0][0]
+	inbound = frappe.qb.DocType(INBOUND_DT)
+	started = (
+		frappe.qb.from_(inbound)
+		.select(Count(inbound.conversation).distinct())
+		.where((inbound.user == user) & (inbound.state == "Handled"))
+		.where(inbound.modified >= add_to_date(now_datetime(), hours=-1))
+	).run()[0][0]
 	return started >= MAX_CHATS_PER_HOUR
 
 
