@@ -135,6 +135,7 @@ def _senders() -> list[dict]:
 		fields=["name as number", "user", "user.full_name as full_name", "enabled", "verified"],
 		order_by="creation asc",
 	)
+	usable = senders.linkable({row["user"] for row in rows})
 	for row in rows:
-		row["can_use"] = senders.is_linkable(row["user"])
+		row["can_use"] = row["user"] in usable
 	return rows

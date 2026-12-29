@@ -1,6 +1,18 @@
 // Words and colours for one linked number, shared by the manager's list and the user's card.
 export const displayNumber = (digits) => (digits ? `+${digits}` : "");
 
+// WhatsApp can write these numbers in another way than people do, and only its own form matches.
+const OTHER_FORM = { 52: "Mexico", 54: "Argentina", 55: "Brazil" };
+export function otherFormHint(typed) {
+	const digits = String(typed || "")
+		.trim()
+		.match(/^(?:\+|00)\s*(\d{2})/);
+	const country = digits && OTHER_FORM[digits[1]];
+	return country
+		? `WhatsApp can use another form of a number from ${country}. If the code is not accepted, this number does not work with the assistant yet.`
+		: "";
+}
+
 // The manager's view of a person. Off wins: a number that is off does nothing, verified or not.
 export function senderBadge(sender) {
 	if (!sender.enabled) return { label: "Off", theme: "gray" };

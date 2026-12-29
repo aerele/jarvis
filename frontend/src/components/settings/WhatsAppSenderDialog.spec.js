@@ -25,6 +25,7 @@ vi.mock("frappe-ui", () => ({
 			"<div v-if='modelValue'><slot name='body-content' /><slot name='actions' /></div>",
 	},
 	FormControl: {
+		name: "FormControl",
 		props: ["modelValue", "label"],
 		emits: ["update:modelValue"],
 		template: `<input :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" />`,
@@ -87,6 +88,23 @@ describe("WhatsAppSenderDialog", () => {
 		await flushPromises();
 		expect(toast.error).toHaveBeenCalled();
 		expect(wrapper.emitted("saved")).toBeUndefined();
+	});
+
+	it("warns about a country whose numbers WhatsApp writes in another way", async () => {
+		const { wrapper } = await open();
+		const hint = () =>
+			wrapper.findComponent({ name: "FormControl" }).attributes("description");
+		expect(hint()).toContain("with its country code");
+		for (const [typed, country] of [
+			["+52 55 1234 5678", "Mexico"],
+			["0055 11 91234 5678", "Brazil"],
+			["+54 9 11 1234 5678", "Argentina"],
+		]) {
+			await wrapper.find("input").setValue(typed);
+			expect(hint()).toContain(country);
+		}
+		await wrapper.find("input").setValue("+91 99999 00001");
+		expect(hint()).toContain("with its country code");
 	});
 
 	it("says when the people could not be loaded", async () => {
