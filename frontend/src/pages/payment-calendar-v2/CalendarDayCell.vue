@@ -34,7 +34,7 @@
 					:key="row.label"
 					class="pcal2-tile-balance"
 					:data-side="row.side"
-					:title="row.title"
+					:title="previewed ? undefined : row.title"
 				>
 					<span class="pcal2-tile-party">{{ row.label }}</span>
 					<b :class="{ 'pcal2-updtxt': row.updating || row.preparing }">{{
@@ -45,7 +45,11 @@
 			<span
 				class="pcal2-tile-net"
 				:data-balance="polarity"
-				:title="__('Receive {0} − Pay {0} · {1}', [basisTitle(basis), basisTax(basis)])"
+				:title="
+					previewed
+						? undefined
+						: __('Receive {0} − Pay {0} · {1}', [basisTitle(basis), basisTax(basis)])
+				"
 			>
 				<span class="pcal2-tile-net-label">{{ __("Net") }}</span>
 				<span class="pcal2-tile-amount">{{ net }}</span>
@@ -70,6 +74,7 @@ import {
 	openFigure,
 	SIDES,
 } from "./figures";
+import { previewSides } from "./useDayPreview";
 
 const props = defineProps({
 	date: String,
@@ -86,6 +91,8 @@ const props = defineProps({
 defineEmits(["open"]);
 const weekend = computed(() => [0, 6].includes(weekday(props.date)));
 const hidden = computed(() => SIDES.every((side) => basisMasked(props.book, side)));
+// The hover popup shows the full figures, so a native tooltip would cover it.
+const previewed = computed(() => previewSides(props.date, props.day, props.book).length > 0);
 const difference = computed(() => props.day?.difference?.[props.basis]);
 const polarity = computed(() => balance(difference.value));
 const tint = computed(() => (hasInvoices(props.day) ? polarity.value : undefined));
