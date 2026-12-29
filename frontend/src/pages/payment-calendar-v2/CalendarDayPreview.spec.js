@@ -125,6 +125,13 @@ describe("day hover popup", () => {
 		expect(popup().style.top).toBe("158px");
 	});
 
+	it("closes and tells the page when the user may no longer see ledger figures", async () => {
+		vi.spyOn(api, "getList").mockResolvedValue({ ok: false, code: "ledger_scope" });
+		await hover(busy);
+		expect(popup()).toBeNull();
+		expect(wrapper.emitted("refused")[0]).toEqual(["ledger_scope"]);
+	});
+
 	it("says how many invoices are left out", async () => {
 		const { rows } = list().data;
 		vi.spyOn(api, "getList").mockResolvedValue(list({ rows: rows.slice(0, 1), total: 9 }));
