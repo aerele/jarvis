@@ -478,6 +478,17 @@ class TestParseAsk(unittest.TestCase):
 			],
 		)
 
+	def test_a_form_fields_setting_is_not_a_choice(self):
+		fields = [
+			{"label": "Mail", "fieldtype": "Data", "options": "Email"},
+			{"label": "Party", "fieldtype": "Dynamic Link", "options": "party_type"},
+			{"label": "Save as", "options": "Draft\nSubmitted"},
+		]
+		self.assertEqual(
+			[(q["type"], q["options"]) for q in parse_ask(_fence_raw(json.dumps({"fields": fields})))],
+			[("text", []), ("text", []), ("single", ["Draft", "Submitted"])],
+		)
+
 	def test_object_without_text_or_type_is_not_a_question(self):
 		self.assertEqual(parse_ask(_fence_raw('{"foo":1}')), [])
 		self.assertEqual(parse_ask(_fence_raw('{"questions":"nope"}')), [])

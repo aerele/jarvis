@@ -9,6 +9,11 @@ import path from "path";
 
 const src = fs.readFileSync(path.resolve(__dirname, "DashboardChatPane.vue"), "utf8");
 
+// A question list that touches the next line makes Markdown join that line to its last item.
+it("puts the fallback question list in its own paragraph", () => {
+	expect(src).toContain("ownParagraph(askFallbackText(block))");
+});
+
 describe("DashboardChatPane parked-card markup", () => {
 	// the opening tag, however prettier wraps its attributes
 	const OPEN =

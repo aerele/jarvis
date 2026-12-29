@@ -408,6 +408,7 @@ import { myUsage, loadMyUsage, takeUsage } from "@/stores/usage";
 import ModelEffortPicker from "@/components/chat/ModelEffortPicker.vue";
 import { renderMarkdown } from "@/markdown";
 import { askFallbackText, parseAsk } from "@/lib/chatAsk";
+import { ownParagraph } from "@/lib/chatBlocks";
 import { builderCanvasFrame } from "@/lib/dashboardRestore";
 import { gotoFiredKey, parseFiredStamp, encodeFiredStamp } from "@/lib/chatGoto";
 import {
@@ -851,7 +852,9 @@ function stripBlocks(text) {
 	return (text || "")
 		.replace(/```jarvis-action[ \t]*\n[\s\S]*?```/g, "")
 		.replace(/```confirm[ \t]*\n[\s\S]*?```/g, "")
-		.replace(/```jarvis-ask[ \t]*\n[\s\S]*?```/g, askFallbackText)
+		.replace(/```jarvis-ask[ \t]*\n[\s\S]*?```/g, (block) =>
+			ownParagraph(askFallbackText(block))
+		)
 		.replace(/```jarvis-cards[ \t]*\n[\s\S]*?```/g, "")
 		.replace(/```jarvis-skill[ \t]*\n[\s\S]*?```/g, "")
 		.replace(/```jarvis-macro[ \t]*\n[\s\S]*?```/g, "")

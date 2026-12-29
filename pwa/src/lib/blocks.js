@@ -56,7 +56,12 @@ function askAsText(block) {
 	return spec.questions
 		.map((q) => {
 			const text = q.q || humanizeFieldname(q.fieldname);
-			const choices = q.type === "yesno" && !q.options.length ? ["Yes", "No"] : q.options;
+			const choices =
+				q.type === "yesno" && !q.options.length
+					? ["Yes", "No"]
+					: q.type === "text"
+					? []
+					: q.options;
 			return "- " + text + (choices.length ? " (" + choices.join(" / ") + ")" : "");
 		})
 		.join("\n");
