@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import UnitTestCase
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat.approvals_api import decide_whatsapp_draft
 from jarvis.exceptions import AdminUnreachableError, AdminValidationError
@@ -214,7 +214,7 @@ class TestAnswer(AssistantCase):
 		self.assertEqual(self._rows()[0].sent_by, OWNER)
 
 
-class TestForPhone(UnitTestCase):
+class TestForPhone(FrappeTestCase):
 	def test_it_reads_well_on_a_phone(self):
 		for given, wanted in (
 			("## Stock\n\n**Mouse**: 5", "*Stock*\n\n*Mouse*: 5"),

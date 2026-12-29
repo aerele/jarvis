@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import UnitTestCase
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests.whatsapp._assistant_helpers import CUSTOMER, AssistantCase
@@ -126,7 +126,7 @@ class TestReads(AssistantCase):
 			_secret_guard.refuse_printed_secrets("Sales Invoice")
 
 
-class TestPayAndReports(UnitTestCase):
+class TestPayAndReports(FrappeTestCase):
 	def setUp(self):
 		on = patch.object(privacy, "is_on", return_value=True)
 		on.start()
@@ -190,7 +190,7 @@ class TestPayAndReports(UnitTestCase):
 		self.assertEqual(out["result"], [["ABC", None, None, "1100"], {"party": "X", "c1": None}])
 
 
-class TestMask(UnitTestCase):
+class TestMask(FrappeTestCase):
 	def test_numbers_are_hidden_however_they_are_written(self):
 		for number in (
 			"9876501234",

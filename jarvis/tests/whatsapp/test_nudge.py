@@ -4,7 +4,7 @@ import threading
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis._redis_lock import LOCK_PREFIX
 from jarvis.tests.whatsapp._real_site import skip_on_a_real_site
@@ -15,7 +15,7 @@ SETTINGS_DT = "Jarvis WhatsApp Settings"
 EMPTY = {"items": [], "next_seq": 0}
 
 
-class TestNudge(IntegrationTestCase):
+class TestNudge(FrappeTestCase):
 	def setUp(self):
 		skip_on_a_real_site()
 		self._forget()
