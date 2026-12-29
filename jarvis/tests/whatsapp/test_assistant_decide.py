@@ -9,6 +9,7 @@ from jarvis.exceptions import AdminAmbiguousError, AdminAuthError, AdminContract
 from jarvis.tests._erpnext_masters import UOM
 from jarvis.tests._pending_action_helpers import CONV, OTHER, OWNER, PA, SM_USER, as_user
 from jarvis.tests.whatsapp._assistant_helpers import (
+	COMPANY,
 	CUSTOMER,
 	ITEM,
 	MESSAGE_DT,
@@ -52,6 +53,64 @@ class DecideCase(AssistantCase):
 
 
 class TestCard(DecideCase):
+	def test_a_quantity_keeps_every_digit(self):
+		shown = {1000000: "1000000", 12345.67: "12345.67", 1234.5678: "1234.5678", 2: "2", 2.5: "2.5", 0: "0"}
+		for qty, text in shown.items():
+			with self.subTest(qty):
+				self.assertEqual(card._qty(qty), text)
+
+	def test_what_the_total_holds_besides_the_lines_is_listed(self):
+		would = {
+			"currency": "INR",
+			"taxes": [
+				{"description": "GST 18%", "tax_amount": 2160},
+				{"description": "Cess", "tax_amount": 0},
+			],
+			"discount_amount": 100,
+			"rounding_adjustment": 0.4,
+			"grand_total": 14059.6,
+			"rounded_total": 14060,
+		}
+		summary = card._summary(would)
+		self.assertEqual([c["label"] for c in summary["charges"]], ["GST 18%", "Discount", "Rounding"])
+		self.assertIn("2,160", summary["charges"][0]["amount"])
+		self.assertIn("GST 18%: ", card._reply("Sales Invoice", summary))
+
+	def test_the_lines_and_charges_always_add_up_to_the_total(self):
+		"""With ERPNext's own calculation, not made-up totals."""
+		for included in (0, 1):
+			for discount_on in (None, "Net Total", "Grand Total"):
+				doc = frappe.new_doc("Quotation")
+				doc.update(
+					{"company": COMPANY, "currency": "INR", "conversion_rate": 1, "plc_conversion_rate": 1}
+				)
+				doc.append("items", {"item_code": "x", "qty": 3, "rate": 1180.35, "conversion_factor": 1})
+				doc.append(
+					"taxes",
+					{
+						"charge_type": "On Net Total",
+						"account_head": "GST",
+						"description": "GST",
+						"rate": 18,
+						"included_in_print_rate": included,
+					},
+				)
+				if discount_on:
+					doc.update({"apply_discount_on": discount_on, "discount_amount": 100})
+				doc.calculate_taxes_and_totals()
+				would = doc.as_dict()
+				with (
+					self.subTest(included=included, discount_on=discount_on),
+					patch.object(card, "_money", lambda value, currency: value),
+				):
+					shown = card._summary(would)
+					own = [c["amount"] for c in shown["charges"] if "already in the prices" not in c["label"]]
+					lines = sum(i["amount"] for i in shown["items"])
+					self.assertAlmostEqual(lines + sum(own), shown["total"], places=2)
+					self.assertEqual(len(own) < len(shown["charges"]), bool(included))
+					if not included:
+						self.assertNotIn("Other changes", [c["label"] for c in shown["charges"]])
+
 	def test_it_shows_the_customer_items_amounts_and_the_exact_reply(self):
 		shown = self.shown(self.name)
 		self.assertEqual((shown["party"], shown["to"]), (CUSTOMER, NUMBER))
@@ -71,7 +130,7 @@ class TestCard(DecideCase):
 
 	def test_a_name_is_one_line_without_hidden_characters(self):
 		self.assertEqual(
-			card._plain("A\nB\t\u202eC\u200b \u0915\u094d\u200d\u0937"), "A B C \u0915\u094d\u200d\u0937"
+			card.one_line("A\nB\t\u202eC\u200b \u0915\u094d\u200d\u0937"), "A B C \u0915\u094d\u200d\u0937"
 		)
 		self.assertEqual(card._item_name(2, ""), "Item 2")
 

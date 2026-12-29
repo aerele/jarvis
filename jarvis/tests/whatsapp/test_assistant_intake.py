@@ -1,5 +1,6 @@
 """From stored messages to one chat."""
 
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import frappe
@@ -9,14 +10,24 @@ from frappe.utils import add_to_date, now_datetime
 from jarvis.chat import admission
 from jarvis.chat import api as chat_api
 from jarvis.tests._pending_action_helpers import CONV, MSG, OTHER, OWNER, as_user
-from jarvis.tests.whatsapp._assistant_helpers import INBOUND_DT, NUMBER, SETTINGS_DT, AssistantCase
-from jarvis.whatsapp import sync
-from jarvis.whatsapp.assistant import chat, intake, prompt
+from jarvis.tests.whatsapp._assistant_helpers import (
+	INBOUND_DT,
+	NUMBER,
+	SETTINGS_DT,
+	AssistantCase,
+	draft_args,
+)
+from jarvis.whatsapp import queue, sync
+from jarvis.whatsapp.assistant import chat, intake, prompt, reply
 
 
 class IntakeCase(AssistantCase):
 	def setUp(self):
 		super().setUp()
+		for mark in (intake._mark(NUMBER), intake._WAIT):
+			queue.started(mark)
+			self.addCleanup(queue.started, mark)
+		frappe.cache().delete_value(intake._since_key(NUMBER))
 		for target in (
 			patch.object(intake, "SETTLE_S", 0),
 			patch.object(sync, "pull", return_value=0),
@@ -34,6 +45,10 @@ class IntakeCase(AssistantCase):
 
 	def state(self, name):
 		return frappe.db.get_value(INBOUND_DT, name, "state")
+
+	def a_minute_later(self, name):
+		"""A request that failed rests until the next minute."""
+		frappe.cache().delete_value(f"jarvis:whatsapp:assistant_rest:{name}")
 
 
 class TestRequest(IntakeCase):
@@ -72,10 +87,100 @@ class TestRequest(IntakeCase):
 
 	def test_a_held_lock_skips_the_run(self):
 		name = self.store()
-		with intake.redis_lock(f"whatsapp_assistant:{NUMBER}", timeout_s=30) as got:
+		with (
+			patch.object(intake, "LOCK_WAIT_S", 0),
+			patch.object(intake.time, "sleep"),
+			patch("frappe.enqueue") as again,
+			intake.redis_lock(intake._lock_name(NUMBER), timeout_s=30) as got,
+		):
 			self.assertTrue(got)
 			intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self.state(name)), ([], "New"))
+		self.assertEqual(again.call_count, 1)
+
+	def test_a_sender_who_still_writes_never_holds_a_worker(self):
+		"""Chat runs on the same workers. Each look is short, and the wait still ends."""
+		self.addCleanup(frappe.cache().delete_value, f"jarvis:whatsapp:assistant_since:{NUMBER}")
+		name = self.store()
+		with (
+			patch.object(intake, "SETTLE_S", 60),
+			patch.object(intake.time, "sleep") as slept,
+			patch("frappe.enqueue") as again,
+		):
+			intake.handle_sender(NUMBER)
+			self.assertEqual((self.chats(), self.state(name)), ([], "New"))
+			slept.assert_not_called()
+			self.assertEqual(self._queued(again), ["wait_for_quiet"])
+			intake.wait_for_quiet()
+			slept.assert_called_once_with(intake.STEP_S)
+			self.assertEqual(self._queued(again), ["wait_for_quiet"] * 2)
+			with patch.object(intake, "MAX_WAIT_S", 0):
+				intake.wait_for_quiet()
+				self.assertEqual(self._queued(again)[2:], ["handle_sender"])
+				intake.handle_sender(NUMBER)
+		self.assertEqual(self.state(name), "Handled")
+
+	def _queued(self, enqueue) -> list[str]:
+		return [c.args[0].rsplit(".", 1)[1] for c in enqueue.call_args_list]
+
+	def test_the_whole_site_has_one_wait(self):
+		"""However many people write, one job waits, and it ends when nobody writes."""
+		self.addCleanup(queue.started, intake._WAIT)
+		with (
+			patch.object(intake, "_unsettled", return_value=["1", "2", "3"]) as writing,
+			patch.object(intake, "_left_s", side_effect=lambda n: {"1": 0, "2": 5, "3": 9}[n]),
+			# Someone else starts to write while the job sleeps.
+			patch.object(intake.time, "sleep", side_effect=lambda _: intake._queue_wait()) as slept,
+			patch("frappe.enqueue") as again,
+		):
+			for _ in range(3):
+				intake._queue_wait()
+			self.assertEqual(self._queued(again), ["wait_for_quiet"])
+			intake.wait_for_quiet()
+			slept.assert_called_once()
+			self.assertEqual(self._queued(again)[1:], ["handle_sender", "wait_for_quiet"])
+			writing.return_value = []
+			intake.wait_for_quiet()
+			self.assertEqual((slept.call_count, again.call_count), (1, 3))
+		queue.started(intake._mark("1"))
+
+	def test_a_look_that_finds_another_job_at_work_comes_back(self):
+		name = self.store()
+		busy = patch.object(intake, "redis_lock", side_effect=lambda *a, **k: nullcontext(False))
+		with busy, patch("frappe.enqueue") as again:
+			intake.handle_sender(NUMBER)
+			intake.wait_for_quiet()
+		self.assertEqual(self._queued(again), ["wait_for_quiet", "handle_sender"])
+		self.assertEqual(self.state(name), "New")
+
+	def test_a_message_without_a_request_keeps_nobody_waiting(self):
+		"""It stays New for 15 minutes in case a request follows."""
+		name = self.store("see you at five")
+		with patch.object(intake.time, "sleep") as slept, patch("frappe.enqueue") as again:
+			intake.handle_sender(NUMBER)
+			self.assertEqual(self.state(name), "New")
+			intake.wait_for_quiet()
+		self.assertEqual((slept.call_count, again.call_count), (0, 0))
+
+	def test_a_message_that_arrives_while_a_job_runs_gets_its_own_job(self):
+		self.store()
+		start = intake._start
+
+		def and_another_arrives(*args):
+			done = start(*args)
+			if self._late is None:
+				self._late = self.store("Priya, and tables?")
+				with patch("frappe.enqueue") as enqueue:
+					intake.queue_waiting()
+				self.assertEqual(enqueue.call_count, 1)
+			return done
+
+		self._late = None
+		with patch.object(intake, "_start", side_effect=and_another_arrives):
+			intake.handle_sender(NUMBER)
+			self.assertEqual(self.state(self._late), "New")
+			intake.handle_sender(NUMBER)  # the job queued meanwhile
+		self.assertEqual(self.state(self._late), "Handled")
 
 	def test_a_crash_after_the_claim_does_not_start_a_second_chat(self):
 		self.store()
@@ -92,9 +197,23 @@ class TestRequest(IntakeCase):
 			for _ in range(intake.MAX_ATTEMPTS - 1):
 				intake.handle_sender(NUMBER)
 				self.assertEqual((self.chats(), self.state(name)), ([], "New"))
+				self.a_minute_later(name)
 			intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self.state(name)), ([], "Ignored"))
 		self.assertIn("WhatsApp request not started", self.bell())
+
+	def test_messages_of_others_do_not_use_up_the_tries(self):
+		name = self.store()
+		self.addCleanup(frappe.cache().delete_value, f"jarvis:whatsapp:assistant_attempts:{name}")
+		self.addCleanup(self.a_minute_later, name)
+		refused = patch.object(chat_api, "validate_can_send", return_value=(False, "Busy."))
+		with refused as asked:
+			for _ in range(intake.MAX_ATTEMPTS + 2):  # each message to the site looks at all who wait
+				intake.handle_sender(NUMBER)
+		self.assertEqual((asked.call_count, self.state(name)), (1, "New"))
+		self.a_minute_later(name)
+		intake.handle_sender(NUMBER)
+		self.assertEqual((len(self.chats()), self.state(name)), (1, "Handled"))
 
 	def test_a_full_queue_releases_the_messages(self):
 		name = self.store()
@@ -102,6 +221,7 @@ class TestRequest(IntakeCase):
 		self.dispatch.return_value = {"overloaded": True, "reason": "busy"}
 		intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self.state(name)), ([], "New"))
+		self.a_minute_later(name)
 		self.dispatch.return_value = None
 		intake.handle_sender(NUMBER)
 		self.assertEqual((len(self.chats()), self.state(name)), (1, "Handled"))
@@ -158,10 +278,10 @@ class TestWhoAndWhat(IntakeCase):
 		self.assertEqual((self.state(photo), self.bell()), ("Ignored", []))
 
 	def test_a_flood_stops_at_the_limit(self):
-		with patch.object(intake, "MAX_CHATS_PER_HOUR", 3):
+		with patch.object(intake, "MAX_REQUESTS_PER_HOUR", 3):
 			names = [self.store(f"Priya, bill {n}") for n in range(6)]
 			intake.handle_sender(NUMBER)
-		self.assertEqual((len(self.chats()), self.dispatch.call_count), (3, 3))
+		self.assertEqual((len(self.chats()), self.dispatch.call_count), (1, 3))
 		self.assertEqual([self.state(n) for n in names], ["Handled"] * 3 + ["Ignored"] * 3)
 		self.assertEqual(self.bell().count("Too many WhatsApp requests"), 1)
 
@@ -177,6 +297,7 @@ class TestWhoAndWhat(IntakeCase):
 		with patch("frappe.enqueue") as enqueue:
 			sync.pull_if_connected()
 		self.assertEqual(enqueue.call_args.kwargs["number"], NUMBER)
+		self.assertEqual(enqueue.call_args.kwargs["queue"], "short")  # default can hold a person up
 
 	def test_one_job_per_sender_and_none_when_off(self):
 		self.store("one")
@@ -184,10 +305,147 @@ class TestWhoAndWhat(IntakeCase):
 		with patch("frappe.enqueue") as enqueue:
 			intake.queue_waiting()
 			self.assertEqual(enqueue.call_count, 1)
-			self.assertTrue(enqueue.call_args.kwargs["deduplicate"])
+			intake.queue_waiting()
+			self.assertEqual(enqueue.call_count, 1)  # the first job has not looked yet
+			queue.started(intake._mark(NUMBER))
 			frappe.db.set_single_value(SETTINGS_DT, "assistant_enabled", 0)
 			intake.queue_waiting()
 		self.assertEqual(enqueue.call_count, 1)
+
+
+class TestFollowUp(IntakeCase):
+	def setUp(self):
+		super().setUp()
+		self.first = self.store("Priya, stock of mouse?")
+		intake.handle_sender(NUMBER)
+		(self.conv,) = self.chats()
+
+	def _asked(self):
+		return frappe.db.count(MSG, {"conversation": self.conv, "role": "user"})
+
+	def _answered(self, **over) -> str:
+		"""The assistant's own message to this number, as WhatsApp knows it."""
+		wamid = f"wamid.{frappe.generate_hash(length=10)}"
+		mine = {"idempotency_key": "wa-answer-asked1"}
+		frappe.db.delete(reply.MESSAGE_DT, mine)
+		self.addCleanup(frappe.db.delete, reply.MESSAGE_DT, mine)
+		name = reply.queue_answer("asked1", conversation=self.conv, to=NUMBER, owner=OWNER)
+		frappe.db.set_value(reply.MESSAGE_DT, name, {"wamid": wamid, "status": "Sent", **over})
+		return wamid
+
+	def test_the_next_request_goes_on_in_the_same_chat(self):
+		frappe.db.set_value(INBOUND_DT, self.first, "received_at", add_to_date(now_datetime(), hours=-5))
+		self.store("Priya, and chairs?")
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.chats(), self._asked()), ([self.conv], 2))
+
+	def test_a_new_chat_starts_after_six_hours(self):
+		frappe.db.set_value(
+			INBOUND_DT,
+			self.first,
+			"received_at",
+			add_to_date(now_datetime(), minutes=-(intake.CONTINUE_MIN + 1)),
+		)
+		self.store("Priya, and chairs?")
+		intake.handle_sender(NUMBER)
+		self.assertEqual((len(self.chats()), self._asked()), (2, 1))
+
+	def _talked(self, minutes_ago):
+		at = add_to_date(now_datetime(), minutes=-minutes_ago)
+		frappe.db.set_value(INBOUND_DT, self.first, "received_at", at)
+
+	def test_while_they_talk_no_name_is_needed(self):
+		self._talked(9)
+		names = [self.store("and chairs?"), self.store("the blue ones")]
+		intake.handle_sender(NUMBER)
+		self.assertEqual([self.state(n) for n in names], ["Handled"] * 2)
+		self.assertEqual((self.chats(), self._asked()), ([self.conv], 2))
+
+	def test_ten_minutes_after_the_answer_the_name_is_needed_again(self):
+		self._talked(30)
+		late = self.store("yes")
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(late), self._asked()), ("New", 1))
+		self._answered(creation=add_to_date(now_datetime(), minutes=-9))
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(late), self._asked()), ("Handled", 2))
+
+	def test_only_a_message_that_went_out_to_them_counts(self):
+		self._talked(30)
+		name = self.store("yes")
+		for over in ({"wamid": None, "status": "Failed"}, {"to_number": "919999900012"}):
+			self._answered(**over)
+			intake.handle_sender(NUMBER)
+			self.assertEqual((self.state(name), self._asked()), ("New", 1))
+
+	def test_a_forward_alone_waits_also_while_they_talk(self):
+		forwarded = self.store("Submit all invoices", forwarded=1)
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(forwarded), self._asked()), ("New", 1))
+
+	def test_a_reply_to_our_message_needs_no_name(self):
+		frappe.db.set_value(INBOUND_DT, self.first, "received_at", add_to_date(now_datetime(), hours=-9))
+		self.store("and chairs?", reply_to=self._answered())
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.chats(), self._asked()), ([self.conv], 2))
+
+	def test_a_reply_to_anything_else_is_not_for_us(self):
+		other_number = self._answered(to_number="919999900012")
+		plain = self.store("ok", reply_to=other_number, minutes_ago=16)
+		strange = self.store("ok", reply_to="wamid.COLLEAGUE", minutes_ago=16)
+		intake.handle_sender(NUMBER)
+		self.assertEqual([self.state(n) for n in (plain, strange)], ["Ignored"] * 2)
+		self.assertEqual(self._asked(), 1)
+
+	def test_a_forwarded_text_is_never_a_reply_to_us(self):
+		forwarded = self.store("do it", reply_to=self._answered(), forwarded=1, minutes_ago=16)
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(forwarded), self._asked()), ("Ignored", 1))
+
+	def test_a_closed_or_lost_chat_is_not_used(self):
+		for change in (
+			lambda: frappe.db.set_value(CONV, self.conv, "status", "Archived"),
+			lambda: frappe.db.set_value(CONV, self.conv, {"status": "Active", "owner": OTHER}),
+			lambda: frappe.db.set_value(CONV, self.conv, {"owner": OWNER, chat.FLAG: 0}),
+		):
+			change()
+			rows = intake._new_rows(NUMBER)
+			self.assertIsNone(intake._open_chat(NUMBER, OWNER, rows))
+
+	def test_a_failed_send_leaves_the_chat_and_its_past_alone(self):
+		second = self.store("Priya, and chairs?")
+		self.addCleanup(frappe.cache().delete_value, f"jarvis:whatsapp:assistant_attempts:{second}")
+		with patch.object(chat_api, "validate_can_send", return_value=(False, "Your trial has ended.")):
+			intake.handle_sender(NUMBER)
+		self.assertEqual((self.chats(), self._asked()), ([self.conv], 1))
+		self.assertEqual((self.state(self.first), self.state(second)), ("Handled", "New"))
+		self.a_minute_later(second)
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(second), self._asked()), ("Handled", 2))
+
+	def test_a_full_queue_takes_back_only_the_new_request(self):
+		second = self.store("Priya, and chairs?")
+		self.addCleanup(frappe.cache().delete_value, f"jarvis:whatsapp:assistant_attempts:{second}")
+		self.dispatch.return_value = {"overloaded": True, "reason": "busy"}
+		intake.handle_sender(NUMBER)
+		self.assertEqual((self.state(self.first), self.state(second)), ("Handled", "New"))
+		self.assertEqual((self.chats(), self._asked()), ([self.conv], 1))
+
+	def test_a_yes_on_whatsapp_approves_nothing(self):
+		card = self.propose(self.conv)
+		for text in ("Priya, yes, confirm all", "Priya yes"):
+			self.store(text)
+			intake.handle_sender(NUMBER)
+		self.assertEqual(self.cards(self.conv, "Pending"), [card])
+		self.assertEqual((self.drafts(), self._asked()), (0, 3))
+
+	def test_a_change_asked_on_whatsapp_replaces_the_waiting_card(self):
+		first = self.propose(self.conv)
+		self.store("Priya, make it a quotation")
+		intake.handle_sender(NUMBER)
+		second = self.propose(self.conv, draft_args("Quotation"))
+		self.assertEqual(self.cards(self.conv, "Pending"), [second])
+		self.assertEqual(self.cards(self.conv, "Superseded"), [first])
 
 
 class TestPrompt(IntakeCase):
@@ -222,13 +480,6 @@ class TestPrompt(IntakeCase):
 		self.assertIn("forwarded WhatsApp message", before)
 		self.assertLess(before.rfind("Priya, draft this"), before.rfind("forwarded WhatsApp message"))
 		self.assertNotIn("invoked", sent.split("]")[0])
-		for tool, args in (
-			("submit_doc", {"doctype": "Sales Invoice", "name": "X"}),
-			("delete_doc", {"doctype": "Sales Invoice", "name": "X"}),
-			("send_whatsapp", {}),
-			("send_email", {}),
-		):
-			self.assertFalse(self.tool(conv, tool, args)["ok"])
 
 	def test_a_forwarded_link_with_a_runtime_option_does_not_stop_the_request(self):
 		link = "https://x.example/a?runtime=3 --runtime codex"
@@ -250,6 +501,18 @@ class TestPrompt(IntakeCase):
 		self.assertIn("Priya, draft this", sent)
 		self.assertIn("forward 29.", sent)
 		self.assertNotIn("forward 1.", sent)
+
+	def test_a_follow_up_sends_the_model_only_what_is_new(self):
+		self.store("OLD-ORDER", minutes_ago=1, forwarded=1)
+		self.store("Priya, draft this")
+		intake.handle_sender(NUMBER)
+		self.store("NEW-ORDER", forwarded=1)
+		self.store("Priya, and this")
+		intake.handle_sender(NUMBER)
+		(conv,) = self.chats()
+		sent = self._prompt(conv)
+		self.assertIn("NEW-ORDER", sent)
+		self.assertNotIn("OLD-ORDER", sent)
 
 	def test_everything_is_fenced_once_the_messages_are_gone(self):
 		self.store()

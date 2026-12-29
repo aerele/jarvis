@@ -18,9 +18,15 @@
 
 		<template v-else>
 			<p class="mt-2 max-w-lg text-p-sm text-ink-gray-6">
-				{{ info.assistant_name || "The assistant" }} is an AI, not a person. It works with
-				your permissions, and its WhatsApp messages come from
-				{{ info.business_number || "your company's business number" }}.
+				{{ info.assistant_name || "The assistant" }} is an AI, not a person. It is Jarvis
+				on WhatsApp: it works with your permissions and answers from
+				{{ info.business_number || "your company's business number" }}. Any change or send
+				waits for your approval. You can approve a new draft with the button under its
+				message, and everything else here in Jarvis.
+			</p>
+			<p class="mt-2 max-w-lg text-p-sm text-ink-gray-6">
+				Messages you send to that number are stored in Jarvis, and AI reads your requests.
+				Phone numbers, bank details and salaries are never shown on WhatsApp.
 			</p>
 
 			<div
@@ -85,7 +91,7 @@
 							{{
 								failed
 									? "Could not check for your message. Trying again."
-									: "Waiting for your message. This can take a minute."
+									: "Waiting for your message. This can take a few minutes."
 							}}
 						</span>
 					</div>
@@ -125,7 +131,7 @@ function line(n) {
 	if (n.state === "verified" && info.value.business_number) {
 		const name = info.value.assistant_name;
 		return name
-			? `Write to ${info.value.business_number} and mention ${name} in your message.`
+			? `Write to ${info.value.business_number} and mention ${name}. For 10 minutes after that, or after its last message, every message you send there goes to ${name}.`
 			: "You can use the assistant once your manager gives it a name.";
 	}
 	if (!info.value.business_number)

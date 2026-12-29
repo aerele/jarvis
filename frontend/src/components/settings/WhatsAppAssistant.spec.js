@@ -154,11 +154,12 @@ describe("WhatsAppAssistant", () => {
 		await button(wrapper, "Save changes").trigger("click");
 		await flushPromises();
 		expect(api.whatsappSaveAssistant).toHaveBeenCalledWith({
-			enabled: true,
 			name: "Meena",
 			aliases: "",
 			days: 90,
 		});
+		// Not sent, so the server keeps it: a colleague may have turned it off since this pane loaded.
+		expect(api.whatsappSaveAssistant.mock.calls[0][0].enabled).toBeUndefined();
 		expect(wrapper.find("[data-clash]").text()).toContain("the name of a colleague");
 		expect(button(wrapper, "Save changes").attributes("disabled")).toBeDefined();
 	});

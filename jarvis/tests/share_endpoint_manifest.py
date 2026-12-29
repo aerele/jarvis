@@ -675,6 +675,14 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.whatsapp.sync",
+	"Data-free ping: queues this site's own pull from admin; identifiers do not grant conversation access.",
+	"""
+    nudge
+    """,
+)
+
+_unrelated(
 	"jarvis.connection_heal",
 	"Data-free sync ping: queues this site's own connection pull; identifiers do not grant conversation access.",
 	"""

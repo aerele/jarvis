@@ -397,7 +397,7 @@ def _effect_file_box_sheet_seal(ctx: _Ctx) -> None:
 	# owner hears that it waits. A no-op read for every other conversation.
 	from jarvis.whatsapp.assistant import turn_end
 
-	turn_end.on_turn_end(ctx.conversation)
+	turn_end.on_turn_end(ctx.conversation, ctx.run_id)
 
 
 def _effect_macro_advance(ctx: _Ctx) -> None:
