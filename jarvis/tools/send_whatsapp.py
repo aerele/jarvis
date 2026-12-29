@@ -146,6 +146,13 @@ def _missing_number(doctype: str, name: str, choices: list[dict]) -> str:
 			f"`to`: no WhatsApp number is known for {doctype} {name} (no Contact of the customer has a "
 			"mobile number). Ask the user for the number and pass it as `to`."
 		)
+	from jarvis.whatsapp.assistant import privacy
+
+	if privacy.is_on():  # a chat from WhatsApp never shows a number, so nobody could choose there
+		return (
+			f"`to`: the customer of {doctype} {name} has several Contacts with a mobile number, and numbers "
+			"are hidden here. Tell the user to send this one from Jarvis, where they can choose."
+		)
 	listed = "; ".join(
 		f"{c['contact']}: {c['number']}" + (" (opted in)" if c["opt_in"] else "") for c in choices
 	)

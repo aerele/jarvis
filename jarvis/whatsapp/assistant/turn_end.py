@@ -138,7 +138,7 @@ def _card_of(conversation: str, cards: tuple):
 def _ring(conversation: str, waiting, reply: str | None) -> None:
 	subject = "Your WhatsApp request is waiting"
 	if waiting:
-		subject = f"Approval needed: {card.one_line(waiting.summary)}"
+		subject = f"Approval needed: {card.waiting_line(waiting.name)}"
 		text = "A WhatsApp request is ready. Check it on the Approval Board."
 	elif reply:
 		text = "Jarvis answered, but could not send the answer on WhatsApp. Open the chat to read it."
