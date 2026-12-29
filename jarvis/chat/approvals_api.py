@@ -574,7 +574,12 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 	assistant_waits = (
 		"""(c.whatsapp_assistant = 1 AND m.creation > %(wa_since)s AND NOT EXISTS (SELECT 1 FROM `tabJarvis Pending Action` wp
 		                WHERE wp.conversation = c.name AND wp.kind = 'whatsapp_draft'
-		                AND wp.status IN ('Pending', 'Executing', 'Executed', 'Discarded')))"""
+		                AND wp.status IN ('Pending', 'Executing', 'Executed', 'Discarded'))
+		    -- answered on WhatsApp: only a turn that failed still waits here
+		    AND (COALESCE(m.error, '') != '' OR NOT EXISTS (SELECT 1 FROM `tabJarvis WhatsApp Message` wm
+		                WHERE wm.reference_doctype = 'Jarvis Conversation' AND wm.reference_name = c.name
+		                AND wm.creation >= m.creation
+		                AND wm.status IN ('Queued', 'Sent', 'Delivered', 'Read'))))"""
 		if flag_ready()
 		else "0"
 	)

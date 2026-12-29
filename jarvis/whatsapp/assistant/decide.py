@@ -20,14 +20,17 @@ from jarvis.whatsapp.assistant import card, chat, reply
 from jarvis.whatsapp.db import committed
 
 
-def approve(name: str, text) -> dict:
-	"""Run the draft with the reply the person left on the card."""
+def approve(name: str, text, refuse=None) -> dict:
+	"""Run the draft with the reply the person left on the card. ``refuse(row)`` may stop it,
+	under the same lock."""
 	from jarvis.chat.pending_actions import ArmHook, execute
 
 	wanted = card.checked_reply(text)
 	# ``refuse`` runs under the row lock, in the transaction that claims the row: the reply
 	# and the claim land together, so two approvals can never mix their texts.
-	hook = ArmHook(refuse=lambda row: _set_reply(row, wanted), apply=lambda row: None)
+	hook = ArmHook(
+		refuse=lambda row: (refuse and refuse(row)) or _set_reply(row, wanted), apply=lambda row: None
+	)
 	result = execute(name, kind=WHATSAPP, arm=hook)
 	if result.get("ok"):
 		result["reply_status"] = reply.status_of(name)

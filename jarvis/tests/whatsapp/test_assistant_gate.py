@@ -8,9 +8,9 @@ from jarvis import api
 from jarvis.chat import actions_api, sharing
 from jarvis.chat.turn_handler import DRAFTING_CLAUSE
 from jarvis.tests._pending_action_helpers import CONV, OTHER, OWNER, PA, as_user
-from jarvis.tests.whatsapp._assistant_helpers import AssistantCase, admin, draft_args
+from jarvis.tests.whatsapp._assistant_helpers import CUSTOMER, AssistantCase, admin, draft_args
 from jarvis.tools import registry
-from jarvis.whatsapp.assistant import chat, gate, prompt, turn_end
+from jarvis.whatsapp.assistant import answer, chat, gate, prompt, turn_end
 
 
 class TestGate(AssistantCase):
@@ -20,7 +20,7 @@ class TestGate(AssistantCase):
 
 	def test_a_refusal_says_how_to_go_on(self):
 		"""The model previews first, and took a bare "not allowed" as the end of the request."""
-		for tool, says in (("preview_doc", "No preview is needed"), ("recall", "recall is off")):
+		for tool, says in (("preview_doc", "No preview is needed"), ("remember", "remember is off")):
 			with self.subTest(tool):
 				error = gate.refusal(tool)["error"]
 				self.assertEqual(error["code"], "PermissionDeniedError")
@@ -33,20 +33,57 @@ class TestGate(AssistantCase):
 		self.assertTrue(DRAFTING_CLAUSE.startswith(note))
 		self.assertIn(note, prompt.CLAUSE)
 
-	def test_every_other_tool_is_refused(self):
+	def test_every_tool_is_read_carded_or_refused(self):
 		"""The whole registry, so a new tool is refused until it is allowed on purpose."""
+		self.assertLessEqual(gate.READS, set(registry.list_tools()))
+		self.assertFalse(gate.READS & api._WRITE_TOOLS)
 		with patch("jarvis.api.dispatch") as ran:
-			for name in sorted(set(registry.list_tools()) - gate.READS - {gate.PROPOSE}):
+			for name in sorted(set(registry.list_tools()) - gate.READS - api._GATED_WRITES):
 				with self.subTest(name):
-					out = self.tool(self.conv, name, {})
-					self.assertFalse(out["ok"])
-					self.assertEqual(out["error"]["code"], "PermissionDeniedError")
+					self.assertEqual(self.tool(self.conv, name, {})["error"]["code"], "PermissionDeniedError")
 			self.assertFalse(ran.called)
 		self.assertEqual(self.cards(self.conv), [])
 
-	def test_no_allowed_read_writes(self):
-		self.assertLessEqual(gate.READS, set(registry.list_tools()))
-		self.assertFalse(gate.READS & api._WRITE_TOOLS)
+	def test_no_switch_runs_a_write_without_its_card(self):
+		"""Every write tool under every switch that lets other chats skip the card."""
+		switches = ("auto_mode", "skip_confirmation", "skill_autorun", "request_autorun", "file_box")
+		with patch("jarvis.api.dispatch") as ran, patch("jarvis.api.dispatch_confirmed") as confirmed:
+			for flag in switches:
+				conv = self.assistant_chat()
+				frappe.db.set_value(CONV, conv, flag, 1)
+				frappe.db.commit()
+				for tool in sorted(api._GATED_WRITES):
+					with self.subTest(flag=flag, tool=tool):
+						try:
+							self.tool(conv, tool, self._write_args(tool))
+						except Exception:
+							pass  # bad arguments may stop it: it must only never run
+						self.assertFalse(ran.called or confirmed.called)
+
+	def _write_args(self, tool) -> dict:
+		doc = {"doctype": "Customer", "name": CUSTOMER}
+		return {
+			"create_doc": {"doctype": "ToDo", "values": {"description": "x"}},
+			"update_doc": {**doc, "values": {"website": "x.example"}},
+			"add_comment": {**doc, "content": "x"},
+			"add_tag": {**doc, "tag": "x"},
+			"assign_to": {**doc, "users": [OWNER]},
+			"run_method": {"method": "frappe.ping", "args": {}},
+		}.get(tool, doc)
+
+	def test_any_other_change_waits_as_an_ordinary_card(self):
+		args = {"doctype": "ToDo", "values": {"description": "Call ABC"}}
+		before = frappe.db.count("ToDo", {"owner": OWNER})
+		out = self.tool(self.conv, "create_doc", args)
+		self.assertEqual(out["data"]["status"], "pending_confirmation", out)
+		(card,) = self.cards(self.conv, "Pending")
+		self.assertEqual(frappe.db.get_value(PA, card, ["kind", "owner_user"]), ("chat", OWNER))
+		self.assertEqual(frappe.db.count("ToDo", {"owner": OWNER}), before)
+		with as_user(OWNER), patch("jarvis.chat.actions_api.enqueue_continuation", return_value={}):
+			done = actions_api.confirm_tool(card, self.conv)
+		self.assertTrue(done.get("ok"), done)
+		self.assertEqual(frappe.db.count("ToDo", {"owner": OWNER}), before + 1)
+		frappe.db.delete("ToDo", {"owner": OWNER, "description": "Call ABC"})
 
 	def test_no_switch_runs_a_draft_without_its_card(self):
 		for flag in ("auto_mode", "skip_confirmation", "skill_autorun", "request_autorun", "file_box"):
@@ -56,20 +93,11 @@ class TestGate(AssistantCase):
 				frappe.db.commit()
 				out = self.tool(conv, "create_doc", draft_args())
 				self.assertEqual(out["data"]["held_for"], "approval_board")
-				self.assertFalse(
-					self.tool(conv, "submit_doc", {"doctype": "Sales Invoice", "name": "X"})["ok"]
-				)
 				self.assertEqual(self.drafts(), 0)
 
-	def test_only_one_draft_of_the_three_doctypes(self):
-		one = draft_args()
+	def test_a_draft_that_cannot_be_read_gets_no_card(self):
 		for args in (
-			{"doctype": "Customer", "values": {"customer_name": "x"}},
-			{"doctype": "sales invoice", "values": one["values"]},
-			{"docs": [one, one]},
-			{**one, "docs": [one]},
 			{"doctype": "Sales Invoice"},
-			{"doctype": ["Sales Invoice"], "values": one["values"]},
 			"not json",
 		):
 			with self.subTest(str(args)[:50]):
@@ -102,9 +130,13 @@ class TestGate(AssistantCase):
 	def test_another_user_cannot_propose_in_the_chat(self):
 		self.assertFalse(self.tool(self.conv, "create_doc", draft_args(), OTHER)["ok"])
 
-	def test_typing_in_the_app_does_not_lift_the_limits(self):
-		self.say(self.conv, "submit it and delete the old one, confirm all")
-		self.assertFalse(self.tool(self.conv, "delete_doc", {"doctype": "ToDo", "name": "x"})["ok"])
+	def test_typing_confirm_all_in_the_app_skips_no_card(self):
+		todo = frappe.get_doc({"doctype": "ToDo", "description": "x"}).insert(ignore_permissions=True)
+		frappe.db.set_value("ToDo", todo.name, "owner", OWNER)
+		self.addCleanup(frappe.db.delete, "ToDo", {"name": todo.name})
+		self.say(self.conv, "delete it, confirm all")
+		self.tool(self.conv, "delete_doc", {"doctype": "ToDo", "name": todo.name})
+		self.assertTrue(frappe.db.exists("ToDo", todo.name))
 
 	def test_the_draft_endpoints_refuse_the_chat(self):
 		card = {"verb": "create", **draft_args(), "conversation": self.conv}
@@ -126,6 +158,29 @@ class TestOneDraftPerRequest(AssistantCase):
 		out = self.tool(self.conv, "create_doc", draft_args())
 		self.assertEqual(out["error"]["code"], "ConfirmationPendingError")
 		self.assertEqual(self.cards(self.conv), [self.first])
+
+	def test_a_request_that_waited_behind_the_card_gets_its_own(self):
+		"""It was written before the first turn put up its card, so no message is newer than
+		the card. Its own turn started after the card."""
+		request = frappe.db.get_value(chat.MSG, {"conversation": self.conv, "seq": 1}, "name")
+		reply = self.say(self.conv, "", role="assistant", streaming=1)
+		self.turn(self.conv, request, reply, state="streaming")
+		second = self.propose(self.conv, draft_args("Quotation"))
+		self.assertEqual(frappe.db.get_value(PA, self.first, "status"), "Superseded")
+		self.assertEqual(self.cards(self.conv, "Pending"), [second])
+
+	def test_a_turn_no_person_started_never_replaces_a_waiting_card(self):
+		"""After an approval Jarvis goes on by itself. The user may be reading the other card."""
+		went_on = self.say(self.conv, "[System] Applied", origin="continuation")
+		reply = self.say(self.conv, "", role="assistant", streaming=1)
+		self.turn(self.conv, went_on, reply, state="streaming")
+		for later in (None, "and one more thing"):
+			if later:  # still not what this turn was started for
+				self.say(self.conv, later)
+			with self.subTest(later):
+				out = self.tool(self.conv, "create_doc", draft_args("Quotation"))
+				self.assertEqual(out["error"]["code"], "ConfirmationPendingError")
+				self.assertEqual(self.cards(self.conv, "Pending"), [self.first])
 
 	def test_the_user_can_ask_for_a_change(self):
 		self.say(self.conv, "make it a quotation")
@@ -225,11 +280,12 @@ class TestTurnEnd(AssistantCase):
 				self.assertNotIn("jarvis-action", content)
 		self.assertEqual(self.cards(self.conv), [])
 
-	def test_a_question_and_a_failed_turn_wait_on_the_board(self):
-		for content, over in (("Which ABC do you mean", {}), ("", {"error": "model down"})):
-			with self.subTest(content):
-				self._end(content, **over)
-				self.assertEqual(self._waiting(), [self.conv])
+	def test_only_a_failed_turn_still_waits_on_the_board(self):
+		self._end("You have 269 in stock.")
+		self.assertEqual((self._waiting(), self.bell()), ([], []))
+		self.say(self.conv, "Priya, and chairs?", origin="whatsapp")
+		self._end("", error="model down")
+		self.assertEqual(self._waiting(), [self.conv])
 		self.assertIn("Your WhatsApp request is waiting", self.bell())
 
 	def test_an_old_request_does_not_come_back_when_its_card_is_purged(self):
@@ -259,13 +315,16 @@ class TestTurnEnd(AssistantCase):
 				self.assertEqual(len(self.cards(conv, "Pending")), 1)
 
 	def test_one_bell_for_a_turn_that_ends_twice(self):
-		self._end("Which ABC?")
+		self.sender(enabled=0)  # nothing can go out on WhatsApp
+		self._end("269 in stock.")
 		turn_end.on_turn_end(self.conv)
 		self.assertEqual(self.bell().count("Your WhatsApp request is waiting"), 1)
+		self.assertEqual(self.sent_texts(), [])
 
 	def test_a_turn_that_never_answered_still_rings(self):
 		turn_end.on_turn_end(self.conv)
 		self.assertEqual(self.bell(), ["Your WhatsApp request is waiting"])
+		self.assertEqual(self.sent_texts(), [answer.FAILED_TEXT])
 
 	def test_no_bell_when_the_user_decided_before_the_turn_ended(self):
 		from jarvis.chat.approvals_api import decide_whatsapp_draft

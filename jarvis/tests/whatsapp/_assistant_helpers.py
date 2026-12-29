@@ -29,6 +29,7 @@ from jarvis.tests._pending_action_helpers import (
 	as_user,
 	ensure_user,
 )
+from jarvis.tests.whatsapp._real_site import skip_on_a_real_site
 from jarvis.whatsapp.assistant import chat
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
@@ -91,6 +92,7 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 
 	@classmethod
 	def setUpClass(cls):
+		skip_on_a_real_site()
 		super().setUpClass()
 		addModuleCleanup(drop_company)  # one company for the whole file: making it takes seconds
 		make_masters()
@@ -107,6 +109,9 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 		)
 		self.sender()
 		frappe.db.commit()
+		later = patch("jarvis.whatsapp.assistant.answer._later")
+		self.later = later.start()  # the answers a worker would send
+		self.addCleanup(later.stop)
 
 	def _assistant_cleanup(self):
 		frappe.db.rollback()
@@ -151,8 +156,8 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 	def assistant_chat(self, owner=OWNER) -> str:
 		"""A chat as intake leaves it: marked, with its request and the message behind it."""
 		conversation = chat.create(owner, "WhatsApp: invoice ABC")
-		self.say(conversation, "Priya, invoice ABC", origin="whatsapp")
-		self.store(user=owner, state="Handled", conversation=conversation)
+		message = self.say(conversation, "Priya, invoice ABC", origin="whatsapp")
+		self.store(user=owner, state="Handled", conversation=conversation, request_message=message)
 		return conversation
 
 	def say(self, conversation, text, origin="human", role="user", **over) -> str:
@@ -174,6 +179,23 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 		frappe.db.commit()
 		return doc.name
 
+	def turn(self, conversation, seed, reply=None, state="finalizing") -> str:
+		"""The row of one turn. Returns its run id."""
+		doc = frappe.get_doc(
+			{
+				"doctype": "Jarvis Chat Turn",
+				"run_id": frappe.generate_hash(length=12),
+				"conversation": conversation,
+				"seed_message": seed,
+				"assistant_message": reply,
+				"relay_target_id": "test",
+				"state": state,
+			}
+		).insert(ignore_permissions=True)
+		self.addCleanup(frappe.db.delete, "Jarvis Chat Turn", {"name": doc.name})
+		frappe.db.commit()
+		return doc.run_id
+
 	def tool(self, conversation, tool, args, user=OWNER) -> dict:
 		"""The model's call, through the real gate."""
 		with as_user(user):
@@ -183,6 +205,16 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 		out = self.tool(conversation, "create_doc", args or draft_args(), user)
 		self.assertTrue(out.get("ok"), out)
 		return self.cards(conversation, "Pending")[0]
+
+	def sent_texts(self) -> list[str]:
+		"""Run the queued sends. What reached admin, in order."""
+		from jarvis.whatsapp.assistant import answer
+
+		with admin() as call:
+			for queued in self.later.call_args_list:
+				answer.deliver(*queued.args)
+		self.later.reset_mock()
+		return [c.kwargs["text"] for c in call.call_args_list if c.args[0] == "send_text"]
 
 	def cards(self, conversation, *status) -> list[str]:
 		filters = {"conversation": conversation}

@@ -77,6 +77,14 @@ describe("WhatsappDraftDetail", () => {
 		expect(w.find("textarea").element.value).toBe("Draft prepared.");
 	});
 
+	it("lists what the total holds besides the lines", async () => {
+		const r = rec();
+		r.card.whatsapp.charges = [{ label: "GST 18%", amount: "₹ 2,160.00" }];
+		const w = await mountWith(r);
+		expect(w.find("tfoot").text()).toContain("GST 18%");
+		expect(w.find("tfoot").text()).toContain("₹ 2,160.00");
+	});
+
 	it("sends the edited reply with the approval", async () => {
 		approvals.decideWhatsappDraft.mockResolvedValue({ ok: true, reply_status: "Sent" });
 		const w = await mountWith(rec());

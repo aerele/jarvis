@@ -139,6 +139,7 @@ describe("WhatsAppPane", () => {
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		await button(wrapper, "Connect WhatsApp").trigger("click");
+		await button(wrapper, "Continue with Facebook").trigger("click");
 		// Opened inside the click, before the await, so popup blockers allow it.
 		expect(window.open).toHaveBeenCalledTimes(1);
 		await flushPromises();
@@ -211,6 +212,7 @@ describe("WhatsAppPane", () => {
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		await button(wrapper, "Connect WhatsApp").trigger("click");
+		await button(wrapper, "Continue with Facebook").trigger("click");
 		await flushPromises();
 		await vi.advanceTimersByTimeAsync(3100);
 		await flushPromises();
@@ -219,6 +221,18 @@ describe("WhatsAppPane", () => {
 		await vi.advanceTimersByTimeAsync(3100);
 		await flushPromises();
 		expect(wrapper.text()).toContain("+91 99999 00000");
+	});
+
+	it("says what to have ready before Facebook opens, also to connect again", async () => {
+		api.whatsappStatus.mockResolvedValue(syncing({ status: "Failed", last_error: "x" }));
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		await button(wrapper, "Connect again").trigger("click");
+		expect(wrapper.find(".dialog").text()).toContain("WhatsApp Business app");
+		await button(wrapper, "Cancel").trigger("click");
+		expect(wrapper.find(".dialog").exists()).toBe(false);
+		expect(window.open).not.toHaveBeenCalled();
+		expect(api.whatsappConnect).not.toHaveBeenCalled();
 	});
 
 	it("shows the steps for a failed number and offers Connect again", async () => {
@@ -445,6 +459,7 @@ describe("WhatsAppPane, more", () => {
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		await button(wrapper, "Connect WhatsApp").trigger("click");
+		await button(wrapper, "Continue with Facebook").trigger("click");
 		await flushPromises();
 		await vi.advanceTimersByTimeAsync(3100);
 		await flushPromises();

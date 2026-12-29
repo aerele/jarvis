@@ -18,6 +18,7 @@ import frappe
 
 from jarvis import _failure_kind
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
+from jarvis.tools._secret_guard import refuse_secret_doctype, secret_fields, strip_secret_fields
 
 # Layout / no-value fieldtypes - never in the field map or record values.
 _LAYOUT_FIELDTYPES = {
@@ -105,6 +106,9 @@ def get_creation_context(
 		raise InvalidArgumentError(f"{doctype} is a Single (settings) doctype; not created via this flow")
 	if not frappe.has_permission(doctype, ptype="create"):
 		raise PermissionDeniedError(f"no create permission on {doctype}")
+	# The records below are read like any other: what get_doc hides is hidden here too.
+	refuse_secret_doctype(doctype)
+	secret = secret_fields(doctype)
 	narrowed = False
 	if limit is None:
 		narrowed = _autofill_narrows(doctype)
@@ -137,6 +141,8 @@ def get_creation_context(
 	# the similar/example blocks rather than adding to them (a mapped invoice
 	# and five lookalike invoices in one payload is the worst of both).
 	mapped, mapped_from, mapped_note = _mapped_from_context(doctype, context)
+	if isinstance(mapped, dict):
+		mapped = strip_secret_fields(doctype, mapped)
 
 	similar: list = []
 	example = None
@@ -161,10 +167,13 @@ def get_creation_context(
 			field_lists=field_lists,
 		)
 
-	filters, matched = _resolve_context_filters(meta, context)
-	value_fields = [f["fieldname"] for f in full_fields if f["fieldtype"] in _VALUE_FIELDTYPES][
-		:_MAX_VALUE_FIELDS
-	]
+	# A filter on a hidden field would say whether a guessed value is right.
+	filters, matched = _resolve_context_filters(meta, {k: v for k, v in context.items() if k not in secret})
+	value_fields = [
+		f["fieldname"]
+		for f in full_fields
+		if f["fieldtype"] in _VALUE_FIELDTYPES and f["fieldname"] not in secret
+	][:_MAX_VALUE_FIELDS]
 	similar, match_note = _similar_records(doctype, filters, value_fields, limit)
 
 	if similar:
@@ -176,7 +185,7 @@ def get_creation_context(
 		if frappe.has_permission(doctype, ptype="read", doc=name):
 			doc = frappe.get_doc(doctype, name)
 			doc.apply_fieldlevel_read_permissions()
-			example = _prune_empty(doc.as_dict(no_default_fields=True))
+			example = _prune_empty(strip_secret_fields(doctype, doc.as_dict(no_default_fields=True)))
 
 	if not matched and frappe.has_permission(doctype, ptype="read"):
 		facets = _facets(doctype, meta)

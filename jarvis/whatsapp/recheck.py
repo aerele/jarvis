@@ -95,10 +95,25 @@ def _mark_unconfirmed() -> None:
 
 
 def _queued(older_than: int) -> list[str]:
-	filters = {
-		"status": "Queued",
-		"wamid": ("is", "not set"),
-		"creation": ("<", add_to_date(now_datetime(), minutes=-older_than)),
-	}
 	# A background job: no user is asking, so permissions do not apply.
-	return frappe.get_all(MESSAGE_DT, filters=filters, pluck="name", order_by="creation asc", limit=_BATCH)
+	msg = frappe.qb.DocType(MESSAGE_DT)
+	return (
+		frappe.qb.from_(msg)
+		.select(msg.name)
+		.where((msg.status == "Queued") & (msg.wamid.isnull() | (msg.wamid == "")))
+		.where(msg.creation < add_to_date(now_datetime(), minutes=-older_than))
+		.where(_still_waits_for_its_job(msg).negate())  # here, or such rows could fill the batch
+		.orderby(msg.creation)
+		.limit(_BATCH)
+	).run(pluck=True)
+
+
+def _still_waits_for_its_job(msg):
+	"""An assistant answer is sent by a queued job, on the workers that run chat. Asking admin
+	about its key before that job ran would close the key, and the answer could never go out.
+	The job stamps the row when it starts. After 10 minutes the row counts as lost anyway."""
+	return (
+		msg.idempotency_key.like(f"{assistant_reply.ANSWER_KEY}%")
+		& (msg.modified == msg.creation)
+		& (msg.creation > add_to_date(now_datetime(), minutes=-UNCONFIRMED_AFTER_MIN))
+	)

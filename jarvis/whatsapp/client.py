@@ -4,6 +4,8 @@ from jarvis import admin_client
 
 _MODULE = "api.whatsapp"
 _LIST_TIMEOUT_S = 15
+# For one call that admin passes on to Meta, which admin itself waits for up to 30 s.
+_META_TIMEOUT_S = 45
 
 
 def _call(method: str, *, timeout_s: int = admin_client.DEFAULT_TIMEOUT_S, **body) -> dict:
@@ -27,15 +29,18 @@ def disconnect(phone_number_id: str) -> dict:
 
 
 def list_templates() -> dict:
-	return _call("list_templates")
+	# Also asked inside a pull, whose lock ends after 120 s.
+	return _call("list_templates", timeout_s=_META_TIMEOUT_S)
 
 
 def pull_events(after_seq: int, limit: int = 100) -> dict:
-	return _call("pull_events", after_seq=after_seq, limit=limit)
+	# Short: the pull runs under a lock of 120 s and on the workers that run chat. With the
+	# default of 150 s a slow admin let the lock run out, and a second pull took the same page.
+	return _call("pull_events", timeout_s=_LIST_TIMEOUT_S, after_seq=after_seq, limit=limit)
 
 
 def ack_events(up_to_seq: int) -> dict:
-	return _call("ack_events", up_to_seq=up_to_seq)
+	return _call("ack_events", timeout_s=_LIST_TIMEOUT_S, up_to_seq=up_to_seq)
 
 
 def create_template(spec: dict) -> dict:
@@ -62,6 +67,17 @@ def set_allowed_senders(numbers: list[str]) -> dict:
 	return _call("set_allowed_senders", timeout_s=_LIST_TIMEOUT_S, numbers=numbers)
 
 
-def send_text(*, idempotency_key: str, to: str, text: str) -> dict:
-	"""Free text. Meta allows it only within 24 hours of that person's last message."""
-	return _call("send_text", idempotency_key=idempotency_key, to=to, text=text)
+def send_text(*, idempotency_key: str, to: str, text: str, buttons: list[dict] | None = None) -> dict:
+	"""Free text. Meta allows it only within 24 hours of that person's last message.
+
+	``buttons``: ``{"id", "title"}`` each. An admin that does not know them sends the text alone."""
+	extra = {"buttons": buttons} if buttons else {}
+	# Short: it runs on the workers that run chat. The recheck settles a send without an answer.
+	return _call(
+		"send_text",
+		timeout_s=_META_TIMEOUT_S,
+		idempotency_key=idempotency_key,
+		to=to,
+		text=text,
+		**extra,
+	)
