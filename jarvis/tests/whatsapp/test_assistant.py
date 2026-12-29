@@ -9,6 +9,7 @@ from frappe.utils import add_to_date, now_datetime
 
 from jarvis.exceptions import AdminAmbiguousError, AdminUnreachableError
 from jarvis.permissions import JARVIS_ACCESS_ROLES
+from jarvis.tests._role_guard import enforced_role_guards
 from jarvis.tests.whatsapp.test_inbound import (
 	BOSS,
 	INBOUND_DT,
@@ -254,7 +255,11 @@ class TestSenders(AssistantCase):
 			(assistant_api.retry_push,),
 		)
 		for fn, *args in calls:
-			with self.subTest(fn.__name__), self.assertRaises(frappe.PermissionError):
+			with (
+				self.subTest(fn.__name__),
+				enforced_role_guards(),
+				self.assertRaises(frappe.PermissionError),
+			):
 				self._as(RAVI, fn, *args)
 
 
