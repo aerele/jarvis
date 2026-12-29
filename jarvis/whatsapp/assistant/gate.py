@@ -162,12 +162,9 @@ def _replaceable(conversation: str) -> list[str] | None:
 
 
 def _cards(conversation: str) -> list:
-	return frappe.db.sql(
-		"SELECT name, status, creation FROM `tabJarvis Pending Action`"
-		" WHERE conversation=%(c)s AND kind=%(k)s",
-		{"c": conversation, "k": WHATSAPP},
-		as_dict=True,
-	)
+	action = frappe.qb.DocType("Jarvis Pending Action")
+	query = frappe.qb.from_(action).select(action.name, action.status, action.creation)
+	return query.where((action.conversation == conversation) & (action.kind == WHATSAPP)).run(as_dict=True)
 
 
 def _last_human_message(conversation: str):

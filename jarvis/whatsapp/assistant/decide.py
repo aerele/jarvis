@@ -17,6 +17,7 @@ from jarvis.chat.pending_actions._store import (
 	reseal_card,
 )
 from jarvis.whatsapp.assistant import card, chat, reply
+from jarvis.whatsapp.db import committed
 
 
 def approve(name: str, text) -> dict:
@@ -45,8 +46,8 @@ def on_settled(conversation: str | None, items: list[dict]) -> None:
 	for item in items:
 		if not claim_settled([item["name"]]):
 			continue
-		message, text = _queue_reply(item) if item["status"] == EXECUTED else (None, "")
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- on record before WhatsApp is called
+		with committed():  # on record before WhatsApp is called
+			message, text = _queue_reply(item) if item["status"] == EXECUTED else (None, "")
 		_tell_agent(conversation, item)
 		if message:
 			reply.deliver(message, text)
