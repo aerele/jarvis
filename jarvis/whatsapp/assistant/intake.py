@@ -147,14 +147,13 @@ def _handle(number: str, user: str, request: list) -> None:
 	if frappe.cache().get_value(_rest_key(request)):
 		return  # it failed a moment ago, and only other people's messages brought us here
 	if _over_limit(user):
-		_ignore(request)
-		return _tell_over_limit(user)
+		return _refuse_over_limit(number, user, request)
 	conversation, reason = _start(user, texts, _open_chat(number, user, texts))
 	if conversation:
 		if others:
 			_text_only(conversation, others)
 	elif reason:
-		_retry_or_give_up(user, request, reason)
+		_retry_or_give_up(number, user, request, reason)
 
 
 def _open_chat(number: str, user: str, rows: list) -> str | None:
@@ -391,11 +390,15 @@ def _over_limit(user: str) -> bool:
 	return started >= MAX_REQUESTS_PER_HOUR
 
 
-def _tell_over_limit(user: str) -> None:
+def _refuse_over_limit(number: str, user: str, request: list) -> None:
+	from jarvis.whatsapp.assistant import notices
+
 	key = f"jarvis:whatsapp:assistant_limit:{user}"
 	if frappe.cache().get_value(key):
-		return
+		return _ignore(request)
 	frappe.cache().set_value(key, 1, expires_in_sec=3600)
+	notices.over_limit(number, user, request)
+	_ignore(request)
 	chat.notify(
 		user,
 		"Too many WhatsApp requests",
@@ -408,14 +411,17 @@ def _rest_key(request: list) -> str:
 	return f"jarvis:whatsapp:assistant_rest:{request[0].name}"
 
 
-def _retry_or_give_up(user: str, request: list, reason: str) -> None:
+def _retry_or_give_up(number: str, user: str, request: list, reason: str) -> None:
 	"""The messages stay New, so the next minute tries again, a few times. Not sooner: every
 	message to the site looks at all who wait, and a busy minute would use up the tries."""
+	from jarvis.whatsapp.assistant import notices
+
 	key = f"jarvis:whatsapp:assistant_attempts:{request[0].name}"
 	attempts = cint(frappe.cache().get_value(key)) + 1
 	if attempts < MAX_ATTEMPTS:
 		frappe.cache().set_value(key, attempts, expires_in_sec=86400)
 		frappe.cache().set_value(_rest_key(request), 1, expires_in_sec=RETRY_EVERY_S)
 		return
+	notices.not_started(number, user, request)
 	_ignore(request)
 	chat.notify(user, "WhatsApp request not started", f"{reason} Nothing was saved or sent. Send it again.")
