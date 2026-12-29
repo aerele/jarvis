@@ -8,6 +8,8 @@ Other work belongs in another chat.
 import frappe
 from frappe.utils import cint, escape_html
 
+from jarvis.whatsapp.db import committed
+
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
 SESSION = "Jarvis Chat Session"
@@ -38,18 +40,17 @@ def create(owner: str, title: str) -> str:
 	never exists without its limits. Commits."""
 	from jarvis._session import impersonate
 
-	with impersonate(owner):
+	with committed(), impersonate(owner):  # saved here: the send opens its own transaction
 		doc = frappe.get_doc({"doctype": CONV, "title": title[:140], "status": "Active", FLAG: 1})
 		doc.flags.jarvis_server_write = True
 		doc.insert()
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the send opens its own transaction
 	return doc.name
 
 
 def drop(conversation: str) -> None:
 	"""Remove a chat that never got its first message, so retries leave none behind. Commits."""
-	frappe.delete_doc(CONV, conversation, force=True, ignore_permissions=True)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- a job, nothing else is pending
+	with committed():
+		frappe.delete_doc(CONV, conversation, force=True, ignore_permissions=True)
 
 
 def note(conversation: str | None, text: str) -> None:
