@@ -79,6 +79,52 @@ describe("day hover popup", () => {
 		expect(getList).toHaveBeenCalledTimes(reads * 2);
 	});
 
+	it("reads a day again while its outstanding amounts are not ready", async () => {
+		const getList = vi
+			.spyOn(api, "getList")
+			.mockResolvedValue(list({ open_state: "preparing" }));
+		await hover(busy);
+		const reads = getList.mock.calls.length;
+		getList.mockResolvedValue(list({ open_state: "ready" }));
+		await hover(busy);
+		await hover(busy);
+		expect(getList).toHaveBeenCalledTimes(reads * 2);
+	});
+
+	it("closes when the page scrolls, the window resizes or the figures change", async () => {
+		vi.spyOn(api, "getList").mockResolvedValue(list());
+		await hover(busy);
+		popup().dispatchEvent(new Event("scroll"));
+		await flushPromises();
+		expect(popup()).not.toBeNull();
+		const closers = [
+			() => document.dispatchEvent(new Event("scroll")),
+			() => window.dispatchEvent(new Event("resize")),
+			() => wrapper.setProps({ books: [{ ...book }] }),
+		];
+		for (const closeIt of closers) {
+			await hover(busy);
+			expect(popup()).not.toBeNull();
+			await closeIt();
+			await flushPromises();
+			expect(popup()).toBeNull();
+		}
+	});
+
+	it("goes below the day when neither side has room for it", async () => {
+		vi.spyOn(api, "getList").mockResolvedValue(list());
+		vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(340);
+		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(100);
+		vi.spyOn(cell(busy).element, "getBoundingClientRect").mockReturnValue({
+			left: 200,
+			right: window.innerWidth - 200,
+			top: 50,
+			bottom: 150,
+		});
+		await hover(busy);
+		expect(popup().style.top).toBe("158px");
+	});
+
 	it("says how many invoices are left out", async () => {
 		const { rows } = list().data;
 		vi.spyOn(api, "getList").mockResolvedValue(list({ rows: rows.slice(0, 1), total: 9 }));
@@ -127,7 +173,8 @@ describe("day hover popup", () => {
 		await cell(busy).trigger("pointerleave");
 		vi.advanceTimersByTime(500);
 		const empty = book.days.find((day) => !day.payable?.count && !day.receivable?.count);
-		if (empty) await hover(empty.date);
+		expect(empty).toBeDefined();
+		await hover(empty.date);
 		await flushPromises();
 		expect(popup()).toBeNull();
 		expect(getList).not.toHaveBeenCalled();

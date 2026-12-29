@@ -45,11 +45,7 @@
 			<span
 				class="pcal2-tile-net"
 				:data-balance="polarity"
-				:title="
-					previewed
-						? undefined
-						: __('Receive {0} − Pay {0} · {1}', [basisTitle(basis), basisTax(basis)])
-				"
+				:title="__('Receive {0} − Pay {0} · {1}', [basisTitle(basis), basisTax(basis)])"
 			>
 				<span class="pcal2-tile-net-label">{{ __("Net") }}</span>
 				<span class="pcal2-tile-amount">{{ net }}</span>
