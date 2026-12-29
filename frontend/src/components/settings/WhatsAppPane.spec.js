@@ -49,7 +49,7 @@ vi.mock("frappe-ui", () => {
 			template:
 				"<div v-if='modelValue' class='dialog'><b class='dialog-title'>{{ options?.title }}</b><slot name='body-content' /><slot name='actions' /></div>",
 		},
-		toast: { success: vi.fn(), error: vi.fn() },
+		toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 	};
 });
 vi.mock("@/components/JvSpinner.vue", () => ({ default: { template: "<i />" } }));
@@ -60,6 +60,9 @@ vi.mock("@/components/settings/SettingsPane.vue", () => ({
 	},
 }));
 
+vi.mock("@/components/settings/WhatsAppAssistant.vue", () => ({
+	default: { name: "WhatsAppAssistant", template: "<i class='assistant' />" },
+}));
 vi.mock("@/components/settings/WhatsAppTemplateDialog.vue", () => ({
 	default: {
 		name: "WhatsAppTemplateDialog",
@@ -102,7 +105,7 @@ describe("WhatsAppPane", () => {
 			"open",
 			vi.fn(() => popup)
 		);
-		toast.error.mockReset();
+		Object.values(toast).forEach((fn) => fn.mockReset());
 		Object.values(api).forEach((fn) => fn.mockReset());
 	});
 	afterEach(() => {
@@ -116,6 +119,16 @@ describe("WhatsAppPane", () => {
 		await flushPromises();
 		expect(wrapper.text()).toContain("isn't set up");
 		expect(button(wrapper, "Connect WhatsApp").exists()).toBe(false);
+		expect(wrapper.find(".assistant").exists()).toBe(false);
+	});
+
+	it("keeps the assistant's people in reach when the server cannot be asked for the status", async () => {
+		api.whatsappStatus.mockRejectedValue(new Error("down"));
+		const wrapper = mount(WhatsAppPane);
+		expect(wrapper.find(".assistant").exists()).toBe(true);
+		await flushPromises();
+		expect(wrapper.text()).toContain("Could not load WhatsApp.");
+		expect(wrapper.find(".assistant").exists()).toBe(true);
 	});
 
 	it("opens the connect window, then shows the number once setup finishes", async () => {
@@ -153,6 +166,70 @@ describe("WhatsAppPane", () => {
 		await flushPromises();
 		expect(button(wrapper, "Retry setup").exists()).toBe(true);
 		expect(wrapper.text()).toContain("two-step verification");
+	});
+
+	const syncing = (over = {}) => ({
+		...idle,
+		accounts: [
+			{
+				phone_number_id: "1",
+				status: "Sync Pending",
+				is_on_biz_app: 1,
+				sync_deadline: 1798095774,
+				...over,
+			},
+		],
+	});
+
+	it("shows a syncing number as in progress, and says when a retry is too early", async () => {
+		api.whatsappStatus.mockResolvedValue(syncing());
+		api.whatsappRetrySetup.mockResolvedValue({
+			status: "Sync Pending",
+			pending: true,
+			message: "Jarvis finishes it by itself.",
+		});
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		const badge = wrapper.find('[data-label="Finishing setup"]');
+		expect(badge.exists()).toBe(true);
+		expect(wrapper.text()).toContain("This finishes by itself.");
+		expect(wrapper.text()).toContain("It must be done by");
+		expect(button(wrapper, "Connect again").exists()).toBe(false);
+		await button(wrapper, "Retry setup").trigger("click");
+		await flushPromises();
+		expect(toast.info).toHaveBeenCalledWith("Jarvis finishes it by itself.");
+		expect(toast.error).not.toHaveBeenCalled();
+		expect(toast.success).not.toHaveBeenCalled();
+	});
+
+	it("keeps watching a sync that only has a warning, until it is active", async () => {
+		api.whatsappStatus
+			.mockResolvedValueOnce(idle)
+			.mockResolvedValueOnce(syncing({ last_error: "Jarvis keeps trying." }))
+			.mockResolvedValue(active);
+		api.whatsappConnect.mockResolvedValue({ connect_url: "https://admin.example/c" });
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		await button(wrapper, "Connect WhatsApp").trigger("click");
+		await flushPromises();
+		await vi.advanceTimersByTimeAsync(3100);
+		await flushPromises();
+		expect(wrapper.text()).toContain("Jarvis keeps trying.");
+		expect(wrapper.text()).not.toContain("Waiting for you");
+		await vi.advanceTimersByTimeAsync(3100);
+		await flushPromises();
+		expect(wrapper.text()).toContain("+91 99999 00000");
+	});
+
+	it("shows the steps for a failed number and offers Connect again", async () => {
+		api.whatsappStatus.mockResolvedValue(
+			syncing({ status: "Failed", last_error: "Remove Jarvis on the phone, then connect." })
+		);
+		const wrapper = mount(WhatsAppPane);
+		await flushPromises();
+		expect(wrapper.text()).toContain("Remove Jarvis on the phone");
+		expect(button(wrapper, "Connect again").exists()).toBe(true);
+		expect(button(wrapper, "Retry setup").exists()).toBe(false);
 	});
 
 	it("offers a test send only for approved templates, and shows why one was rejected", async () => {

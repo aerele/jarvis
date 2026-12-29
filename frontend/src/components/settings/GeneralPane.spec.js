@@ -74,6 +74,9 @@ vi.mock("@/api", () => ({
 	clearChatHistory: vi.fn(() => Promise.resolve({ ok: true, deleted: 2 })),
 }));
 
+// It asks the server on its own and has its own spec.
+vi.mock("@/components/settings/MyWhatsApp.vue", () => ({ default: { template: "<i />" } }));
+
 vi.mock("@/holidayTouch", () => ({ holidayTouch: { setShown: vi.fn() } }));
 
 import * as api from "@/api";

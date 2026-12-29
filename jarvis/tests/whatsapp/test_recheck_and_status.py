@@ -165,6 +165,15 @@ class TestStatusCron(IntegrationTestCase):
 		row = self._settings()
 		self.assertEqual((int(row.connected), row.connect_pending_since), (1, None))
 
+	def test_a_long_sync_with_a_warning_is_watched_until_it_is_active(self):
+		started = add_to_date(now_datetime(), hours=-24, minutes=-5)
+		frappe.db.set_single_value(SETTINGS_DT, "connect_pending_since", started)
+		self._run(accounts=[{"status": "Sync Pending", "last_error": "Keep the phone on."}])
+		row = self._settings()
+		self.assertEqual((int(row.connected), bool(row.connect_pending_since)), (0, True))
+		self._run(accounts=[{"status": "Active"}]).assert_called_once()
+		self.assertEqual(int(self._settings().connected), 1)
+
 	def test_a_number_meta_disconnected_turns_connected_off(self):
 		old = add_to_date(now_datetime(), minutes=-(sync.STATUS_EVERY_MIN + 1))
 		frappe.db.set_single_value(SETTINGS_DT, {"connected": 1, "status_checked_at": old})

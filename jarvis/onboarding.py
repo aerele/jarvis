@@ -2459,6 +2459,7 @@ _WIPE_DOCTYPES = (
 	"Jarvis Chat Session",
 	"Jarvis Pending Action Waiter",
 	"Jarvis Pending Action",
+	"Jarvis WhatsApp Inbound",
 	"Jarvis Conversation",
 	"Jarvis Voice Note",
 	# skills
