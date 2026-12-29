@@ -177,6 +177,20 @@ class TestSenders(AssistantCase):
 		user.save(ignore_permissions=True)
 		self.assertFalse(senders.is_linkable(RAVI))
 		self.assertEqual(senders.allowed_numbers(), [])
+		self.assertFalse(self._as(BOSS, assistant_api.get_assistant)["senders"][0]["can_use"])
+
+	def test_the_list_asks_once_for_everyone_and_agrees_with_the_single_check(self):
+		make_user(MEENA, "Sales User")
+		people = {RAVI, MEENA, BOSS, "Administrator", "Guest", "nobody@example.com"}
+		self.assertEqual(senders.linkable(people), {u for u in people if senders.is_linkable(u)})
+		self.assertEqual(senders.linkable(set()), set())
+		make_sender(RAVI_NUMBER, RAVI)
+		make_sender("919999900002", BOSS)
+		self.addCleanup(frappe.db.delete, USER_DT, {"name": "919999900002"})
+		with patch.object(senders, "is_linkable") as one_by_one:
+			state = self._as(BOSS, assistant_api.get_assistant)
+		one_by_one.assert_not_called()
+		self.assertEqual([s["can_use"] for s in state["senders"]], [True, True])
 
 	def test_only_a_real_jarvis_user_can_be_linked(self):
 		make_user(MEENA, "Sales User")

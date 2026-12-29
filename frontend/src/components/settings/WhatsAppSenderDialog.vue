@@ -14,7 +14,10 @@
 					type="text"
 					label="WhatsApp number"
 					placeholder="+91 99999 00000"
-					description="The number they write from, with its country code."
+					:description="
+						otherFormHint(number) ||
+						'The number they write from, with its country code.'
+					"
 				/>
 				<div class="flex flex-col gap-1.5">
 					<span id="wa-sender-user" class="text-xs text-ink-gray-5">Person</span>
@@ -63,7 +66,7 @@ import { Button, Combobox, Dialog, FormControl, toast } from "frappe-ui";
 import { whatsappAddSender, whatsappSearchUsers, whatsappSetSenderUser } from "@/api";
 import { useLinkSearch } from "@/composables/useLinkSearch";
 import { errHtml } from "@/lib/errors";
-import { displayNumber } from "./whatsappAssistant";
+import { displayNumber, otherFormHint } from "./whatsappAssistant";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
