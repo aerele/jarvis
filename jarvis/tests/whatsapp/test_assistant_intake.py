@@ -1,5 +1,6 @@
 """From stored messages to one chat."""
 
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import frappe
@@ -23,8 +24,10 @@ from jarvis.whatsapp.assistant import chat, intake, prompt, reply
 class IntakeCase(AssistantCase):
 	def setUp(self):
 		super().setUp()
-		queue.started(intake._mark(NUMBER))
-		self.addCleanup(queue.started, intake._mark(NUMBER))
+		for mark in (intake._mark(NUMBER), intake._WAIT):
+			queue.started(mark)
+			self.addCleanup(queue.started, mark)
+		frappe.cache().delete_value(intake._since_key(NUMBER))
 		for target in (
 			patch.object(intake, "SETTLE_S", 0),
 			patch.object(sync, "pull", return_value=0),
@@ -102,11 +105,58 @@ class TestRequest(IntakeCase):
 		):
 			intake.handle_sender(NUMBER)
 			self.assertEqual((self.chats(), self.state(name)), ([], "New"))
+			slept.assert_not_called()
+			self.assertEqual(self._queued(again), ["wait_for_quiet"])
+			intake.wait_for_quiet()
 			slept.assert_called_once_with(intake.STEP_S)
-			self.assertEqual(again.call_args.kwargs["number"], NUMBER)
+			self.assertEqual(self._queued(again), ["wait_for_quiet"] * 2)
 			with patch.object(intake, "MAX_WAIT_S", 0):
+				intake.wait_for_quiet()
+				self.assertEqual(self._queued(again)[2:], ["handle_sender"])
 				intake.handle_sender(NUMBER)
 		self.assertEqual(self.state(name), "Handled")
+
+	def _queued(self, enqueue) -> list[str]:
+		return [c.args[0].rsplit(".", 1)[1] for c in enqueue.call_args_list]
+
+	def test_the_whole_site_has_one_wait(self):
+		"""However many people write, one job waits, and it ends when nobody writes."""
+		self.addCleanup(queue.started, intake._WAIT)
+		with (
+			patch.object(intake, "_unsettled", return_value=["1", "2", "3"]) as writing,
+			patch.object(intake, "_left_s", side_effect=lambda n: {"1": 0, "2": 5, "3": 9}[n]),
+			# Someone else starts to write while the job sleeps.
+			patch.object(intake.time, "sleep", side_effect=lambda _: intake._queue_wait()) as slept,
+			patch("frappe.enqueue") as again,
+		):
+			for _ in range(3):
+				intake._queue_wait()
+			self.assertEqual(self._queued(again), ["wait_for_quiet"])
+			intake.wait_for_quiet()
+			slept.assert_called_once()
+			self.assertEqual(self._queued(again)[1:], ["handle_sender", "wait_for_quiet"])
+			writing.return_value = []
+			intake.wait_for_quiet()
+			self.assertEqual((slept.call_count, again.call_count), (1, 3))
+		queue.started(intake._mark("1"))
+
+	def test_a_look_that_finds_another_job_at_work_comes_back(self):
+		name = self.store()
+		busy = patch.object(intake, "redis_lock", side_effect=lambda *a, **k: nullcontext(False))
+		with busy, patch("frappe.enqueue") as again:
+			intake.handle_sender(NUMBER)
+			intake.wait_for_quiet()
+		self.assertEqual(self._queued(again), ["wait_for_quiet", "handle_sender"])
+		self.assertEqual(self.state(name), "New")
+
+	def test_a_message_without_a_request_keeps_nobody_waiting(self):
+		"""It stays New for 15 minutes in case a request follows."""
+		name = self.store("see you at five")
+		with patch.object(intake.time, "sleep") as slept, patch("frappe.enqueue") as again:
+			intake.handle_sender(NUMBER)
+			self.assertEqual(self.state(name), "New")
+			intake.wait_for_quiet()
+		self.assertEqual((slept.call_count, again.call_count), (0, 0))
 
 	def test_a_message_that_arrives_while_a_job_runs_gets_its_own_job(self):
 		self.store()
