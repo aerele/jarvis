@@ -58,8 +58,10 @@ def cache_get(key: str):
 	try:
 		try:
 			return frappe.cache.get_value(key, use_local_cache=False)
-		except TypeError:  # Frappe 15 has no such argument
-			return frappe.cache.get_value(key)
+		except TypeError:
+			# Frappe 15 has no such argument. expires=True: a miss is otherwise kept in the
+			# request's local cache and hides the value stored after it.
+			return frappe.cache.get_value(key, expires=True)
 	except Exception:
 		warn("usage limits cache read failed")
 		return None
