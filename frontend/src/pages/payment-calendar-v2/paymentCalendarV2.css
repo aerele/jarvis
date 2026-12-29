@@ -295,11 +295,15 @@
 }
 
 /* ===== Figure colours ===== */
-.pcal-v2 :is(.pcal2-tile-balance, .pcal2-headline-card, .pcal2-headline-breakdown > div)[data-side="receivable"] {
+.pcal-v2
+	:is(.pcal2-tile-balance, .pcal2-headline-card, .pcal2-headline-breakdown
+		> div)[data-side="receivable"] {
 	--pcal2-amount-ink: var(--pc-in-ink);
 	--pcal2-label-ink: var(--pc-in-label);
 }
-.pcal-v2 :is(.pcal2-tile-balance, .pcal2-headline-card, .pcal2-headline-breakdown > div)[data-side="payable"] {
+.pcal-v2
+	:is(.pcal2-tile-balance, .pcal2-headline-card, .pcal2-headline-breakdown
+		> div)[data-side="payable"] {
 	--pcal2-amount-ink: var(--pc-out-ink);
 	--pcal2-label-ink: var(--pc-out-label);
 }
@@ -532,7 +536,12 @@
 	inset: 0 auto 0 0;
 	width: 40%;
 	pointer-events: none;
-	background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--pc-text-2) 6%, transparent), transparent);
+	background: linear-gradient(
+		90deg,
+		transparent,
+		color-mix(in srgb, var(--pc-text-2) 6%, transparent),
+		transparent
+	);
 	transform: translateX(-100%);
 	animation: pcal-v2-skeleton-wave 1.6s linear infinite;
 }
@@ -722,6 +731,82 @@
 	box-shadow: inset 0 0 0 2px var(--pc-focus);
 }
 
+/* the invoice popup of a hovered day */
+.pcal-v2 .pcal2-preview {
+	position: fixed;
+	z-index: 20;
+	width: 340px;
+	max-width: calc(100vw - 16px);
+	max-height: calc(100vh - 16px);
+	overflow: hidden;
+	padding: 12px;
+	border: 1px solid var(--pc-border);
+	border-radius: var(--pc-radius-preview);
+	background: var(--pc-card);
+	color: var(--pc-text);
+	box-shadow: var(--pc-shadow-preview);
+	font-size: var(--pc-fs-small);
+}
+.pcal-v2 .pcal2-preview-title {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+	font-size: var(--pc-fs-body);
+	font-weight: 600;
+}
+.pcal-v2 .pcal2-preview-title .pcal2-sub {
+	color: var(--pc-text-2);
+	font-size: var(--pc-fs-small);
+	font-weight: 400;
+}
+.pcal-v2 .pcal2-preview-side {
+	margin-top: 12px;
+	padding-top: 12px;
+	border-top: 1px solid var(--pc-border-soft);
+}
+.pcal-v2 .pcal2-preview-head,
+.pcal-v2 .pcal2-preview-totals {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+}
+.pcal-v2 .pcal2-preview-side[data-side="receivable"] .pcal2-preview-head {
+	color: var(--pc-in-ink);
+}
+.pcal-v2 .pcal2-preview-side[data-side="payable"] .pcal2-preview-head {
+	color: var(--pc-out-ink);
+}
+.pcal-v2 .pcal2-preview-totals,
+.pcal-v2 .pcal2-preview-note,
+.pcal-v2 .pcal2-preview li > span:not(.pcal2-preview-party) {
+	color: var(--pc-text-2);
+}
+.pcal-v2 .pcal2-preview li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	column-gap: 12px;
+	margin-top: 8px;
+}
+.pcal-v2 .pcal2-preview li > :nth-child(even) {
+	text-align: right;
+}
+.pcal-v2 .pcal2-preview-party,
+.pcal-v2 .pcal2-preview-voucher {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pcal-v2 .pcal2-preview-party {
+	font-weight: 500;
+}
+.pcal-v2 .pcal2-preview-note {
+	margin-top: 8px;
+}
+.pcal-v2 .pcal2-preview-loading .pcal2-sk {
+	display: block;
+	height: 32px;
+	margin-top: 8px;
+}
 .pcal-v2 .pcal2-day.pcal2-adj {
 	background: var(--pc-bg);
 	border-color: transparent;
