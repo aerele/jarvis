@@ -49,7 +49,7 @@ vi.mock("frappe-ui", () => {
 			template:
 				"<div v-if='modelValue' class='dialog'><b class='dialog-title'>{{ options?.title }}</b><slot name='body-content' /><slot name='actions' /></div>",
 		},
-		toast: { success: vi.fn(), error: vi.fn() },
+		toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 	};
 });
 vi.mock("@/components/JvSpinner.vue", () => ({ default: { template: "<i />" } }));
@@ -105,7 +105,7 @@ describe("WhatsAppPane", () => {
 			"open",
 			vi.fn(() => popup)
 		);
-		toast.error.mockReset();
+		Object.values(toast).forEach((fn) => fn.mockReset());
 		Object.values(api).forEach((fn) => fn.mockReset());
 	});
 	afterEach(() => {
@@ -183,7 +183,11 @@ describe("WhatsAppPane", () => {
 
 	it("shows a syncing number as in progress, and says when a retry is too early", async () => {
 		api.whatsappStatus.mockResolvedValue(syncing());
-		api.whatsappRetrySetup.mockRejectedValue({ messages: ["Jarvis finishes it by itself."] });
+		api.whatsappRetrySetup.mockResolvedValue({
+			status: "Sync Pending",
+			pending: true,
+			message: "Jarvis finishes it by itself.",
+		});
 		const wrapper = mount(WhatsAppPane);
 		await flushPromises();
 		const badge = wrapper.find('[data-label="Finishing setup"]');
@@ -193,7 +197,9 @@ describe("WhatsAppPane", () => {
 		expect(button(wrapper, "Connect again").exists()).toBe(false);
 		await button(wrapper, "Retry setup").trigger("click");
 		await flushPromises();
-		expect(toast.error).toHaveBeenCalledWith("Jarvis finishes it by itself.");
+		expect(toast.info).toHaveBeenCalledWith("Jarvis finishes it by itself.");
+		expect(toast.error).not.toHaveBeenCalled();
+		expect(toast.success).not.toHaveBeenCalled();
 	});
 
 	it("keeps watching a sync that only has a warning, until it is active", async () => {

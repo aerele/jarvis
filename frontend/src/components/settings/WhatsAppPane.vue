@@ -514,8 +514,9 @@ function stopPolling() {
 async function retry(account) {
 	busy.value = account.phone_number_id;
 	try {
-		await whatsappRetrySetup(account.phone_number_id);
-		toast.success("WhatsApp connected");
+		const result = await whatsappRetrySetup(account.phone_number_id);
+		if (result?.pending) toast.info(result.message);
+		else toast.success("WhatsApp connected");
 	} catch (e) {
 		// A toast, because the load below clears the pane's own error line.
 		toast.error(errHtml(e, "Setup did not finish."));

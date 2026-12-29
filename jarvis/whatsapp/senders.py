@@ -109,6 +109,22 @@ def is_linkable(user: str) -> bool:
 	return is_valid_unattended_owner(user) and has_jarvis_access(user)
 
 
+def linkable(users: set[str]) -> set[str]:
+	"""The ones of ``users`` that `is_linkable` accepts, in one query."""
+	if not users:
+		return set()
+	user, role = frappe.qb.DocType("User"), frappe.qb.DocType("Has Role")
+	rows = (
+		frappe.qb.from_(user)
+		.join(role)
+		.on((role.parent == user.name) & (role.parenttype == "User"))
+		.select(user.name)
+		.distinct()
+		.where(_may_use_jarvis(user, role) & user.name.isin(list(users)))
+	).run()
+	return {row[0] for row in rows}
+
+
 def search_linkable(query: str, limit: int = 20) -> list[dict]:
 	"""The same people `is_linkable` accepts, found by name or email."""
 	user, role = frappe.qb.DocType("User"), frappe.qb.DocType("Has Role")
