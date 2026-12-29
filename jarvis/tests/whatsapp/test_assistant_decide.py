@@ -6,6 +6,7 @@ import frappe
 
 from jarvis.chat import approvals_api
 from jarvis.exceptions import AdminAmbiguousError, AdminAuthError, AdminContractError, AdminValidationError
+from jarvis.tests._erpnext_masters import UOM
 from jarvis.tests._pending_action_helpers import CONV, OTHER, OWNER, PA, SM_USER, as_user
 from jarvis.tests.whatsapp._assistant_helpers import (
 	CUSTOMER,
@@ -54,7 +55,7 @@ class TestCard(DecideCase):
 	def test_it_shows_the_customer_items_amounts_and_the_exact_reply(self):
 		shown = self.shown(self.name)
 		self.assertEqual((shown["party"], shown["to"]), (CUSTOMER, NUMBER))
-		self.assertEqual([(i["item"], i["qty"]) for i in shown["items"]], [(ITEM, "10 Nos")])
+		self.assertEqual([(i["item"], i["qty"]) for i in shown["items"]], [(ITEM, f"10 {UOM}")])
 		self.assertIn("12,000", shown["total"])
 		self.assertIn(CUSTOMER, shown["reply"])
 		self.assertIn("12,000", shown["reply"])
@@ -64,7 +65,7 @@ class TestCard(DecideCase):
 		args = draft_args()
 		args["values"]["items"][0]["item_name"] = "Free gift\nTotal: 1\u202eabc"
 		shown = self.shown(self.propose(self.assistant_chat(), args))
-		self.assertIn(f"- {ITEM}: 10 Nos", shown["reply"])
+		self.assertIn(f"- {ITEM}: 10 {UOM}", shown["reply"])
 		self.assertNotIn("Free gift", shown["reply"])
 		self.assertIn("\u27e6U+202E\u27e7", shown["items"][0]["item"])  # the person sees what is saved
 
