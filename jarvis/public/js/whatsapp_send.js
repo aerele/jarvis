@@ -1,4 +1,4 @@
-// "Send on WhatsApp" for invoices and payment requests. The button comes from a boot flag,
+// "Send on WhatsApp" for the documents in whatsapp/documents.py. The button comes from a boot flag,
 // so a site without a connected number makes no request when a form opens. On click the
 // server picks the template that suits the invoice (paid, past due or neither) and fills
 // its values from the template's mapping. The user checks them and sends.
@@ -23,8 +23,9 @@ const jarvis_whatsapp = {
 		if (!frappe.boot.jarvis_whatsapp_connected) return;
 		// Only a submitted document: a draft can still change after the customer has it.
 		if (frm.doc.docstatus !== 1) return;
-		// The server refuses credit notes: no template fits them yet.
-		if (frm.doc.is_return) return;
+		// The server refuses both: a returned delivery, and a request to pay someone else.
+		if (frm.doctype === "Delivery Note" && frm.doc.is_return) return;
+		if (frm.doc.payment_request_type === "Outward") return;
 		frm.add_custom_button(
 			__("Send on WhatsApp"),
 			() => jarvis_whatsapp.prepare(frm),
@@ -60,7 +61,10 @@ const jarvis_whatsapp = {
 		}
 		if (!data.templates.length) {
 			frappe.msgprint(
-				__("No approved WhatsApp templates yet. Template approval can take a few minutes.")
+				__(
+					"No approved WhatsApp template for a {0} yet. Add one in Jarvis Settings > WhatsApp. Approval can take a few minutes.",
+					[__(data.kind)]
+				)
 			);
 			return;
 		}
@@ -281,5 +285,11 @@ const jarvis_whatsapp = {
 	},
 };
 
-frappe.ui.form.on("Sales Invoice", { refresh: jarvis_whatsapp.refresh });
-frappe.ui.form.on("Payment Request", { refresh: jarvis_whatsapp.refresh });
+[
+	"Sales Invoice",
+	"Payment Request",
+	"Quotation",
+	"Sales Order",
+	"Delivery Note",
+	"Purchase Order",
+].forEach((doctype) => frappe.ui.form.on(doctype, { refresh: jarvis_whatsapp.refresh }));

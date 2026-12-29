@@ -3,7 +3,7 @@
 		<template #body-content>
 			<div class="jv-scroll-overlay flex max-h-[60vh] flex-col gap-4 overflow-y-auto pr-2">
 				<p class="text-p-sm text-ink-gray-6">
-					Choose what fills each value. "Send on WhatsApp" on an invoice then fills them
+					Choose what fills each value. "Send on WhatsApp" on a document then fills them
 					by itself.
 				</p>
 				<p
@@ -14,7 +14,7 @@
 				<FormControl
 					v-model="useFor"
 					type="select"
-					label="Offer it first for"
+					label="Use it for"
 					:options="PURPOSES"
 				/>
 				<FormControl
@@ -47,20 +47,13 @@
 </template>
 
 <script setup>
-// Map each {{n}} of a template to an invoice fact once. Jarvis guesses the mapping when the
+// Map each {{n}} of a template to a document fact once. Jarvis guesses the mapping when the
 // template syncs; this is where a wrong guess is corrected.
 import { computed, ref, watch } from "vue";
 import { Button, Dialog, FormControl, toast } from "frappe-ui";
 import { whatsappSetTemplateMapping } from "@/api";
 import { errHtml } from "@/lib/errors";
-import { bodyText, slotCount } from "./whatsappTemplates";
-
-const PURPOSES = [
-	{ label: "Any invoice", value: "" },
-	{ label: "Unpaid invoices", value: "Invoice" },
-	{ label: "Past due invoices", value: "Reminder" },
-	{ label: "Paid invoices", value: "Receipt" },
-];
+import { PURPOSES, bodyText, slotCount } from "./whatsappTemplates";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -71,7 +64,6 @@ const emit = defineEmits(["update:modelValue", "saved"]);
 
 const show = computed({ get: () => props.modelValue, set: (v) => emit("update:modelValue", v) });
 const body = computed(() => (props.template ? bodyText(props.template) : ""));
-const factOptions = computed(() => [{ label: "Choose…", value: "" }, ...props.facts]);
 // Meta keeps the example values a template was approved with.
 const examples = computed(() => {
 	const component = (props.template?.components || []).find((c) => c.type === "BODY") || {};
@@ -79,6 +71,9 @@ const examples = computed(() => {
 });
 const useFor = ref("");
 const fills = ref([]);
+// Only what a document of this kind has: a quotation has no due date.
+const known = computed(() => props.facts.filter((f) => f.purposes.includes(useFor.value)));
+const factOptions = computed(() => [{ label: "Choose…", value: "" }, ...known.value]);
 const saving = ref(false);
 const complete = computed(() => fills.value.every(Boolean));
 
@@ -93,6 +88,12 @@ watch(
 	},
 	{ immediate: true }
 );
+
+// A value the new kind of document does not have must be chosen again.
+watch(useFor, () => {
+	const values = known.value.map((f) => f.value);
+	fills.value = fills.value.map((v) => (values.includes(v) ? v : ""));
+});
 
 async function save() {
 	saving.value = true;

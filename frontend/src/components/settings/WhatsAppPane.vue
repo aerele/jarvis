@@ -1,7 +1,7 @@
 <template>
 	<SettingsPane
 		title="WhatsApp"
-		description="Send invoices and payment reminders to customers, and let your team ask Jarvis for work, on WhatsApp."
+		description="Send invoices, quotations and orders to customers, and let your team ask Jarvis for work, on WhatsApp."
 		:error="error"
 	>
 		<div v-if="loading && !loaded" class="grid place-items-center py-10">
@@ -41,7 +41,7 @@
 				>
 					<FeatherIcon name="phone" class="size-5 text-ink-gray-4" />
 					<div class="max-w-sm text-xs text-ink-gray-5">
-						Connect your business number to send invoices, and to let your team ask
+						Connect your business number to send documents, and to let your team ask
 						Jarvis on WhatsApp.
 					</div>
 					<Button
@@ -319,7 +319,7 @@ import WhatsAppConnectDialog from "@/components/settings/WhatsAppConnectDialog.v
 import WhatsAppTemplateDialog from "@/components/settings/WhatsAppTemplateDialog.vue";
 import WhatsAppTestDialog from "@/components/settings/WhatsAppTestDialog.vue";
 import WhatsAppMappingDialog from "@/components/settings/WhatsAppMappingDialog.vue";
-import { keyOf, statusTheme } from "@/components/settings/whatsappTemplates";
+import { keyOf, purposeLine, statusTheme } from "@/components/settings/whatsappTemplates";
 import {
 	whatsappConnect,
 	whatsappDeleteTemplate,
@@ -411,12 +411,12 @@ function accountLine(account) {
 // One muted line under a template: what it is for, and whether it can fill itself.
 function templateLine(t) {
 	const parts = [pretty(t.category), t.language];
-	if (t.use_for) parts.push(FOR_LABEL[t.use_for]);
+	if (t.use_for) parts.push(purposeLine(t.use_for));
 	if (!t.ready) parts.push("Values not set");
 	return parts.join(" · ");
 }
 
-// A document header means the invoice PDF goes with the message.
+// A document header means the document's PDF goes with the message.
 const hasDocument = (t) =>
 	(t.components || []).some((c) => c.type === "HEADER" && c.format === "DOCUMENT");
 
@@ -432,11 +432,6 @@ const TEMPLATE_STATUS = {
 	PAUSED: "Paused",
 	DISABLED: "Disabled",
 	IN_APPEAL: "In appeal",
-};
-const FOR_LABEL = {
-	Invoice: "For unpaid invoices",
-	Reminder: "For past due invoices",
-	Receipt: "For paid invoices",
 };
 const templateStatus = (s) => TEMPLATE_STATUS[s] || pretty(s);
 const needsReconnect = (s) => s === "Token Invalid" || s === "Disconnected" || s === "Failed";
