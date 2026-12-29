@@ -84,6 +84,7 @@ from jarvis.tools import _expr
 from jarvis.tools._doctype_name import canonical_doctype
 from jarvis.tools._export import masking
 from jarvis.tools._secret_guard import refuse_secret_doctype, refuse_secret_fields
+from jarvis.tools.get_list import EMPTY_NOTE
 
 # Row guard: refuse a result over this size unless the caller passes
 # ``confirm_large=True``. Mirrors the run_query guard so the agent's
@@ -162,7 +163,8 @@ def query(spec: dict, confirm_large: bool = False) -> dict:
 	"""Execute a structured query spec and return rows + the resolved SQL.
 
 	Returns ``{"sql": "<resolved SQL>", "rows": [...]}``. The SQL is
-	included for operator triage / debugging (mirrors run_query).
+	included for operator triage / debugging (mirrors run_query). An answer
+	with no rows also carries ``note``, so it is not read as a refusal.
 
 	Pipeline:
 
@@ -195,7 +197,10 @@ def query(spec: dict, confirm_large: bool = False) -> dict:
 		ResultTooLargeError: result exceeds ``ROW_GUARD`` and
 			``confirm_large`` is False.
 	"""
-	return _execute_query(spec, confirm_large=confirm_large, model_output=True).result
+	result = _execute_query(spec, confirm_large=confirm_large, model_output=True).result
+	if not result["rows"] and not spec.get("offset"):
+		result.setdefault("note", EMPTY_NOTE)
+	return result
 
 
 def query_with_completeness(spec: dict, confirm_large: bool = False) -> tuple[dict, bool]:
