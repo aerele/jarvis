@@ -27,7 +27,8 @@ NO_NAME_MIN = 10
 SETTLE_S = 10
 MAX_WAIT_S = 30
 LOCK_WAIT_S = 5
-STEP_S = 2  # the longest a worker is held just to wait
+STEP_S = 1  # the longest a worker is held just to wait
+_WAIT = "wait"
 MAX_REQUESTS_PER_HOUR = 30
 MAX_ATTEMPTS = 5
 _MAX_ROWS = 200
@@ -43,20 +44,39 @@ def queue_waiting() -> None:
 
 def handle_sender(number: str) -> None:
 	"""One look. Chat runs on the same workers, so a sender who is still writing is not waited
-	for here: the job goes to the back of the queue and looks again."""
+	for here: ``wait_for_quiet`` does that for the whole site."""
 	queue.started(_mark(number))
 	with redis_lock(_lock_name(number), timeout_s=240, blocking_timeout_s=LOCK_WAIT_S) as got:
 		ready = got and _settled(number)
 		if ready:
 			_handle_all(number)
 	if not ready:
-		time.sleep(_step_s(number) if got else STEP_S)
-		_queue(number)
+		_since(number)  # another job held the lock, and its look ended the wait
+		_queue_wait()
 
 
-def _step_s(number: str) -> float:
-	"""Only what is left of the quiet time: the look after it is the one that handles."""
-	return min(STEP_S, max(0.2, SETTLE_S - _quiet_s(number)))
+def wait_for_quiet() -> None:
+	"""One wait for all senders of the site. With a wait each, ten people who write at the same
+	time held every worker, and chat waited behind them."""
+	left = [_left_s(n) for n in _unsettled()]
+	if left:
+		time.sleep(min(STEP_S, max(0.2, min(left))))
+	# Given back after the sleep, or a second wait could start beside this one and never end
+	# before it. The look below still sees whoever was turned away meanwhile.
+	queue.started(_WAIT)
+	frappe.db.rollback()  # see what was stored during the sleep
+	still_writing = False
+	for number in _unsettled():
+		if _left_s(number) > 0:
+			still_writing = True
+		else:
+			_queue(number)
+	if still_writing:
+		_queue_wait()
+
+
+def _queue_wait() -> None:
+	queue.enqueue_once(_WAIT, "jarvis.whatsapp.assistant.intake.wait_for_quiet", queue="short")
 
 
 def _queue(number: str) -> None:
@@ -217,12 +237,7 @@ def _title(rows: list) -> str:
 def _settled(number: str) -> bool:
 	"""True once the sender has been quiet for SETTLE_S and admin holds nothing newer, or after
 	MAX_WAIT_S in all."""
-	key = f"jarvis:whatsapp:assistant_since:{number}"
-	since = frappe.cache().get_value(key)
-	if not since:
-		since = time.time()
-		frappe.cache().set_value(key, since, expires_in_sec=2 * MAX_WAIT_S)
-	late = time.time() - since >= MAX_WAIT_S
+	late = time.time() - _since(number) >= MAX_WAIT_S
 	if not late and _quiet_s(number) < SETTLE_S:
 		return False
 	before = _newest_name(number)
@@ -230,8 +245,31 @@ def _settled(number: str) -> bool:
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows stored since
 	if not late and _newest_name(number) != before:
 		return False
-	frappe.cache().delete_value(key)
+	frappe.cache().delete_value(_since_key(number))
 	return True
+
+
+def _since(number: str) -> float:
+	"""When the first look at this sender's messages was. Set until they are settled."""
+	since = frappe.cache().get_value(_since_key(number))
+	if not since:
+		since = time.time()
+		frappe.cache().set_value(_since_key(number), since, expires_in_sec=2 * MAX_WAIT_S)
+	return since
+
+
+def _since_key(number: str) -> str:
+	return f"jarvis:whatsapp:assistant_since:{number}"
+
+
+def _unsettled() -> list[str]:
+	"""Not everyone with New messages: one without a request can stay New for 15 minutes."""
+	return [n for n in _waiting_senders() if frappe.cache().get_value(_since_key(n))]
+
+
+def _left_s(number: str) -> float:
+	"""Seconds until the next look at this sender can handle their messages."""
+	return min(SETTLE_S - _quiet_s(number), MAX_WAIT_S - (time.time() - _since(number)))
 
 
 def _quiet_s(number: str) -> float:
