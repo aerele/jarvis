@@ -148,6 +148,23 @@ class TestSync(IntegrationTestCase):
 		self.assertEqual(frappe.db.get_single_value(SETTINGS_DT, "cursor"), 0)
 		self.assertIn("bug", frappe.db.get_single_value(SETTINGS_DT, "last_error"))
 
+	def test_the_template_list_is_fetched_before_a_row_is_written(self):
+		name = _message()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the pull commits its page
+		seen = []
+
+		def listed(method, **kwargs):
+			seen.append((method, kwargs["timeout_s"], frappe.db.get_value(MESSAGE_DT, name, "status")))
+			row = {"name": "made_in_meta", "language": "en", "status": "APPROVED", "components": []}
+			return {"templates": [row]}
+
+		page = {"items": [_status("wamid.1", "read", 1), _UNKNOWN_TEMPLATE], "next_seq": 2}
+		with patch("jarvis.whatsapp.client._call", side_effect=listed):
+			self.assertEqual(self._pull(page), [2])
+		self.assertEqual(seen, [("list_templates", 45, "Sent")])
+		self.assertEqual(frappe.db.get_value(MESSAGE_DT, name, "status"), "Read")
+		self.assertTrue(frappe.db.exists(TEMPLATE_DT, "made_in_meta:en"))
+
 	def test_a_malformed_event_is_skipped_and_the_page_still_moves_on(self):
 		name = _message()
 		broken = [{"seq": 1, "kind": "status"}, {"seq": 2, "kind": "template_status"}, None]

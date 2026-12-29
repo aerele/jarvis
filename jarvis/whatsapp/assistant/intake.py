@@ -31,6 +31,7 @@ STEP_S = 1  # the longest a worker is held just to wait
 _WAIT = "wait"
 MAX_REQUESTS_PER_HOUR = 30
 MAX_ATTEMPTS = 5
+RETRY_EVERY_S = 50  # a little less than the minute between two runs of the cron
 _MAX_ROWS = 200
 _TEXT_ONLY = "Jarvis can only read text messages from WhatsApp for now. Send it again as text."
 
@@ -143,6 +144,8 @@ def _asked_at(request: list, wanted: list[str]):
 def _handle(number: str, user: str, request: list) -> None:
 	texts = [r for r in request if r.message_type == "text"]
 	others = [r for r in request if r.message_type != "text"]
+	if frappe.cache().get_value(_rest_key(request)):
+		return  # it failed a moment ago, and only other people's messages brought us here
 	if _over_limit(user):
 		_ignore(request)
 		return _tell_over_limit(user)
@@ -205,12 +208,12 @@ def _started(rows: list, conversation: str) -> bool:
 def _release(rows: list, conversation: str) -> None:
 	"""A full queue removes the chat's message again after the claim, so nothing ran. Only
 	this request's rows: the chat may hold earlier ones."""
-	frappe.db.sql(
-		"UPDATE `tabJarvis WhatsApp Inbound` SET state='New', conversation=NULL, request_message=NULL"
-		" WHERE name IN %(n)s AND conversation=%(c)s",
-		{"n": tuple(r.name for r in rows), "c": conversation},
-	)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- a job, nothing else is pending
+	with committed():
+		frappe.db.sql(
+			"UPDATE `tabJarvis WhatsApp Inbound` SET state='New', conversation=NULL, request_message=NULL"
+			" WHERE name IN %(n)s AND conversation=%(c)s",
+			{"n": tuple(r.name for r in rows), "c": conversation},
+		)
 
 
 def _claim(rows: list, conversation: str) -> bool:
@@ -401,12 +404,18 @@ def _tell_over_limit(user: str) -> None:
 	)
 
 
+def _rest_key(request: list) -> str:
+	return f"jarvis:whatsapp:assistant_rest:{request[0].name}"
+
+
 def _retry_or_give_up(user: str, request: list, reason: str) -> None:
-	"""The messages stay New, so the next minute tries again, a few times."""
+	"""The messages stay New, so the next minute tries again, a few times. Not sooner: every
+	message to the site looks at all who wait, and a busy minute would use up the tries."""
 	key = f"jarvis:whatsapp:assistant_attempts:{request[0].name}"
 	attempts = cint(frappe.cache().get_value(key)) + 1
 	if attempts < MAX_ATTEMPTS:
 		frappe.cache().set_value(key, attempts, expires_in_sec=86400)
+		frappe.cache().set_value(_rest_key(request), 1, expires_in_sec=RETRY_EVERY_S)
 		return
 	_ignore(request)
 	chat.notify(user, "WhatsApp request not started", f"{reason} Nothing was saved or sent. Send it again.")
