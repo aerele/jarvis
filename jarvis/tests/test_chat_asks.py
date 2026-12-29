@@ -447,6 +447,37 @@ class TestParseAsk(unittest.TestCase):
 			parse_ask(_fence_raw('{"kind":"wat","q":"Pick","options":["a"]}'))[0]["type"], "single"
 		)
 
+	def test_a_fields_form_reads_like_the_chat_card(self):
+		one = {
+			"question": "How should I save them?",
+			"fields": [{"label": "Save as", "fieldtype": "Select", "options": "Draft\nSubmitted"}],
+		}
+		self.assertEqual(
+			[(q["q"], q["type"], q["options"]) for q in parse_ask(_fence_raw(json.dumps(one)))],
+			[("How should I save them?", "select", ["Draft", "Submitted"])],
+		)
+		many = {
+			"question": "Details?",
+			"fields": [
+				{"label": "Customer", "fieldtype": "Link", "options": "Customer"},
+				{"label": "Send now", "fieldtype": "Check"},
+				{"fieldname": "po_no", "fieldtype": "Data"},
+				{"label": "Tone", "options": ["Formal", "Friendly"]},
+			],
+		}
+		self.assertEqual(
+			[
+				(q["q"], q["type"], q["options"], q["doctype"])
+				for q in parse_ask(_fence_raw(json.dumps(many)))
+			],
+			[
+				("Customer", "link", [], "Customer"),
+				("Send now", "yesno", [], ""),
+				("Po no", "text", [], ""),
+				("Tone", "single", ["Formal", "Friendly"], ""),
+			],
+		)
+
 	def test_object_without_text_or_type_is_not_a_question(self):
 		self.assertEqual(parse_ask(_fence_raw('{"foo":1}')), [])
 		self.assertEqual(parse_ask(_fence_raw('{"questions":"nope"}')), [])
