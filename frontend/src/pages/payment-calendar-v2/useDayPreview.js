@@ -8,10 +8,11 @@ const OPEN_DELAY_MS = 300;
 const CLOSE_DELAY_MS = 150;
 
 // The invoice popup of a hovered day: which day it shows, and one short list read per side. An answer
-// is kept until the calendar figures it belongs to are refreshed.
+// is kept until the pointer opens a day of other calendar figures.
 export function useDayPreview() {
 	const shown = shallowRef(null);
 	const answers = reactive(new Map());
+	let answersOf;
 	let timer;
 
 	onBeforeUnmount(close);
@@ -26,7 +27,8 @@ export function useDayPreview() {
 		if (!sides.length) return leave();
 		timer = setTimeout(() => {
 			window.addEventListener("keydown", closeOnEscape);
-			window.addEventListener("scroll", close, true);
+			window.addEventListener("scroll", closeOnScroll, true);
+			window.addEventListener("resize", close);
 			shown.value = { date, day, book, anchor, sides };
 			sides.forEach((side) => read(book, date, side));
 		}, OPEN_DELAY_MS);
@@ -44,7 +46,8 @@ export function useDayPreview() {
 	function close() {
 		clearTimeout(timer);
 		window.removeEventListener("keydown", closeOnEscape);
-		window.removeEventListener("scroll", close, true);
+		window.removeEventListener("scroll", closeOnScroll, true);
+		window.removeEventListener("resize", close);
 		shown.value = null;
 	}
 
@@ -52,14 +55,23 @@ export function useDayPreview() {
 		if (event.key === "Escape") close();
 	}
 
+	// The page scrolled away from the day. A long popup scrolls itself.
+	function closeOnScroll(event) {
+		if (!event.target.closest?.(".pcal2-preview")) close();
+	}
+
 	function answerOf(side) {
 		return shown.value && answers.get(keyOf(shown.value.book, shown.value.date, side));
 	}
 
 	async function read(book, date, side) {
+		if (answersOf !== book) answers.clear();
+		answersOf = book;
 		const key = keyOf(book, date, side);
-		if (answers.has(key) && !answers.get(key).failed) return;
-		answers.set(key, { loading: true });
+		const known = answers.get(key);
+		if (known && !known.failed && !isPreparing(known.list)) return;
+		// Rows whose outstanding amounts were not ready stay on screen while they are read again.
+		if (!known?.list) answers.set(key, { loading: true });
 		const { company, view } = book;
 		const result = await getList({
 			company,
@@ -70,6 +82,7 @@ export function useDayPreview() {
 			page_size: PREVIEW_ROWS,
 		});
 		// A list that is still being calculated has no rows. The day's dialog waits for it; a popup does not.
+		if (answersOf !== book) return;
 		answers.set(key, result.ok && result.data.rows ? { list: result.data } : { failed: true });
 	}
 }
@@ -78,6 +91,10 @@ export function previewSides(date, day, book) {
 	return SIDES.filter(
 		(side) => day?.[side]?.count > 0 && canOpenList({ kind: "day", side }, book)
 	);
+}
+
+function isPreparing(list) {
+	return list?.open_state === "preparing";
 }
 
 function keyOf(book, date, side) {

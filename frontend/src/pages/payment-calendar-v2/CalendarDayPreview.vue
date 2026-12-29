@@ -115,15 +115,23 @@ function makeRow(list, row) {
 	};
 }
 
-// Beside the day, on the side that has room, and always inside the window.
+// Beside the day, on the side that has room. With no room on either side, below or above the day.
+// Always inside the window.
 async function place() {
 	await nextTick();
 	if (!card.value) return;
 	const day = props.anchor.getBoundingClientRect();
 	const { offsetWidth: width, offsetHeight: height } = card.value;
 	const right = day.right + GAP;
-	const left = right + width + GAP <= window.innerWidth ? right : day.left - GAP - width;
-	const top = Math.min(day.top, window.innerHeight - height - GAP);
+	const before = day.left - GAP - width;
+	let left = right + width + GAP <= window.innerWidth ? right : before;
+	let top = day.top;
+	if (left < GAP) {
+		left = Math.min(day.left, window.innerWidth - width - GAP);
+		const below = day.bottom + GAP;
+		top = below + height + GAP <= window.innerHeight ? below : day.top - GAP - height;
+	}
+	top = Math.min(top, window.innerHeight - height - GAP);
 	position.value = { left: `${Math.max(GAP, left)}px`, top: `${Math.max(GAP, top)}px` };
 }
 </script>
