@@ -201,6 +201,7 @@ class TestRequest(IntakeCase):
 			intake.handle_sender(NUMBER)
 		self.assertEqual((self.chats(), self.state(name)), ([], "Ignored"))
 		self.assertIn("WhatsApp request not started", self.bell())
+		self.assertEqual(self.notice.call_count, 1)  # on the last try only
 
 	def test_messages_of_others_do_not_use_up_the_tries(self):
 		name = self.store()
@@ -284,6 +285,7 @@ class TestWhoAndWhat(IntakeCase):
 		self.assertEqual((len(self.chats()), self.dispatch.call_count), (1, 3))
 		self.assertEqual([self.state(n) for n in names], ["Handled"] * 3 + ["Ignored"] * 3)
 		self.assertEqual(self.bell().count("Too many WhatsApp requests"), 1)
+		self.assertEqual(self.notice.call_count, 1)
 
 	def test_the_minute_pull_queues_the_job(self):
 		self.addCleanup(

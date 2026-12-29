@@ -112,6 +112,9 @@ class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 		later = patch("jarvis.whatsapp.assistant.answer._later")
 		self.later = later.start()  # the answers a worker would send
 		self.addCleanup(later.stop)
+		notice = patch("jarvis.whatsapp.assistant.notices._later")
+		self.notice = notice.start()  # and its notices
+		self.addCleanup(notice.stop)
 
 	def _assistant_cleanup(self):
 		frappe.db.rollback()
