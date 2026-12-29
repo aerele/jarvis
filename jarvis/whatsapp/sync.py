@@ -219,8 +219,15 @@ def _apply_page(page: dict) -> int:
 	# The cursor and the page's changes must be saved before admin is told to drop the events.
 	with committed():
 		frappe.db.set_single_value(SETTINGS_DT, "cursor", after)
+	_tell_missed(items)
 	client.ack_events(after)
 	return len(items)
+
+
+def _tell_missed(items: list) -> None:
+	from jarvis.whatsapp.assistant import notices
+
+	notices.missed(items)
 
 
 def _is_unknown_template(item) -> bool:
