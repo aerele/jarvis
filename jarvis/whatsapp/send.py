@@ -200,20 +200,22 @@ def _queue(template, language, number, *, reference, contact, no_opt_in) -> str:
 
 
 def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) -> dict:
-	row = frappe.db.get_value(
-		MESSAGE_DT, message, ["idempotency_key", "to_number", "template", "language"], as_dict=True
-	)
+	row = frappe.db.get_value(MESSAGE_DT, message, ["template", "language"], as_dict=True)
 	body = {
-		"idempotency_key": row.idempotency_key,
-		"to": row.to_number,
 		"template": row.template,
 		"language": row.language,
 		"components": json.dumps(_components(values)),
 	}
 	if pdf:
 		body.update(document_b64=_b64(pdf), document_filename=filename)
+	return _send(message, client.send_template, **body)
+
+
+def _send(message: str, call, **body) -> dict:
+	"""``call`` is the admin method for the saved row ``message``. Never called twice for one row."""
+	row = frappe.db.get_value(MESSAGE_DT, message, ["idempotency_key", "to_number"], as_dict=True)
 	try:
-		reply = client.send_template(**body)
+		reply = call(idempotency_key=row.idempotency_key, to=row.to_number, **body)
 	except AdminValidationError as exc:
 		return _after_refusal(message, exc)
 	except _NOT_SENT as exc:
