@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from unittest import addModuleCleanup
 from unittest.mock import patch
 
 import frappe
@@ -10,6 +11,14 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, now_datetime
 
 from jarvis import api
+from jarvis.tests._erpnext_masters import (
+	COMPANY,
+	ensure_customer,
+	ensure_fiscal_years,
+	ensure_item,
+	ensure_ledger_company,
+	ensure_selling_price_list,
+)
 from jarvis.tests._pending_action_helpers import (
 	CONV,
 	MSG,
@@ -34,26 +43,26 @@ CLIENT = "jarvis.whatsapp.client._call"
 
 
 def make_masters() -> None:
-	if not frappe.db.exists("Item", ITEM):
-		frappe.get_doc(
-			{
-				"doctype": "Item",
-				"item_code": ITEM,
-				"item_name": ITEM,
-				"item_group": "Services",
-				"stock_uom": "Nos",
-				"is_stock_item": 0,
-			}
-		).insert(ignore_permissions=True, ignore_mandatory=True)
-	if not frappe.db.exists("Customer", CUSTOMER):
-		frappe.get_doc(
-			{
-				"doctype": "Customer",
-				"customer_name": CUSTOMER,
-				"customer_group": "Commercial",
-				"territory": "India",
-			}
-		).insert(ignore_permissions=True, ignore_mandatory=True)
+	"""CI's site never ran the setup wizard, so nothing a draft needs may be taken for granted."""
+	ensure_ledger_company()
+	ensure_fiscal_years(frappe.utils.today())
+	ensure_item(ITEM, is_stock_item=0)
+	customer = ensure_customer(CUSTOMER)
+	frappe.db.set_value("Customer", customer, "default_price_list", ensure_selling_price_list())
+	frappe.db.commit()
+
+
+def drop_company() -> None:
+	"""These suites commit, and a company left behind would change what other suites see."""
+	frappe.db.rollback()
+	if not frappe.db.exists("Company", COMPANY):
+		return
+	frappe.set_user("Administrator")
+	frappe.db.delete("Fiscal Year Company", {"company": COMPANY})
+	frappe.db.delete("Fiscal Year", {"name": ("like", "\\_J2A FY%")})
+	frappe.delete_doc("Company", COMPANY, force=True, ignore_permissions=True, delete_permanently=True)
+	frappe.db.commit()
+	frappe.clear_cache()
 
 
 def draft_args(doctype="Sales Invoice", **values) -> dict:
@@ -68,7 +77,7 @@ def draft_args(doctype="Sales Invoice", **values) -> dict:
 	return {
 		"doctype": doctype,
 		"values": {
-			"company": frappe.db.get_value("Company", {}, "name"),
+			"company": COMPANY,
 			**party,
 			**dates,
 			"items": [{"item_code": ITEM, "qty": 10, "rate": 1200}],
@@ -80,11 +89,16 @@ def draft_args(doctype="Sales Invoice", **values) -> dict:
 class AssistantCase(PendingActionTestMixin, IntegrationTestCase):
 	"""One verified sender: OWNER at NUMBER. OTHER may use Jarvis but not create invoices."""
 
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		addModuleCleanup(drop_company)  # one company for the whole file: making it takes seconds
+		make_masters()
+
 	def setUp(self):
 		super().setUp()
 		self.addCleanup(self._assistant_cleanup)
 		ensure_user(OWNER, SALES_ROLES)
-		make_masters()
 		frappe.db.commit()
 		self._assistant_cleanup()
 		frappe.db.set_single_value(
