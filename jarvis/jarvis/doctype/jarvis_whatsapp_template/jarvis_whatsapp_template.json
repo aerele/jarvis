@@ -66,14 +66,14 @@
       "fieldname": "use_for",
       "fieldtype": "Select",
       "label": "Use For",
-      "options": "\nInvoice\nReminder\nReceipt",
-      "description": "Which invoices the Send on WhatsApp dialog offers this template for first."
+      "options": "\nInvoice\nReminder\nReceipt\nCredit Note\nQuotation\nSales Order\nDelivery Note\nPurchase Order",
+      "description": "What this template is for. Empty means any invoice or payment request."
     },
     {
       "fieldname": "fills",
       "fieldtype": "Small Text",
       "label": "Fills",
-      "description": "JSON list: the invoice fact for each {{n}}, in order. Guessed at sync, kept after."
+      "description": "JSON list: the fact for each {{n}}, in order. Guessed at sync, kept after."
     }
   ],
   "permissions": [

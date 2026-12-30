@@ -1,4 +1,4 @@
-"""Send an invoice or payment request to a customer as an approved template.
+"""Send a document to its customer or supplier as an approved template.
 
 The message row is saved BEFORE admin is called, so a crash or timeout never loses
 track of an attempt. A send whose answer never came back stays Queued: it may have
@@ -21,9 +21,8 @@ from jarvis.exceptions import (
 	AdminRejectedError,
 	AdminValidationError,
 )
-from jarvis.whatsapp import client, facts, mapping, sync
+from jarvis.whatsapp import client, consent, documents, facts, mapping, sync
 from jarvis.whatsapp.db import committed
-from jarvis.whatsapp.facts import DOCTYPES
 from jarvis.whatsapp.numbers import BadNumber, to_whatsapp_number
 
 MESSAGE_DT = "Jarvis WhatsApp Message"
@@ -68,16 +67,16 @@ def send_document(
 	params: list[str] | None = None,
 	opt_in_confirmed: bool = False,
 ) -> dict:
-	"""Send an invoice or payment request. Its PDF rides along when the template has a document header.
+	"""Send one of documents.DOCTYPES. Its PDF rides along when the template has a document header.
 
 	The values come from the template's saved mapping and the document, never from the
 	caller: `params`, when given, must match them, so a stale dialog is refused instead of
 	sending text nobody checked. Opt-in belongs to the number messaged: it counts only when a
 	Contact of the document or its customer holds that number and opted in. Any other number
-	needs the user's confirmation, and the message records that they gave it.
+	needs a manager's confirmation, and the message records that they gave it.
 	"""
 	check_access(doctype, name)
-	doc = facts.load(doctype, name)
+	doc = documents.load(doctype, name)
 	tpl = _approved_template(template, language)
 	values = _document_values(tpl, doc, params)
 	number = _number(to)
@@ -85,10 +84,12 @@ def send_document(
 	# document's own first, then the customer's. A number nobody holds has no opt-in.
 	recipient = facts.contact_for(doc, to)
 	no_opt_in = not recipient["opt_in"]
+	if no_opt_in and not consent.can_override():
+		frappe.throw(consent.refusal())
 	if no_opt_in and not opt_in_confirmed:
 		frappe.throw(_opt_in_message(recipient))
 	# Made before the row is saved: a PDF that fails must not leave a message stuck as Queued.
-	pdf = frappe.get_print(doctype, name, as_pdf=True) if _wants_pdf(tpl) else None
+	pdf = make_pdf(doctype, name) if _wants_pdf(tpl) else None
 	message = _queue(
 		template,
 		language,
@@ -118,34 +119,53 @@ def send_test(*, template: str, language: str, params: list[str], to: str) -> di
 
 
 def check_access(doctype: str, name: str) -> None:
-	if doctype not in DOCTYPES:
+	if doctype not in documents.DOCTYPES:
 		frappe.throw(_("{0} cannot be sent on WhatsApp.").format(doctype))
 	frappe.has_permission(doctype, "email", doc=name, throw=True)
-	fields = ["docstatus", "is_return"] if doctype == "Sales Invoice" else ["docstatus"]
+	asked = {"Delivery Note": ["is_return"], "Payment Request": ["payment_request_type"]}.get(doctype, [])
+	meta = frappe.get_meta(doctype)
+	fields = ["docstatus", *(f for f in asked if meta.has_field(f))]
 	row = frappe.db.get_value(doctype, name, fields, as_dict=True) or {}
 	# A draft can still change after the customer has it, and a cancelled one is void.
 	if row.get("docstatus") != 1:
 		frappe.throw(_("Submit the {0} before you send it on WhatsApp.").format(_(doctype)))
-	# No template fits a credit note: with nothing outstanding it would get the payment receipt.
+	# Its template would tell the customer that goods are coming.
 	if row.get("is_return"):
-		frappe.throw(_("Credit notes cannot be sent on WhatsApp yet."))
+		frappe.throw(_("A returned delivery cannot be sent on WhatsApp."))
+	# Money this company owes: the invoice templates would ask the supplier to pay.
+	if row.get("payment_request_type") == "Outward":
+		frappe.throw(_("A request to pay someone cannot be sent on WhatsApp."))
 
 
 def _approved_template(template: str, language: str) -> dict:
 	row = frappe.db.get_value(
-		TEMPLATE_DT, f"{template}:{language}", ["status", "components", "fills"], as_dict=True
+		TEMPLATE_DT, f"{template}:{language}", ["status", "components", "fills", "use_for"], as_dict=True
 	)
 	if not row or row.status != "APPROVED":
 		frappe.throw(_("That template is not approved by WhatsApp yet."))
-	return {"components": json.loads(row.components or "[]"), "fills": mapping.stored_fills(row.fills)}
+	return {
+		"components": json.loads(row.components or "[]"),
+		"fills": mapping.stored_fills(row.fills),
+		"use_for": row.use_for,
+	}
 
 
 def _document_values(tpl: dict, doc, params: list[str] | None) -> list[str]:
 	"""The values the mapping gives this document. An unmapped template has no trusted
 	values, so it cannot be sent to a customer until someone maps it."""
+	if not mapping.fits(doc, tpl["use_for"]):
+		frappe.throw(_("That template is not for a {0}.").format(_(documents.kind(doc))))
 	if not mapping.is_ready(tpl["fills"], tpl["components"]):
 		frappe.throw(_("Map this template's values in Jarvis Settings > WhatsApp before you send it."))
-	values = _clean_params(facts.values(doc, tpl["fills"]), _body_slots(tpl))
+	filled = facts.values(doc, tpl["fills"])
+	blank = [_(mapping.FACTS[fact]) for fact, value in zip(tpl["fills"], filled, strict=True) if not value]
+	if blank:
+		frappe.throw(
+			_("{0} has no value for: {1}. Use a template that does not need it.").format(
+				doc.name, ", ".join(blank)
+			)
+		)
+	values = _clean_params(filled, _body_slots(tpl))
 	if params is not None and _clean_params(params, len(values)) != values:
 		frappe.throw(_("The values for this template have changed. Close the dialog and open it again."))
 	return values
@@ -175,6 +195,17 @@ def _clean_params(params: list[str], slots: int) -> list[str]:
 	return cleaned
 
 
+def make_pdf(doctype: str, name: str) -> bytes:
+	"""A PDF that fails is a refusal: nothing went out, so nobody is told to check first."""
+	try:
+		return frappe.get_print(doctype, name, as_pdf=True)
+	except frappe.ValidationError:
+		raise
+	except Exception:
+		_log("whatsapp send: PDF failed", "(none)", f"{doctype} {name}")
+		frappe.throw(_("The PDF could not be made, so nothing was sent."), exc=WhatsAppRefused)
+
+
 def _queue(template, language, number, *, reference, contact, no_opt_in) -> str:
 	doctype, name = reference or (None, None)
 	doc = frappe.get_doc(
@@ -200,20 +231,22 @@ def _queue(template, language, number, *, reference, contact, no_opt_in) -> str:
 
 
 def _deliver(message: str, values: list[str], pdf: bytes | None, filename: str) -> dict:
-	row = frappe.db.get_value(
-		MESSAGE_DT, message, ["idempotency_key", "to_number", "template", "language"], as_dict=True
-	)
+	row = frappe.db.get_value(MESSAGE_DT, message, ["template", "language"], as_dict=True)
 	body = {
-		"idempotency_key": row.idempotency_key,
-		"to": row.to_number,
 		"template": row.template,
 		"language": row.language,
 		"components": json.dumps(_components(values)),
 	}
 	if pdf:
 		body.update(document_b64=_b64(pdf), document_filename=filename)
+	return _send(message, client.send_template, **body)
+
+
+def _send(message: str, call, **body) -> dict:
+	"""``call`` is the admin method for the saved row ``message``. Never called twice for one row."""
+	row = frappe.db.get_value(MESSAGE_DT, message, ["idempotency_key", "to_number"], as_dict=True)
 	try:
-		reply = client.send_template(**body)
+		reply = call(idempotency_key=row.idempotency_key, to=row.to_number, **body)
 	except AdminValidationError as exc:
 		return _after_refusal(message, exc)
 	except _NOT_SENT as exc:

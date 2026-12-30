@@ -12,6 +12,7 @@ before sending again.
 """
 
 import frappe
+from frappe.query_builder import Criterion
 from frappe.utils import add_to_date, now_datetime
 
 from jarvis.exceptions import JarvisError
@@ -109,11 +110,11 @@ def _queued(older_than: int) -> list[str]:
 
 
 def _still_waits_for_its_job(msg):
-	"""An assistant answer is sent by a queued job, on the workers that run chat. Asking admin
-	about its key before that job ran would close the key, and the answer could never go out.
+	"""An assistant answer or notice is sent by a queued job, on the workers that run chat. Asking
+	admin about its key before that job ran would close the key, and it could never go out.
 	The job stamps the row when it starts. After 10 minutes the row counts as lost anyway."""
 	return (
-		msg.idempotency_key.like(f"{assistant_reply.ANSWER_KEY}%")
+		Criterion.any([msg.idempotency_key.like(f"{key}%") for key in assistant_reply.JOB_KEYS])
 		& (msg.modified == msg.creation)
 		& (msg.creation > add_to_date(now_datetime(), minutes=-UNCONFIRMED_AFTER_MIN))
 	)

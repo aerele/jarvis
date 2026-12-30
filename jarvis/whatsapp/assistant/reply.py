@@ -17,7 +17,9 @@ MESSAGE_DT = "Jarvis WhatsApp Message"
 USER_DT = "Jarvis WhatsApp User"
 PA = "Jarvis Pending Action"
 _PREFIX = "wa-reply-"
-_ANSWER = ANSWER_KEY = "wa-answer-"
+_ANSWER = "wa-answer-"
+_NOTICE = "wa-notice-"
+JOB_KEYS = (_ANSWER, _NOTICE)  # sent by a queued job
 _NOT_ALLOWED = "NotAllowedSender"
 _REASONS = {
 	"OutsideWindow": "WhatsApp allows a free reply only within 24 hours of the person's last message.",
@@ -40,6 +42,15 @@ def queue_answer(asked: str, *, conversation: str, to: str, owner: str) -> str:
 	"""Save the attempt to answer one user message. The unique key allows only one. Does not
 	commit."""
 	return _save(_ANSWER + asked, to, owner, chat.CONV, conversation)
+
+
+def queue_notice(inbound: str, *, to: str, owner: str) -> str | None:
+	"""Save the attempt to say that the request starting with ``inbound`` did not start. Does not
+	commit. None when it was saved before."""
+	key = _NOTICE + inbound
+	if frappe.db.exists(MESSAGE_DT, {"idempotency_key": key}):
+		return None
+	return _save(key, to, owner, None, None)
 
 
 def answered(asked: str) -> bool:
@@ -72,7 +83,7 @@ def sent_since(number: str, since) -> list:
 		filters={"to_number": number, "creation": (">=", since), "wamid": ("is", "set")},
 		fields=["idempotency_key", "creation"],
 	)
-	return [r.creation for r in rows if (r.idempotency_key or "").startswith((_ANSWER, _PREFIX))]
+	return [r.creation for r in rows if (r.idempotency_key or "").startswith((*JOB_KEYS, _PREFIX))]
 
 
 def deliver(message: str, text: str, buttons: list[dict] | None = None) -> None:

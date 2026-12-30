@@ -58,8 +58,9 @@
 				/>
 				<FormControl v-model="form.footer" type="text" label="Footer (optional)" />
 				<p class="text-p-sm text-ink-gray-5">
-					Meta reviews every template, usually within minutes. Utility is for invoices,
-					reminders and receipts. Marketing costs more per message.
+					Meta reviews every template, usually within minutes. Utility is for documents
+					the customer expects, such as invoices, orders and receipts. Marketing costs
+					more per message.
 				</p>
 			</div>
 		</template>

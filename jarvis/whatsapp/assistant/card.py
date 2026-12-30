@@ -147,6 +147,18 @@ def _item_name(n: int, code: str) -> str:
 	return one_line(name or code) or _("Item {0}").format(n)
 
 
+def waiting_line(name: str) -> str:
+	"""What waits, for its owner. The stored summary of a send is the raw call, with a number."""
+	row = frappe.db.get_value("Jarvis Pending Action", name, ["tool", "card", "summary"], as_dict=True)
+	shown = frappe.parse_json(row.card) if row and row.tool == "send_whatsapp" and row.card else None
+	if not isinstance(shown, dict):
+		return one_line(row.summary if row else "")
+	document = one_line(f"{shown.get('doctype')} {shown.get('name')}")
+	if shown.get("own"):
+		return f"send you the PDF of {document}"
+	return f"send {document} on WhatsApp"
+
+
 def one_line(text) -> str:
 	"""One line without hidden characters. The joiners stay: Indian scripts need them."""
 	kept = (c if unicodedata.category(c) != "Cc" else " " for c in str(text or "") if shows(c))

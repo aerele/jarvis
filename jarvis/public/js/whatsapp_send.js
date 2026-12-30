@@ -1,4 +1,4 @@
-// "Send on WhatsApp" for invoices and payment requests. The button comes from a boot flag,
+// "Send on WhatsApp" for the documents in whatsapp/documents.py. The button comes from a boot flag,
 // so a site without a connected number makes no request when a form opens. On click the
 // server picks the template that suits the invoice (paid, past due or neither) and fills
 // its values from the template's mapping. The user checks them and sends.
@@ -23,8 +23,9 @@ const jarvis_whatsapp = {
 		if (!frappe.boot.jarvis_whatsapp_connected) return;
 		// Only a submitted document: a draft can still change after the customer has it.
 		if (frm.doc.docstatus !== 1) return;
-		// The server refuses credit notes: no template fits them yet.
-		if (frm.doc.is_return) return;
+		// The server refuses both: a returned delivery, and a request to pay someone else.
+		if (frm.doctype === "Delivery Note" && frm.doc.is_return) return;
+		if (frm.doc.payment_request_type === "Outward") return;
 		frm.add_custom_button(
 			__("Send on WhatsApp"),
 			() => jarvis_whatsapp.prepare(frm),
@@ -60,7 +61,10 @@ const jarvis_whatsapp = {
 		}
 		if (!data.templates.length) {
 			frappe.msgprint(
-				__("No approved WhatsApp templates yet. Template approval can take a few minutes.")
+				__(
+					"No approved WhatsApp template for a {0} yet. Add one in Jarvis Settings > WhatsApp. Approval can take a few minutes.",
+					[__(data.kind)]
+				)
 			);
 			return;
 		}
@@ -90,6 +94,7 @@ const jarvis_whatsapp = {
 				// The server refuses without this unless the number is the opted-in contact's own
 				// mobile. Shown whenever that is not plainly so; the server decides.
 				{ fieldname: "opt_in", fieldtype: "Check" },
+				{ fieldname: "opt_in_note", fieldtype: "HTML" },
 			],
 			primary_action_label: __("Send"),
 			primary_action: (values) => jarvis_whatsapp.send(frm, data, dialog, values),
@@ -183,8 +188,18 @@ const jarvis_whatsapp = {
 			label = __("This contact has not opted in to WhatsApp. Send anyway.");
 		}
 		dialog.set_df_property("opt_in", "label", label);
-		dialog.set_df_property("opt_in", "hidden", covered ? 1 : 0);
-		if (covered) dialog.set_value("opt_in", 0);
+		// Only a manager may override. Others read why the send would be refused; the server
+		// still decides, since a number typed here can belong to an opted-in contact.
+		const offered = !covered && data.can_override;
+		dialog.set_df_property("opt_in", "hidden", offered ? 0 : 1);
+		if (!offered) dialog.set_value("opt_in", 0);
+		dialog.fields_dict.opt_in_note.$wrapper.html(
+			covered || offered
+				? ""
+				: `<div class="text-muted small">${__(
+						"No opt-in found for this number. Only a manager can send without one."
+				  )}</div>`
+		);
 	},
 
 	// Earlier attempts for this document, so nobody sends the same invoice twice by mistake.
@@ -270,5 +285,11 @@ const jarvis_whatsapp = {
 	},
 };
 
-frappe.ui.form.on("Sales Invoice", { refresh: jarvis_whatsapp.refresh });
-frappe.ui.form.on("Payment Request", { refresh: jarvis_whatsapp.refresh });
+[
+	"Sales Invoice",
+	"Payment Request",
+	"Quotation",
+	"Sales Order",
+	"Delivery Note",
+	"Purchase Order",
+].forEach((doctype) => frappe.ui.form.on(doctype, { refresh: jarvis_whatsapp.refresh }));

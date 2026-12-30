@@ -52,7 +52,7 @@ def sent_with(message: str, card_name: str) -> None:
 
 
 def carried_by(message: str) -> str | None:
-	return frappe.cache().get_value(_carrier_key(message))
+	return frappe.cache().get_value(_carrier_key(message), expires=True)
 
 
 def _carrier_key(message: str) -> str:

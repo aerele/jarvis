@@ -18,4 +18,22 @@ export const statusTheme = (status) =>
 		? "orange"
 		: "red";
 
+// What a template can be for. "" is any invoice: the server never sends another document with it.
+export const PURPOSES = [
+	{ value: "", label: "Any invoice" },
+	{ value: "Invoice", label: "Unpaid invoices" },
+	{ value: "Reminder", label: "Past due invoices" },
+	{ value: "Receipt", label: "Paid invoices" },
+	{ value: "Credit Note", label: "Credit notes" },
+	{ value: "Quotation", label: "Quotations" },
+	{ value: "Sales Order", label: "Sales orders" },
+	{ value: "Delivery Note", label: "Delivery notes" },
+	{ value: "Purchase Order", label: "Purchase orders" },
+];
+
+export const purposeLine = (useFor) => {
+	const label = PURPOSES.find((p) => p.value === useFor)?.label;
+	return useFor && label ? `For ${label.toLowerCase()}` : "";
+};
+
 export const keyOf = (template) => `${template.name}:${template.language}`;

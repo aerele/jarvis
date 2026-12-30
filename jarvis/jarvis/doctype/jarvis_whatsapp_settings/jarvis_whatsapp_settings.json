@@ -9,6 +9,7 @@
   "field_order": [
     "connected",
     "default_country_code",
+    "opt_in_override_roles",
     "cursor",
     "last_pull_at",
     "last_error",
@@ -36,6 +37,13 @@
       "fieldtype": "Data",
       "label": "Default Country Code",
       "description": "Digits only, for example 91. Used to complete numbers written without a country code."
+    },
+    {
+      "fieldname": "opt_in_override_roles",
+      "fieldtype": "Table MultiSelect",
+      "label": "Opt-in Override Roles",
+      "options": "Has Role",
+      "description": "Who may send to a number that has not opted in, and record an opt-in on a Contact. Empty means System Manager, Accounts Manager, Sales Manager and Purchase Manager."
     },
     {
       "fieldname": "cursor",
