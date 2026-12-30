@@ -1326,6 +1326,7 @@ persistent_cache_keys = [
 	"jarvis:memory_seen:",
 	"jarvis:holiday:",
 	"jarvis:session_claim:",  # Claims must outlive the 5-minute watchdog cache clear.
+	"jarvis:site_copy_refused:",  # The once-a-day log latch per user must survive the 5-minute clear.
 	"jarvis:foreign_session:",  # Once-a-day throttles must survive the 5-minute watchdog cache clear.
 	"jarvis:admin_oauth_grant_refused",  # The password-grant refusal must hold for its hour.
 	"jarvis:activity_rollup",  # The rollup's run claim (600 s TTL) must survive any full cache clear.
