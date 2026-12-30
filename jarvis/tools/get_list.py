@@ -20,6 +20,15 @@ from jarvis.tools._secret_guard import (
 
 MAX_LIMIT = 1000
 LIST_PAGE_V1 = "list-page-v1"
+_PAGE_NOTE = "This is a live query, not a snapshot or a total count. Keep filters, fields and order unchanged when paging. Later pages do not prove earlier rows were read. Reconcile expected records and states before claiming workflow completion. If has_more is true but next_start is null, use a narrower query or report."
+
+# Models have told people they lack access when a filter simply matched nothing. Rows the
+# caller may not read are dropped silently, so this must not claim that no record exists.
+EMPTY_NOTE = (
+	"Nothing the user can see matches these filters. An empty answer alone is not evidence of missing "
+	"access, so do not claim that from it. Say that no records they can see matched, name the filters "
+	"and the exact date window, and offer to widen it."
+)
 
 # Row guard: refuse a result over this size unless the caller passes
 # ``confirm_large=True``. Sits below ``MAX_LIMIT`` (the hard ceiling on
@@ -679,7 +688,7 @@ def get_list(
 			"order_by": listed.order_by,
 			"scope": "current user's readable matching records at query time",
 		},
-		"note": "This is a live query, not a snapshot or a total count. Keep filters, fields and order unchanged when paging. Later pages do not prove earlier rows were read. Reconcile expected records and states before claiming workflow completion. If has_more is true but next_start is null, use a narrower query or report.",
+		"note": EMPTY_NOTE if not rows and start == 0 else _PAGE_NOTE,
 	}
 
 

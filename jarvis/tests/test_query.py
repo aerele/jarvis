@@ -24,6 +24,7 @@ from jarvis.exceptions import (
 	ResultTooLargeError,
 )
 from jarvis.tools import query as query_mod
+from jarvis.tools.get_list import EMPTY_NOTE
 from jarvis.tools.query import ROW_GUARD, query
 
 
@@ -41,6 +42,30 @@ def _patch_qb_run():
 
 	target = QueryBuilder if "run" in QueryBuilder.__dict__ else frappe.qb._BuilderClasss
 	return patch.object(target, "run", return_value=[])
+
+
+class TestEmptyAnswerNote(FrappeTestCase):
+	"""An answer with no rows says so, or the agent calls it a permission problem."""
+
+	def spec(self, name, **extra):
+		return {
+			"from": "DocType",
+			"alias": "d",
+			"select": ["d.name"],
+			"where": [{"field": "d.name", "op": "=", "value": name}],
+			**extra,
+		}
+
+	def test_note_only_when_nothing_matched(self):
+		empty = query(self.spec("No Such DocType"))
+		self.assertEqual(empty["rows"], [])
+		self.assertEqual(empty["note"], EMPTY_NOTE)
+		self.assertNotIn("note", query(self.spec("User")))
+
+	def test_a_page_past_the_end_has_no_note(self):
+		past = query(self.spec("User", limit=5, offset=5))
+		self.assertEqual(past["rows"], [])
+		self.assertNotIn("note", past)
 
 
 class TestQuerySpecValidation(FrappeTestCase):
