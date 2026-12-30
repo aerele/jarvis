@@ -162,8 +162,8 @@ export const getUsage = (conversation) =>
 export const getUsageDashboard = ({ period = "30d", scope = "me" } = {}) =>
 	call("jarvis.chat.api.get_usage_dashboard", { period, scope });
 // Plan limits of each connected subscription account. ``windows`` is empty for one that could
-// not be read: {providers: [{provider, accountKey, accountName, plan, windows, updatedAt}],
-// refreshing}.
+// not be read: {providers: [{provider, accountKey, accountName, plan, windows, updatedAt,
+// signInExpired}], refreshing}.
 // `refreshing`: the server is reading newer ones, so ask again shortly. `retry` makes it ask
 // the provider again right after a failure.
 export const getSubscriptionUsage = ({ retry = false } = {}) =>

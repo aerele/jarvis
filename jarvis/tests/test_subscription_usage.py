@@ -147,6 +147,11 @@ class PlanLimitsCase(FrappeTestCase):
 			p["accountName"]: p["windows"].get("five_hour", {}).get("used_pct") for p in self.out["providers"]
 		}
 
+	def expire(self, *refs):
+		"""What ``subscription_health`` stores when these sign-ins stop working."""
+		health = json.dumps({ref: {"state": "expired"} for ref in refs})
+		frappe.db.set_single_value("Jarvis Settings", "subscription_health", health, update_modified=False)
+
 	def later(self, seconds: float):
 		return patch.object(time, "time", return_value=time.time() + seconds)
 
@@ -328,6 +333,49 @@ class TestEachAccount(PlanLimitsCase):
 		self.job(answer(provider_row("openai")))
 		self.assertEqual(self.five_hour(), {"Account 123456": 42.0})
 
+	def test_one_claude_sign_in_used_by_two_models_is_shown_once(self):
+		claude = account("CLAUDE_A1", upstream="anthropic", label="", account_email="one@example.test")
+		self.connect(model(claude), model(claude))
+		# The agent has one Claude sign-in and gives it no ``account_ref``.
+		self.job(answer({**provider_row(), "accounts": []}))
+		self.assertEqual(self.five_hour(), {"one@example.test": 42.0})
+		self.assertEqual(len(self.out["providers"]), 1)
+
+
+class TestExpiredSignIn(PlanLimitsCase):
+	ONE, TWO = TestEachAccount.ONE, TestEachAccount.TWO
+
+	def expired(self) -> dict:
+		self.read()
+		return {p["accountName"]: p["signInExpired"] for p in self.out["providers"]}
+
+	def test_only_the_account_whose_sign_in_expired_says_so(self):
+		self.connect(model(self.ONE, self.TWO))
+		self.expire("SUB_B2")
+		self.job(answer(with_accounts(account_row("sub_a1"))))
+		self.assertEqual(self.expired(), {"one@example.test": False, "two@example.test": True})
+
+	def test_it_does_not_make_the_others_be_read_more_often(self):
+		self.connect(model(self.ONE, self.TWO))
+		for refs, again in (((), True), (("SUB_B2",), False)):
+			self.expire(*refs)
+			self.job(answer(with_accounts(account_row("sub_a1"))))
+			with self.later(su.FAILED_TTL_S + 1):
+				self.read()
+				self.assertEqual(self.out["refreshing"], again)
+
+	def test_an_account_with_a_second_sign_in_that_works_is_not_expired(self):
+		self.connect(model(self.ONE), model(account("SUB_C3", "one@example.test", "workspace-1")))
+		self.expire("SUB_A1")
+		self.job(answer(with_accounts(account_row("sub_c3"))))
+		self.assertEqual(self.expired(), {"one@example.test": False})
+
+	def test_the_older_single_sign_in(self):
+		self.connect(llm_auth_mode="oauth", llm_provider="OpenAI", llm_oauth_connected_at="2026-12-01")
+		self.expire("direct:openai")
+		self.job(answer())
+		self.assertEqual(self.expired(), {"": True})
+
 
 class TestFailedPlanUsage(PlanLimitsCase):
 	def test_a_failure_waits_and_is_logged_once(self):
@@ -372,6 +420,12 @@ class TestFailedPlanUsage(PlanLimitsCase):
 			)
 		with self.later(su.CACHE_TTL_S + 1):
 			self.assertNotIn("openai", self.read())
+
+	def test_a_failure_keeps_the_limits_an_older_agent_gave(self):
+		self.connect(model(TestEachAccount.ONE, TestEachAccount.TWO))
+		self.job(answer(provider_row("openai")))
+		self.job(RuntimeError("down"))
+		self.assertEqual(self.five_hour(), {"1 of 2 accounts": 42.0})
 
 	def test_a_cache_outage_shows_nothing_and_raises_nothing(self):
 		with (
@@ -435,7 +489,10 @@ class TestAdminAnswer(PlanLimitsCase):
 		self.assertTrue(post.call_args.args[0].endswith("api.tenant.subscription_usage"))
 		self.assertEqual(self.read(), {"anthropic": {"five_hour": 42.0, "weekly": 18.0}})
 		row = self.out["providers"][0]
-		self.assertEqual(set(row), {"provider", "accountKey", "accountName", "plan", "windows", "updatedAt"})
+		self.assertEqual(
+			set(row),
+			{"provider", "accountKey", "accountName", "plan", "windows", "updatedAt", "signInExpired"},
+		)
 		self.assertEqual(row["windows"]["five_hour"]["remaining_pct"], 58.0)
 		self.assertNotIn("checked_at", json.dumps(self.out))
 
@@ -459,6 +516,13 @@ class TestAdminAnswer(PlanLimitsCase):
 				"weekly": {"used_pct": 0.0, "resets_at": None},
 			},
 		)
+
+	def test_a_malformed_account_leaves_out_only_itself(self):
+		good = account_row("sub_a1")
+		bad = [None, {**good, "account_ref": 5}, {"account_ref": "sub_b2", "windows": {"weekly": "x"}}]
+		for accounts, refs in (("x", []), ([*bad, good], ["sub_a1"])):
+			row = su._clean(answer({**provider_row("openai"), "accounts": accounts}))["openai"]
+			self.assertEqual(list(row["accounts"]), refs)
 
 
 class TestPlanUsageAccess(FrappeTestCase):
