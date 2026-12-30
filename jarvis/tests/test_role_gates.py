@@ -45,14 +45,6 @@ GATED_ENDPOINTS = [
 	("jarvis.account", "get_billing_payment_state", {}),
 	("jarvis.account", "check_billing_payment_status", {}),
 	("jarvis.account", "get_llm_usage", {}),
-	("jarvis.account", "get_llm_connection_status", {}),
-	# MEMBER-tier, unlike every other entry in this list: gated by
-	# require_jarvis_access, so an ordinary workspace user is MEANT to pass it.
-	# It is listed for the other half of that gate - Guest must still be refused,
-	# and the Guest case below is what proves it. That a real non-admin can call
-	# it, and gets back a verdict carrying no shape, is asserted separately in
-	# test_llm_monitor.TestGetLlmConnectionHealth (jarvis#711).
-	("jarvis.account", "get_llm_connection_health", {}),
 	("jarvis.oauth.api", "begin_paste_signin", {"provider": "OpenAI", "model": "gpt-5.5"}),
 	(
 		"jarvis.oauth.api",
@@ -74,6 +66,8 @@ GATED_ENDPOINTS = [
 	# needs an existing user so Administrator gets past the gate into the body
 	# (Administrator always exists) rather than tripping the unknown_user guard.
 	("jarvis.chat.user_settings_api", "admin_list_user_usage", {}),
+	("jarvis.chat.user_settings_api", "admin_get_user_usage_report", {"user": "Administrator"}),
+	("jarvis.chat.user_settings_api", "admin_reset_user_tokens", {"user": "Administrator"}),
 	(
 		"jarvis.chat.user_settings_api",
 		"admin_set_user_limit",

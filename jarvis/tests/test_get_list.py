@@ -391,6 +391,8 @@ class TestSelectEntryFieldnames(FrappeTestCase):
 			("concat(name, 'unterminated rate", ["name", "unterminated", "rate"]),
 			('concat(name, "rate") as label', ["name", "rate"]),
 			({"MAX": "rate"}, ["rate"]),
+			({"CONCAT": ["name", {"IFNULL": ["rate", "''"]}], "as": "k"}, ["name", "rate"]),
+			({"items": ["rate"]}, []),
 			({"COUNT": "*"}, []),
 			(7, []),
 		]

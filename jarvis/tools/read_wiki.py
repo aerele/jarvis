@@ -88,7 +88,6 @@ def _get_by_slug(slug: str) -> dict:
 		"ref_name": doc.ref_name,
 		"summary": doc.summary,
 		"body_md": doc.body_md,
-		"sensitivity": doc.sensitivity,
 		"status": doc.status,
 		"sources": sources if isinstance(sources, list) else [],
 		"last_confirmed_at": str(doc.last_confirmed_at) if doc.last_confirmed_at else None,

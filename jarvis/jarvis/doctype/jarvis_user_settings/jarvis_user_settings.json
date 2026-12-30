@@ -40,6 +40,7 @@
     "month_output_tokens",
     "month_tokens",
     "total_tokens",
+    "total_tokens_at_reset",
     "period_key",
     "period_tokens",
     "last_usage_at",
@@ -291,6 +292,16 @@
       "no_copy": 1
     },
     {
+      "fieldname": "total_tokens_at_reset",
+      "fieldtype": "Int",
+      "label": "Total Tokens at Last Reset",
+      "permlevel": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "default": "0",
+      "description": "Total Tokens when an admin last reset this user. An All time limit counts from here; 0 = never reset."
+    },
+    {
       "fieldname": "period_key",
       "fieldtype": "Data",
       "label": "Period Key",
@@ -389,5 +400,5 @@
   "sort_field": "modified",
   "sort_order": "DESC",
   "track_changes": 0,
-  "modified": "2026-11-21 13:35:12.976361"
+  "modified": "2026-12-26 14:30:00.000000"
 }

@@ -159,6 +159,17 @@ export const getChatUiSettings = () => call("jarvis.chat.api.get_chat_ui_setting
 // null/zeros until then (design doc §6, UsagePane's "Measured usage" block).
 export const getUsage = (conversation) =>
 	call("jarvis.chat.api.get_usage", { conversation: conversation || "" });
+export const getUsageDashboard = ({ period = "30d", scope = "me" } = {}) =>
+	call("jarvis.chat.api.get_usage_dashboard", { period, scope });
+// Plan limits of the workspace's Claude / ChatGPT subscriptions:
+// {providers: [{provider, plan, windows, accountCountConfigured, updatedAt}], refreshing}.
+// `refreshing`: the server is reading newer ones, so ask again shortly. `retry` makes it ask
+// the provider again right after a failure.
+export const getSubscriptionUsage = ({ retry = false } = {}) =>
+	call("jarvis.chat.api.get_subscription_usage", { retry });
+// API credit balances and key spending limits, for admins. Same `refreshing` and `retry`.
+export const getProviderBalances = ({ retry = false } = {}) =>
+	call("jarvis.chat.api.get_provider_balances", { retry });
 // Context-window meter for one chat: {used, capacity, pct, warn_pct,
 // auto_compact_pct, route, compaction_count, last_compacted_at, compacting,
 // fresh}. Bench snapshot, refreshed after every completed turn.
@@ -261,6 +272,8 @@ export const logCapabilityPick = (title) => call(US + "log_capability_pick", { t
 // Jarvis Admin (or System Manager) only — server re-checks independently of
 // the client's window.is_jarvis_admin gate.
 export const adminListUserUsage = () => call(US + "admin_list_user_usage");
+export const adminGetUserUsageReport = (user, period = "30d") =>
+	call(US + "admin_get_user_usage_report", { user, period });
 // limitPeriod: "All time" | "Daily" | "Weekly" | "Monthly"; omitted = unchanged.
 // Switching it restarts the user's window server-side.
 export const adminSetUserLimit = (user, monthlyTokenLimit, limitPeriod) =>
@@ -274,6 +287,11 @@ export const adminSetUserModelLimit = (user, model, monthlyTokenLimit) =>
 		user,
 		model,
 		monthly_token_limit: monthlyTokenLimit,
+	});
+export const adminResetUserTokens = (user, model = "") =>
+	call(US + "admin_reset_user_tokens", {
+		user,
+		...(model ? { model } : {}),
 	});
 export const adminSyncUsage = () => call(US + "admin_sync_usage");
 
@@ -856,17 +874,10 @@ export const disconnectSubscription = () => call("jarvis.oauth.api.disconnect");
 
 // --- LLM Monitor (System-Manager gated server-side). Real Bifrost usage, NOT the getUsage estimate. ---
 export const getLlmUsage = () => call("jarvis.account.get_llm_usage");
-export const getLlmConnectionStatus = () => call("jarvis.account.get_llm_connection_status");
 // Expired chat-subscription sign-ins for the banner, the failed-message card and the Settings
 // rail. Open to every workspace member; a member only learns whether THEIR chats are failing.
 export const getSubscriptionNotice = () =>
 	call("jarvis.subscription_health.get_subscription_notice");
-// The member-tier half of the same badge (jarvis#711). Returns ONLY { state },
-// one of ok / applying / attention / down - no shape, no model or provider
-// names, no profile ids, and no reason for "attention". Any workspace user may
-// call it; an admin uses getLlmConnectionStatus above instead, which is a
-// superset of this verdict.
-export const getLlmConnectionHealth = () => call("jarvis.account.get_llm_connection_health");
 export const getAccount = () => call("jarvis.account.get_account");
 // BILLING plan lifecycle. Not to be confused with disconnectSubscription
 // above, which drops the LLM PROVIDER subscription (ChatGPT/Claude OAuth).
@@ -1267,3 +1278,26 @@ export const whatsappSetTemplateMapping = ({ templateKey, useFor, fills }) =>
 	});
 export const whatsappSendTest = ({ template, language, params, to }) =>
 	call(WA + "send_test", { template, language, params: JSON.stringify(params), to });
+
+// The WhatsApp assistant (jarvis.whatsapp.assistant_api). The manager calls all return the
+// whole assistant state; the last two are for any user with a linked number.
+const WAA = "jarvis.whatsapp.assistant_api.";
+export const whatsappAssistant = () => call(WAA + "get_assistant");
+export const whatsappSaveAssistant = ({ enabled, name, aliases, days }) =>
+	call(WAA + "save_assistant", {
+		// Left out by the form's Save: the server then keeps the switch as it is.
+		...(enabled === undefined ? {} : { enabled: enabled ? 1 : 0 }),
+		name,
+		aliases,
+		message_retention_days: days,
+	});
+export const whatsappSearchUsers = (query) => call(WAA + "search_users", { query });
+export const whatsappAddSender = ({ number, user }) => call(WAA + "add_sender", { number, user });
+export const whatsappSetSenderEnabled = (number, enabled) =>
+	call(WAA + "set_sender_enabled", { number, enabled: enabled ? 1 : 0 });
+export const whatsappSetSenderUser = ({ number, user }) =>
+	call(WAA + "set_sender_user", { number, user });
+export const whatsappRemoveSender = (number) => call(WAA + "remove_sender", { number });
+export const whatsappRetryPush = () => call(WAA + "retry_push");
+export const whatsappMyNumbers = () => call(WAA + "my_numbers");
+export const whatsappCreateCode = (number) => call(WAA + "create_code", { number });

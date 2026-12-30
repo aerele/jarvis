@@ -63,6 +63,7 @@ def _shareable(doc) -> bool:
 		and doc.status == "Active"
 		and doc.get("origin_page") != "dashboards"
 		and not cint(doc.get("file_box"))
+		and not cint(doc.get("whatsapp_assistant"))
 		and frappe.db.exists(MESSAGE, {"conversation": doc.name})
 	)
 

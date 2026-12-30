@@ -8,16 +8,48 @@
  "field_order": [
   "run_id",
   "session_key",
+  "conversation",
   "user",
+  "usage_kind",
+  "attribution_scope",
+  "auxiliary_feature",
   "profile_agent_id",
   "profile_tier",
   "model",
+  "recorded_provider",
+  "recorded_auth_mode",
   "tokens_in",
   "tokens_out",
   "tokens_out_estimated",
+  "recorded_period_key",
   "cache_read",
   "cache_write",
   "cache_reported",
+  "reasoning_tokens",
+  "additional_reasoning_tokens",
+  "reasoning_reported",
+  "reasoning_included_in_output",
+  "reasoning_inclusion_mode",
+  "service_tier",
+  "cache_ttl",
+  "measurement_status",
+  "pricing_recorded",
+  "price_source",
+  "price_currency",
+  "has_input_price",
+  "input_price_per_1m",
+  "has_output_price",
+  "output_price_per_1m",
+  "has_cache_read_price",
+  "cache_read_price_per_1m",
+  "has_cache_write_price",
+  "cache_write_price_per_1m",
+  "has_reasoning_price",
+  "reasoning_price_per_1m",
+  "long_context_applied",
+  "service_tier_priced",
+  "provider_cost_reported",
+  "provider_cost_usd",
   "tool_calls",
   "day"
  ],
@@ -38,12 +70,40 @@
    "in_list_view": 1
   },
   {
+   "fieldname": "conversation",
+   "fieldtype": "Data",
+   "label": "Conversation",
+   "length": 140,
+   "description": "Conversation ID when the interactive turn or auxiliary operation belongs to a specific conversation."
+  },
+  {
    "fieldname": "user",
    "fieldtype": "Data",
    "label": "User",
    "search_index": 1,
    "in_list_view": 1,
-   "description": "Snapshot of Jarvis Chat Session.user at write time (Data, not a Link, matching this table's other snapshot fields). Can be empty on a VALID_ZERO turn whose session_key has no Jarvis Chat Session row (no mapping to attribute to) - downstream rollups must filter blank-user rows rather than treating them as a real user."
+   "description": "Snapshot of initiating user at write time (Data, not a Link, matching this table's other snapshot fields). Empty for workspace-owned auxiliary usage or unattributed legacy rows."
+  },
+  {
+   "fieldname": "usage_kind",
+   "fieldtype": "Data",
+   "label": "Usage Kind",
+   "length": 32,
+   "description": "Classification of AI usage: interactive, auxiliary_user, auxiliary_workspace, or unattributed."
+  },
+  {
+   "fieldname": "attribution_scope",
+   "fieldtype": "Data",
+   "label": "Attribution Scope",
+   "length": 32,
+   "description": "Visibility scope: user (personal + workspace), workspace (authorized workspace analytics only), or unattributed."
+  },
+  {
+   "fieldname": "auxiliary_feature",
+   "fieldtype": "Data",
+   "label": "Auxiliary Feature",
+   "length": 64,
+   "description": "Internal feature identifier for auxiliary operations (title, suggest_replies, suggestions, polish, compaction, wiki_lint, etc.)."
   },
   {
    "fieldname": "profile_agent_id",
@@ -64,6 +124,20 @@
    "label": "Model",
    "in_list_view": 1,
    "description": "usage.resolved_model_identity(row) for this turn - the same decode the aggregate + per-model accrual use, so this row's credit can never disagree with them."
+  },
+  {
+   "fieldname": "recorded_provider",
+   "fieldtype": "Data",
+   "label": "Recorded Provider",
+   "length": 140,
+   "description": "Canonical billing/inference provider resolved at turn recording time so future settings changes never rewrite historical attribution."
+  },
+  {
+   "fieldname": "recorded_auth_mode",
+   "fieldtype": "Data",
+   "label": "Recorded Auth Mode",
+   "length": 32,
+   "description": "Execution credential mode resolved at turn recording time ('api_key', 'subscription', 'local', or blank when unattributed) so settings changes never rewrite historical cost attribution."
   },
   {
    "fieldname": "tokens_in",
@@ -88,6 +162,13 @@
    "description": "True when tokens_out is ceil(reply characters / 4) because the claude-cli runtime saved only a partial streamed output count (jarvis-admin-v2#631). Thinking tokens are not in the reply text, so an estimate still undercounts them."
   },
   {
+   "fieldname": "recorded_period_key",
+   "fieldtype": "Data",
+   "label": "Recorded Period Key",
+   "length": 32,
+   "description": "Active limit-period bucket key (D:..., W:..., M:..., or ALL) at original turn accrual time for safe delayed reconciliation across period/config transitions."
+  },
+  {
    "fieldname": "cache_read",
    "fieldtype": "Int",
    "label": "Cache Read",
@@ -109,6 +190,167 @@
    "description": "True when the gateway row carried a cacheRead or cacheWrite key for this turn (a real 0 counts). False means cache_read/cache_write are NOT a real zero measurement - the admin UI must render \"n/a\", not 0, when this is unchecked."
   },
   {
+   "fieldname": "reasoning_tokens",
+   "fieldtype": "Int",
+   "label": "Reasoning Tokens",
+   "default": "0",
+   "description": "Total numerical reasoning/thinking tokens reported in authoritative provider usage metadata (included + additional). Never estimated from visible reply text."
+  },
+  {
+   "fieldname": "additional_reasoning_tokens",
+   "fieldtype": "Int",
+   "label": "Additional Reasoning Tokens",
+   "default": "0",
+   "description": "Separately reported reasoning/thinking tokens NOT already embedded in tokens_out. Preserves mixed-reasoning transcripts accurately without double-counting included reasoning."
+  },
+  {
+   "fieldname": "reasoning_reported",
+   "fieldtype": "Check",
+   "label": "Reasoning Reported",
+   "default": "0",
+   "description": "True when authoritative reasoning token metadata was reported for this turn."
+  },
+  {
+   "fieldname": "reasoning_included_in_output",
+   "fieldtype": "Check",
+   "label": "Reasoning Included in Output",
+   "default": "1",
+   "description": "True when reasoning_tokens are already included inside tokens_out (e.g. Anthropic, OpenAI, DeepSeek) so cost calculation never double-counts them."
+  },
+  {
+   "fieldname": "reasoning_inclusion_mode",
+   "fieldtype": "Data",
+   "label": "Reasoning Inclusion Mode",
+   "length": 16,
+   "description": "Explicit inclusion mode: included, additional, mixed, or ambiguous."
+  },
+  {
+   "fieldname": "service_tier",
+   "fieldtype": "Data",
+   "label": "Service Tier",
+   "length": 32,
+   "description": "Recorded provider service tier when known (e.g. standard, batch, flex, priority)."
+  },
+  {
+   "fieldname": "cache_ttl",
+   "fieldtype": "Data",
+   "label": "Cache TTL",
+   "length": 16,
+   "description": "Recorded prompt cache retention duration when reported (e.g. 5m, 1h)."
+  },
+  {
+   "fieldname": "measurement_status",
+   "fieldtype": "Data",
+   "label": "Measurement Status",
+   "length": 32,
+   "description": "Measurement quality marker: complete, estimated_output, valid_zero, cache_only, partial, recovered, or missing."
+  },
+  {
+   "fieldname": "pricing_recorded",
+   "fieldtype": "Check",
+   "label": "Pricing Recorded",
+   "default": "0",
+   "description": "True when authoritative rates (catalog, gateway, custom, or explicit free) were snapshotted at recording time."
+  },
+  {
+   "fieldname": "price_source",
+   "fieldtype": "Data",
+   "label": "Price Source",
+   "length": 32,
+   "description": "Origin of snapshotted pricing: catalog, gateway, custom, free, provider_reported, fallback, or unpriced."
+  },
+  {
+   "fieldname": "price_currency",
+   "fieldtype": "Data",
+   "label": "Price Currency",
+   "length": 12,
+   "default": "USD"
+  },
+  {
+   "fieldname": "has_input_price",
+   "fieldtype": "Check",
+   "label": "Has Input Price",
+   "default": "0"
+  },
+  {
+   "fieldname": "input_price_per_1m",
+   "fieldtype": "Float",
+   "label": "Input Price Per 1M",
+   "precision": "6"
+  },
+  {
+   "fieldname": "has_output_price",
+   "fieldtype": "Check",
+   "label": "Has Output Price",
+   "default": "0"
+  },
+  {
+   "fieldname": "output_price_per_1m",
+   "fieldtype": "Float",
+   "label": "Output Price Per 1M",
+   "precision": "6"
+  },
+  {
+   "fieldname": "has_cache_read_price",
+   "fieldtype": "Check",
+   "label": "Has Cache Read Price",
+   "default": "0"
+  },
+  {
+   "fieldname": "cache_read_price_per_1m",
+   "fieldtype": "Float",
+   "label": "Cache Read Price Per 1M",
+   "precision": "6"
+  },
+  {
+   "fieldname": "has_cache_write_price",
+   "fieldtype": "Check",
+   "label": "Has Cache Write Price",
+   "default": "0"
+  },
+  {
+   "fieldname": "cache_write_price_per_1m",
+   "fieldtype": "Float",
+   "label": "Cache Write Price Per 1M",
+   "precision": "6"
+  },
+  {
+   "fieldname": "has_reasoning_price",
+   "fieldtype": "Check",
+   "label": "Has Reasoning Price",
+   "default": "0"
+  },
+  {
+   "fieldname": "reasoning_price_per_1m",
+   "fieldtype": "Float",
+   "label": "Reasoning Price Per 1M",
+   "precision": "6"
+  },
+  {
+   "fieldname": "long_context_applied",
+   "fieldtype": "Check",
+   "label": "Long Context Applied",
+   "default": "0"
+  },
+  {
+   "fieldname": "service_tier_priced",
+   "fieldtype": "Check",
+   "label": "Service Tier Priced",
+   "default": "1"
+  },
+  {
+   "fieldname": "provider_cost_reported",
+   "fieldtype": "Check",
+   "label": "Provider Cost Reported",
+   "default": "0"
+  },
+  {
+   "fieldname": "provider_cost_usd",
+   "fieldtype": "Float",
+   "label": "Provider Cost USD",
+   "precision": "6"
+  },
+  {
    "fieldname": "tool_calls",
    "fieldtype": "Int",
    "label": "Tool Calls",
@@ -127,7 +369,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-10-07 12:00:00.000000",
+ "modified": "2026-12-20 12:30:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Turn Usage",

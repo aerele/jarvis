@@ -14,7 +14,7 @@ export const slotCount = (text) =>
 export const statusTheme = (status) =>
 	status === "APPROVED"
 		? "green"
-		: status === "PENDING" || status === "IN_APPEAL"
+		: ["PENDING", "IN_APPEAL", "NOT_CHECKED"].includes(status)
 		? "orange"
 		: "red";
 

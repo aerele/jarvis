@@ -38,6 +38,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat import turn_state as ts
+from jarvis.tests.race_harness import other_connection
 
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
@@ -187,6 +188,31 @@ class TestUnfinishedTurn(_TurnStateTestCase):
 
 
 class TestLinearPathWinAndReplay(_TurnStateTestCase):
+	def test_finalize_done_does_not_lock_another_chats_open_effects(self):
+		"""Replies that finish together must not wait for, or deadlock on, each other."""
+		mine, other = "ts_lk_mine", "ts_lk_other"
+		for rid in (mine, other):
+			conv = self._mk_conv()
+			self._mk_turn(conv, rid, self._mk_msg(conv, 1), "finalizing", version=5)
+			ts.insert_required_effects(rid, list(ts.EFFECT_NAMES))
+		frappe.db.sql(f"UPDATE `tab{ts.EFFECT}` SET status='done' WHERE turn=%s", mine)
+		# Finished effects of old replies: only on a table this size does MariaDB pick the
+		# status index, which is what locked the other chat's rows.
+		frappe.db.sql(
+			f"INSERT INTO `tab{ts.EFFECT}` (name, turn, effect_name, status)"
+			" SELECT CONCAT('ts_lk_fill::', seq), CONCAT('ts_lk_fill', seq DIV 11), 'usage', 'done'"
+			" FROM seq_1_to_20000"
+		)
+		self.addCleanup(frappe.db.commit)
+		self.addCleanup(frappe.db.sql, f"DELETE FROM `tab{ts.EFFECT}` WHERE name LIKE 'ts_lk_fill::%%'")
+		frappe.db.commit()
+		frappe.db.sql(f"ANALYZE TABLE `tab{ts.EFFECT}`")
+		self.assertTrue(ts.finalize_done(mine, 5))  # not committed: its locks are still held
+		with other_connection() as db:
+			db.sql("SET innodb_lock_wait_timeout=1")
+			db.sql(f"UPDATE `tab{ts.EFFECT}` SET status='running' WHERE name=%s", f"{other}::usage")
+		frappe.db.commit()
+
 	def test_full_success_path(self):
 		conv = self._mk_conv()
 		seed = self._mk_msg(conv, 1)

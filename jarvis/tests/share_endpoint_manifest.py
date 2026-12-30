@@ -54,8 +54,6 @@ _unrelated(
     get_billing_profile
     get_invoices
     get_llm_apply_operation
-    get_llm_connection_health
-    get_llm_connection_status
     get_llm_usage
     get_subscription_status
     is_onboarded
@@ -93,6 +91,14 @@ _unrelated(
 	"""
     pairing_challenge
     vouch_session
+    """,
+)
+
+_unrelated(
+	"jarvis.api",
+	"Plugin-signed write-ledger status: the signed session bearer alone selects the conversation, and the call id is looked up only inside it; chat identifiers grant no authority.",
+	"""
+    tool_call_status
     """,
 )
 
@@ -224,11 +230,14 @@ _unrelated(
 
 _unrelated(
 	"jarvis.chat.api",
-	"Workspace catalogue/search/prewarm or doctype metadata, not a conversation-directed operation.",
+	"Workspace catalogue/search/prewarm, usage dashboard or doctype metadata, not a conversation-directed operation.",
 	"""
     get_chat_ui_settings
     get_doctype_fields
     get_model_catalog_ui
+    get_provider_balances
+    get_subscription_usage
+    get_usage_dashboard
     list_tools
     search_workspace
     warm_session
@@ -536,7 +545,9 @@ _unrelated(
 	"jarvis.chat.user_settings_api",
 	"Caller preferences and admin usage controls, separate from conversation access.",
 	"""
+    admin_get_user_usage_report
     admin_list_user_usage
+    admin_reset_user_tokens
     admin_set_user_limit
     admin_set_user_model_limit
     admin_sync_usage
@@ -652,6 +663,14 @@ _unrelated(
     get_push_config
     subscribe
     unsubscribe
+    """,
+)
+
+_unrelated(
+	"jarvis.whatsapp.sync",
+	"Data-free ping: queues this site's own pull from admin; identifiers do not grant conversation access.",
+	"""
+    nudge
     """,
 )
 
@@ -830,6 +849,23 @@ _unrelated(
     send_test
     set_default_country_code
     set_template_mapping
+    """,
+)
+
+_unrelated(
+	"jarvis.whatsapp.assistant_api",
+	"WhatsApp assistant settings and allowed numbers for System Manager or Jarvis Admin, and the caller's own numbers and code; no conversation lookup.",
+	"""
+    add_sender
+    create_code
+    get_assistant
+    my_numbers
+    remove_sender
+    retry_push
+    save_assistant
+    search_users
+    set_sender_enabled
+    set_sender_user
     """,
 )
 
@@ -1013,6 +1049,10 @@ ENDPOINTS.update(
 		},
 		"jarvis.chat.approvals_api.decide_held_action": {
 			"arguments": {"action": "skip", "name": "$pending_action"},
+			"scope": "chat_scoped",
+		},
+		"jarvis.chat.approvals_api.decide_whatsapp_draft": {
+			"arguments": {"action": "reject", "name": "$pending_action"},
 			"scope": "chat_scoped",
 		},
 		"jarvis.chat.approvals_api.discard_sheet": {

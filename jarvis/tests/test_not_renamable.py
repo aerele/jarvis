@@ -58,6 +58,7 @@ NOT_RENAMABLE = (
 	"Jarvis User Memory",
 	"Jarvis Chat Turn",
 	"Jarvis Turn Effect",
+	"Jarvis Tool Write",
 	"Jarvis Turn Usage",
 	"Jarvis Chat Session",
 	"MCP OAuth Token",
@@ -89,6 +90,8 @@ NOT_RENAMABLE = (
 	"Jarvis Preference Suggestion",
 	"Jarvis WhatsApp Message",
 	"Jarvis WhatsApp Template",
+	"Jarvis WhatsApp User",
+	"Jarvis WhatsApp Inbound",
 	"Jarvis Pattern Use",
 )
 

@@ -1,0 +1,99 @@
+{
+  "doctype": "DocType",
+  "name": "Jarvis WhatsApp User",
+  "module": "Jarvis",
+  "custom": 0,
+  "engine": "InnoDB",
+  "autoname": "field:number",
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "field_order": [
+    "number",
+    "user",
+    "enabled",
+    "verified",
+    "verified_at",
+    "code_hash",
+    "code_expires_at",
+    "code_attempts"
+  ],
+  "fields": [
+    {
+      "fieldname": "number",
+      "fieldtype": "Data",
+      "label": "Number",
+      "reqd": 1,
+      "unique": 1,
+      "in_list_view": 1,
+      "description": "Digits only, with the country code, for example 919999900000.",
+      "read_only": 1
+    },
+    {
+      "fieldname": "user",
+      "fieldtype": "Link",
+      "label": "User",
+      "options": "User",
+      "reqd": 1,
+      "in_list_view": 1,
+      "search_index": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "enabled",
+      "fieldtype": "Check",
+      "label": "Enabled",
+      "default": "1",
+      "in_list_view": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "verified",
+      "fieldtype": "Check",
+      "label": "Verified",
+      "default": "0",
+      "in_list_view": 1,
+      "description": "Set when the user sends their code from this number.",
+      "read_only": 1
+    },
+    {
+      "fieldname": "verified_at",
+      "fieldtype": "Datetime",
+      "label": "Verified At",
+      "read_only": 1
+    },
+    {
+      "fieldname": "code_hash",
+      "fieldtype": "Data",
+      "label": "Code Hash",
+      "hidden": 1,
+      "permlevel": 1,
+      "no_copy": 1,
+      "print_hide": 1,
+      "report_hide": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "code_expires_at",
+      "fieldtype": "Datetime",
+      "label": "Code Expires At",
+      "read_only": 1
+    },
+    {
+      "fieldname": "code_attempts",
+      "fieldtype": "Int",
+      "label": "Code Attempts",
+      "default": "0",
+      "read_only": 1
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1
+    },
+    {
+      "role": "Jarvis Admin",
+      "read": 1
+    }
+  ]
+}

@@ -13,7 +13,15 @@
     "last_pull_at",
     "last_error",
     "connect_pending_since",
-    "status_checked_at"
+    "status_checked_at",
+    "assistant_enabled",
+    "assistant_name",
+    "assistant_aliases",
+    "message_retention_days",
+    "business_number",
+    "senders_pushed_hash",
+    "senders_push_error",
+    "templates_number_id"
   ],
   "fields": [
     {
@@ -57,6 +65,61 @@
       "fieldname": "status_checked_at",
       "fieldtype": "Datetime",
       "label": "Status Checked At",
+      "read_only": 1
+    },
+    {
+      "fieldname": "assistant_enabled",
+      "fieldtype": "Check",
+      "label": "Assistant Enabled",
+      "default": "0",
+      "description": "Listed and verified users can ask Jarvis for work by writing to the business number."
+    },
+    {
+      "fieldname": "assistant_name",
+      "fieldtype": "Data",
+      "label": "Assistant Name",
+      "description": "The name a user writes in a message to call the assistant, for example Priya."
+    },
+    {
+      "fieldname": "assistant_aliases",
+      "fieldtype": "Small Text",
+      "label": "Assistant Aliases",
+      "description": "Other spellings of the name, one per line."
+    },
+    {
+      "fieldname": "message_retention_days",
+      "fieldtype": "Int",
+      "label": "Keep Messages For (Days)",
+      "default": "90",
+      "description": "Older incoming messages are deleted every day. A request also stays in its Jarvis chat until someone deletes that chat."
+    },
+    {
+      "fieldname": "business_number",
+      "fieldtype": "Data",
+      "label": "Business Number",
+      "description": "The connected number, as Meta shows it.",
+      "read_only": 1
+    },
+    {
+      "fieldname": "senders_pushed_hash",
+      "fieldtype": "Data",
+      "label": "Senders Pushed Hash",
+      "hidden": 1,
+      "description": "Fingerprint of the number list the Jarvis server last accepted.",
+      "read_only": 1
+    },
+    {
+      "fieldname": "senders_push_error",
+      "fieldtype": "Small Text",
+      "label": "Senders Push Error",
+      "read_only": 1
+    },
+    {
+      "fieldname": "templates_number_id",
+      "fieldtype": "Data",
+      "label": "Templates Number ID",
+      "hidden": 1,
+      "description": "The connected number the template list was fetched for.",
       "read_only": 1
     }
   ],

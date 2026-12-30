@@ -253,7 +253,7 @@ onMounted(() => {
 // settingsApplying, which is what SettingsDialog's go() AND the store's own
 // openSettings() both check before changing settingsSection (jarvis#821
 // review: go() alone left every OTHER writer of settingsSection, e.g.
-// GeneralPane's "AI models" buttons routed through store.openSettings, free
+// ChatView's connect-a-model banner through store.openSettings, free
 // to unmount this pane mid-apply).
 //
 // Two ways this is guaranteed to clear, never stick true:

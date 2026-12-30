@@ -1613,6 +1613,14 @@ def _assemble_prompt(
 	# before any attachment work; the same words are checked again on the finished prompt.
 	typed = user_message or ""
 	directive_filter.refuse_typed(typed)
+	whatsapp_clause = ""
+	if conv.get("whatsapp_assistant"):
+		from jarvis.whatsapp.assistant import prompt as whatsapp_prompt
+
+		whatsapp_clause = whatsapp_prompt.CLAUSE
+		if msg_row.get("origin") == "whatsapp":
+			# The stored message is for the reader. The model gets the forwarded text fenced.
+			user_message = whatsapp_prompt.model_text(message_id, user_message or "")
 	# Prepend today's date AND the chat user's Frappe id as a context line so
 	# the agent (AGENTS.md tells it to treat the leading ``[Context: ...]``
 	# as system, not user) can (a) resolve relative time expressions
@@ -1681,7 +1689,11 @@ def _assemble_prompt(
 	# title, the decision or the actor's name must not become a trusted "the user invoked these
 	# skills" clause (nor an armed-skill one). File Box routing answers use the same origin and
 	# keep today's behaviour.
-	if msg_row.get("origin") == "board_answer" and not conv.file_box:
+	# A WhatsApp request (origin "whatsapp") may quote text that someone else wrote.
+	bench_written = msg_row.get("origin") == "whatsapp" or (
+		msg_row.get("origin") == "board_answer" and not conv.file_box
+	)
+	if bench_written:
 		turn_invoked_slugs = set()
 	else:
 		turn_invoked_slugs = invoked_skill_slugs(user_message or "", user=chat_user)
@@ -1756,7 +1768,7 @@ def _assemble_prompt(
 		# from; "N personal skills saved, search with find_skills" invited a search that
 		# ended in an unrelated write. File Box routing answers also use `board_answer`
 		# (filebox_skills.py), and keep the nudge.
-		if msg_row.get("origin") == "board_answer" and not conv.file_box:
+		if bench_written:
 			personal_clause = ""
 	except Exception:
 		personal_clause = ""
@@ -1861,7 +1873,7 @@ def _assemble_prompt(
 		# customizations clause is org-level too, so it sits with the org
 		# clauses - before personal, which stays last.
 		f"[Context: today is {today}{locale_clause}{versions_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
-		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{armed_skill_run_clause}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
+		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{armed_skill_run_clause}{whatsapp_clause}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
 		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{prefs_clause}{notes_clause}]"
 		f"{ground_block}{hint_marker}"
 		f"\n\n{user_message or ''}"
@@ -2426,18 +2438,45 @@ def handle_chat_send(payload: dict) -> None:
 
 						_row = _usage.fetch_fresh_session_row(sess, conv.session_key)
 						if _row:
-							_outcome = _usage.record_turn_usage(conv.session_key, _row)
+							if (
+								_row.get("totalTokensFresh")
+								and isinstance(_row.get("lastRunId"), str)
+								and _row.get("lastRunId").strip()
+							):
+								try:
+									_usage.reconcile_estimated_turn_usage(_row["lastRunId"].strip(), _row)
+								except Exception as _rec_err:
+									if txn.is_write_conflict(_rec_err):
+										txn.report_lost_race(
+											_rec_err, title="chat: usage correction lost a write race"
+										)
+									else:
+										frappe.logger("jarvis.usage").warning(
+											"turn_handler: estimated usage reconciliation failed",
+											exc_info=True,
+										)
+							# Commits, and writes a row this user's other turns write too: start on
+							# the present, and replay a lost race rather than lose the usage.
+							_outcome = txn.replay_on_conflict(
+								lambda: _usage.record_turn_usage(conv.session_key, _row),
+								label=f"turn_handler usage {run_id}",
+								fresh=True,
+							)
 							# A completed turn proves its sign-in works, but only when its
 							# row was fresh (a retry row may name a previous turn's model).
 							# Never raises.
 							from jarvis import subscription_health as _sub_health
 
 							_sub_health.note_recorded_turn(_outcome, _row)
-					except Exception:
-						frappe.log_error(
-							title="chat: usage record hook failed",
-							message=frappe.get_traceback(),
-						)
+					except Exception as _usage_err:
+						# The reply is finished: a write conflict must not turn it into an error.
+						if txn.is_write_conflict(_usage_err):
+							txn.report_lost_race(_usage_err, title="chat: usage record hook failed")
+						else:
+							frappe.log_error(
+								title="chat: usage record hook failed",
+								message=frappe.get_traceback(),
+							)
 		except AgentUnreachableError as e:
 			# Pre-ack only (relay_turn_events never raises): the run never
 			# started, so this is a real, retriable error. Gray zone: a
@@ -3180,13 +3219,14 @@ DRAFTING_CLAUSE = (
 
 def _runs_without_cards(conv, binding) -> bool:
 	"""Whether this chat runs ``create_doc`` / ``update_doc`` with no card for a person to
-	read, or is not a plain one-owner chat: a shared chat, a File Box chat, auto mode, an
-	armed macro, an approved skill run, a typed "confirm all". These are the conversation
+	read, or is not a plain one-owner chat: a shared chat, a File Box chat, a chat started
+	from WhatsApp (its card goes to the board), auto mode, an armed macro, an approved skill run, a typed "confirm all". These are the conversation
 	flags ``api._run_tool`` reads to skip or hold the park, so the waiting-draft reminder and
 	the drafting note skip on the same set."""
 	return bool(
 		binding is not None
 		or conv.get("file_box")
+		or conv.get("whatsapp_assistant")
 		or conv.get("auto_mode")
 		or conv.get("skip_confirmation")
 		or conv.get("skill_autorun")

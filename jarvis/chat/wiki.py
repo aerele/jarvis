@@ -905,10 +905,12 @@ def maybe_nudge(conversation_id: str, user: str, run_id: str | None = None) -> N
 
 
 def _maybe_nudge(conversation_id: str, user: str) -> None:
+	from jarvis.whatsapp.assistant.chat import is_assistant_chat
+
 	if not wiki_enabled():
 		return
 	conv = frappe.db.get_value(CONV, conversation_id, ["name", "file_box"], as_dict=True)
-	if not conv or cint(conv.file_box):
+	if not conv or cint(conv.file_box) or is_assistant_chat(conversation_id):
 		return
 	cache = frappe.cache()
 	if cache.get_value(_NUDGE_OFF_KEY.format(conv=conversation_id), expires=True):
@@ -1197,12 +1199,18 @@ def _extract_page_updates(note, entities, suggested, existing) -> list | None:
 		# is written in English (translating the source) or in the source's
 		# own language, per Jarvis Settings.
 		system = _INGEST_SYSTEM + "\n\n" + knowledge_language.language_directive()
+		note_owner = (getattr(note, "owner", "") or "").strip()
+		eff_user = note_owner if (note_owner and note_owner not in ("Administrator", "Guest")) else ""
 		raw = voice.openrouter_complete(
 			[
 				{"role": "system", "content": system},
 				{"role": "user", "content": user_prompt},
 			],
 			max_tokens=4000,
+			usage_feature="wiki_ingest",
+			usage_user=eff_user,
+			usage_scope="user" if eff_user else "workspace",
+			conversation=(getattr(note, "conversation", "") or "").strip(),
 		)
 	except Exception:
 		frappe.log_error(title="wiki: ingest extraction failed", message=frappe.get_traceback())
@@ -2367,7 +2375,6 @@ def get_wiki_page(slug: str) -> dict:
 		"ref_name": doc.ref_name,
 		"summary": doc.summary,
 		"body_md": doc.body_md,
-		"sensitivity": doc.sensitivity,
 		"status": doc.status,
 		"scope": doc.get("scope") or "Org",
 		"target_role": doc.get("target_role"),

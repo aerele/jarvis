@@ -393,6 +393,11 @@ def _effect_file_box_sheet_seal(ctx: _Ctx) -> None:
 			filebox_cards.park_from_turn(ctx.conversation, ctx.turn.get("assistant_message"))
 	finally:
 		held_sheet_seal.seal_turn(ctx.conversation, ctx.run_id)
+	# A chat started from WhatsApp has the same need: its card goes on the board, or its
+	# owner hears that it waits. A no-op read for every other conversation.
+	from jarvis.whatsapp.assistant import turn_end
+
+	turn_end.on_turn_end(ctx.conversation, ctx.run_id)
 
 
 def _effect_macro_advance(ctx: _Ctx) -> None:
