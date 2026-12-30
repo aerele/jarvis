@@ -14,7 +14,6 @@ from frappe.tests.utils import FrappeTestCase
 
 from jarvis import admin_client, compat
 from jarvis.admin_client import (
-	DEFAULT_ADMIN_URL,
 	DEFAULT_TIMEOUT_S,
 	AdminAmbiguousError,
 	AdminAuthError,
@@ -1696,7 +1695,7 @@ class TestOnboardingClient(FrappeTestCase):
 		_settings_clear_admin()
 
 	def test_signup_unwraps_data_and_uses_default_url_when_unset(self):
-		_settings_clear_admin()  # no jarvis_admin_url → DEFAULT_ADMIN_URL
+		_settings_clear_admin()  # no jarvis_admin_url → the built-in API base (join name)
 		captured = {}
 
 		def _fake_post(url, json=None, headers=None, timeout=None):
@@ -1716,7 +1715,8 @@ class TestOnboardingClient(FrappeTestCase):
 			out = admin_client.signup("e@x.com", "Co", "Annual Plan")
 		self.assertEqual(out["api_key"], "k")
 		self.assertEqual(out["api_secret"], "s")
-		self.assertTrue(captured["url"].startswith(DEFAULT_ADMIN_URL))
+		# MP3.5 J-2: the transport's built-in base is the join name, not the human admin URL.
+		self.assertTrue(captured["url"].startswith(admin_client._AERELE_JOIN_ADMIN_URL + "/"))
 		self.assertIn("billing.signup.signup", captured["url"])
 		self.assertEqual(captured["json"]["email"], "e@x.com")
 
@@ -3236,6 +3236,11 @@ class TestTermsUrl(FrappeTestCase):
 			patch.object(admin_client, "_admin_url", return_value="https://erp.reseller.example"),
 		):
 			self.assertEqual(admin_client.terms_url(), "https://erp.reseller.example/terms")
+
+	def test_the_new_stock_name_links_the_marketing_site_too(self):
+		for base in (admin_client._AERELE_JOIN_ADMIN_URL, "https://JOIN.Fleet.Klerk.IN"):
+			with patch.object(admin_client, "_admin_url", return_value=base):
+				self.assertEqual(admin_client.terms_url(), admin_client.MARKETING_TERMS_URL)
 
 	def test_stock_admin_in_different_case_is_still_stock(self):
 		"""Scheme and host are case-insensitive (RFC 3986); a shouty-cased
