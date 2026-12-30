@@ -401,10 +401,14 @@ def _refuse_over_limit(number: str, user: str, request: list) -> None:
 
 	key = f"jarvis:whatsapp:assistant_limit:{user}"
 <<<<<<< HEAD
+<<<<<<< HEAD
 	if frappe.cache().get_value(key, expires=True):
 		return
 =======
 	if frappe.cache().get_value(key):
+=======
+	if frappe.cache().get_value(key, expires=True):
+>>>>>>> 964f575 (fix(whatsapp): carry the version 15 fixes over from the backports)
 		return _ignore(request)
 >>>>>>> 672186c (feat(whatsapp): tell people when the assistant did not take their message)
 	frappe.cache().set_value(key, 1, expires_in_sec=3600)
