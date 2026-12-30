@@ -197,7 +197,7 @@ def _store_templates(rows: list[dict]) -> int:
 
 def apply_orphan(wamid: str) -> None:
 	"""A status can arrive before the send call returns its wamid. Apply it once known."""
-	item = frappe.cache().get_value(_orphan_key(wamid))
+	item = frappe.cache().get_value(_orphan_key(wamid), expires=True)
 	if item:
 		_apply_status(item)
 
