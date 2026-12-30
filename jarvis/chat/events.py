@@ -151,6 +151,11 @@ def publish_to_user(user: str, payload: dict[str, Any]) -> None:
 			# failure path if the conversation was concurrently removed.
 			pass
 	frappe.publish_realtime(CHANNEL, message, user=user)
+	# A phone with the app closed still hears about a finished reply or a card waiting
+	# for approval. Filters inline, sends from a queued job (jarvis.mobile.push).
+	from jarvis.mobile.push import queue_push
+
+	queue_push(user, message)
 
 
 def accumulate_assistant_text(previous: str, event: dict) -> str:

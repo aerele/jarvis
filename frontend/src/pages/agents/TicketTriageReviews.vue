@@ -23,7 +23,12 @@
 			<p v-else-if="!rows.length && !error" class="mt-6">
 				No Ticket Triage proposals are available to you.
 			</p>
-			<div v-for="row in rows" :key="row.name" class="mt-4 rounded border p-4">
+			<div
+				v-for="row in rows"
+				:key="row.name"
+				class="mt-4 rounded border p-4"
+				:class="row.name === linked() && 'ring-2 ring-outline-gray-3'"
+			>
 				<div class="flex flex-wrap items-center justify-between gap-3">
 					<a
 						:href="'/helpdesk/tickets/' + encodeURIComponent(row.ticket)"
@@ -79,10 +84,15 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import { Breadcrumbs, Button, call } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 const endpoint = "jarvis.chat.ticket_triage.";
+const route = useRoute();
+// ?proposal= (a notice's link) leads the list, however old it is.
+const linked = () => String(route?.query?.proposal || "");
+let missedLink = false; // one opened while a request ran
 const rows = ref([]);
 const loading = ref(false);
 const saving = ref("");
@@ -100,6 +110,15 @@ function changeText(current, proposed) {
 		? `${current || "Unset"} → ${proposed}`
 		: `${current || "Unset"} (no change)`;
 }
+async function loadProposal(name) {
+	try {
+		return await call(endpoint + "get_ticket_triage_proposal", { name });
+	} catch {
+		error.value =
+			"The linked review could not be opened. It may no longer be yours. Select Refresh to try again.";
+		return null;
+	}
+}
 async function load(append = false) {
 	if (loading.value || saving.value) return;
 	loading.value = true;
@@ -108,7 +127,13 @@ async function load(append = false) {
 		const data = await call(endpoint + "list_ticket_triage_proposals", {
 			start: append ? start.value : 0,
 		});
-		rows.value = append ? [...rows.value, ...data.rows] : data.rows;
+		const lead = append ? "" : linked();
+		const first = lead
+			? data.rows.find((r) => r.name === lead) || (await loadProposal(lead))
+			: null;
+		const known = new Set(append ? rows.value.map((r) => r.name) : first ? [lead] : []);
+		const fresh = data.rows.filter((r) => !known.has(r.name));
+		rows.value = append ? [...rows.value, ...fresh] : first ? [first, ...fresh] : fresh;
 		start.value = data.next_start;
 		hasMore.value = data.has_more;
 	} catch {
@@ -116,6 +141,7 @@ async function load(append = false) {
 	} finally {
 		loading.value = false;
 	}
+	if (missedLink) openLink();
 }
 async function decide(row, approve) {
 	if (saving.value || loading.value) return;
@@ -128,7 +154,8 @@ async function decide(row, approve) {
 			{ name: row.name }
 		);
 		if (!result.ok)
-			error.value = "The change was blocked. Open the ticket and start a new review.";
+			error.value =
+				"The review was blocked because the record changed, so nothing was applied. Reload the page, then start a new review from the record.";
 		else row.status = result.status;
 		if (result.ok && approve) row.apply_status = "Applied";
 	} catch {
@@ -137,6 +164,15 @@ async function decide(row, approve) {
 	} finally {
 		saving.value = "";
 	}
+	const missed = missedLink;
+	missedLink = false;
+	// a failed decision's message stays: Refresh opens the link then
+	if (missed && !error.value) openLink();
+}
+function openLink() {
+	missedLink = !!(loading.value || saving.value);
+	if (!missedLink) return load();
 }
 onMounted(() => load());
+watch(linked, (name) => name && openLink());
 </script>

@@ -2,7 +2,6 @@ import re
 
 import frappe
 from frappe.model.document import Document
-from frappe.utils import escape_html
 
 # The write-conflict policy (#713) lives in jarvis.chat.txn so every shared-row writer
 # in chat uses the same rules; the private names stay for this module and its tests.
@@ -845,7 +844,12 @@ def _direct_subscription_blob(doc) -> tuple[str, dict]:
 
 # Int fields where a stored 0 means "off" and NO stored row means the reader's default.
 # Frappe cannot tell the two apart on save (see JarvisSettings._note_unset_zero_means_off).
-_ZERO_MEANS_OFF_FIELDS = ("intake_daily_cap", "intake_daily_cap_per_user", "conversation_retention_days")
+_ZERO_MEANS_OFF_FIELDS = (
+	"intake_daily_cap",
+	"intake_daily_cap_per_user",
+	"conversation_retention_days",
+	"keep_finished_turns_days",
+)
 
 
 class JarvisSettings(Document):
@@ -979,66 +983,12 @@ class JarvisSettings(Document):
 		self._validate_auth_mode_requirements()
 		self._validate_pattern_window()
 		self._validate_conversation_retention()
+		self._validate_keep_finished_turns()
 		self._validate_branding()
 		self._validate_public_address()
 		# The Desk boot carries the name and the logo; on_update drops its cache on a change.
 		self.flags.brand_changed = any(self.has_value_changed(f) for f in ("agent_name", "brand_logo"))
 		self.flags.shortcut_visibility_changed = self.has_value_changed("hide_shortcut_without_access")
-		self._validate_payment_calendar_reader()
-		self.flags.reader_routing_save_only = self._is_reader_routing_save_only()
-
-	def _validate_payment_calendar_reader(self):
-		"""Normalize the company lists (reader and cache), and refuse a company added in THIS save that does not exist.
-
-		Names are exact. Lines that were already saved are not re-checked, so a company deleted later
-		never blocks an unrelated save."""
-		from jarvis.payment_calendar.cache_state import CACHE_LIST_FIELDS
-		from jarvis.payment_calendar.routing import READER_LIST_FIELDS, parse_company_lines
-
-		before = self.get_doc_before_save()
-		for fieldname in (*READER_LIST_FIELDS, *CACHE_LIST_FIELDS):
-			lines = parse_company_lines(self.get(fieldname))
-			normalized = "\n".join(lines)
-			# An untouched empty list stays NULL: rewriting it to "" would read as a change.
-			if normalized != (self.get(fieldname) or ""):
-				self.set(fieldname, normalized)
-			already_saved = set(parse_company_lines(before.get(fieldname) if before else ""))
-			self._refuse_unknown_companies([name for name in lines if name not in already_saved])
-
-	@staticmethod
-	def _refuse_unknown_companies(added):
-		if not added:
-			return
-		# The database compares names without case, so the match is made exactly here.
-		found = set(frappe.get_all("Company", filters={"name": ("in", added)}, pluck="name"))
-		unknown = [name for name in added if name not in found]
-		if unknown:
-			# Administrator-typed text goes into the message: escape it.
-			names = ", ".join(frappe.bold(escape_html(name)) for name in unknown)
-			frappe.throw(
-				"Unknown company in the Payment Calendar reader or cache list: " + names,
-				frappe.ValidationError,
-			)
-
-	def _is_reader_routing_save_only(self) -> bool:
-		"""True when this save changes a reader or cache field and nothing the LLM sync reads.
-
-		Such a save is inert: it must not enqueue a sync, even on a site whose last sync did not end
-		ok (an unrelated re-save is the retry lever, but flipping the reader or cache switch is not a retry).
-		A change to the LLM config, a forced sync or a new key keeps the normal path."""
-		from jarvis.payment_calendar.cache_state import CACHE_FIELDS
-		from jarvis.payment_calendar.routing import READER_FIELDS
-
-		old = self.get_doc_before_save()
-		if old is None or not any(self.has_value_changed(f) for f in (*READER_FIELDS, *CACHE_FIELDS)):
-			return False
-		if self.flags.get("force_admin_sync") or self.flags.get("llm_api_key_changed"):
-			return False
-		if self.flags.get("llm_auth_mode_changed"):
-			return False
-		if any((self.get(f) or "") != (old.get(f) or "") for f in LLM_STRUCTURAL_FIELDS):
-			return False
-		return self.flags.get("pool_state_snapshot") == self._pool_state_snapshot(old)
 
 	def _preserve_agent_catalog_state(self):
 		"""Keep server-owned Apply state out of a crafted Settings save.
@@ -1082,6 +1032,20 @@ class JarvisSettings(Document):
 		if days != 0 and days < 7:
 			frappe.throw(
 				"Reclaim idle chat memory after must be 0 (never) or at least 7 days.",
+				frappe.ValidationError,
+			)
+
+	def _validate_keep_finished_turns(self):
+		"""Same floor as the chat memory setting: the daily job deletes for good, so a
+		value the job would read as something else (1 to 6 as 7, a negative number as
+		"keep forever") is refused, not saved. 0 = keep forever; unset = the default."""
+		raw = getattr(self, "keep_finished_turns_days", None)
+		if raw in (None, ""):
+			return
+		days = frappe.utils.cint(raw)
+		if days != 0 and days < 7:
+			frappe.throw(
+				"Keep finished reply records for must be 0 (forever) or at least 7 days.",
 				frappe.ValidationError,
 			)
 
@@ -1211,8 +1175,12 @@ class JarvisSettings(Document):
 		provider, direct_blob = _direct_subscription_blob(self)
 		admin_client.post_push_oauth_blob(provider, direct_blob)
 
-	def _sync_subscription_connect_restart(self) -> dict:
+	def _sync_subscription_connect_restart(self, idempotency_key: str | None = None) -> dict:
 		"""The subscription leg of the "restart" action's admin call.
+
+		``idempotency_key`` is the Apply attempt's key (see ``save_llm_pool``): it
+		rides on whichever admin call this makes, so a retried Apply resolves to the
+		operation admin already made instead of connecting the subscription twice.
 
 		Single call (``admin_client.post_subscription_connect``) to admin's
 		``api.tenant.subscription_connect``, which folds together what used to
@@ -1269,6 +1237,7 @@ class JarvisSettings(Document):
 					llm_provider,
 					model=self.llm_model or "",
 					base_url=self.llm_base_url or "",
+					**_idempotency_kwarg(idempotency_key),
 				)
 				or {}
 			)
@@ -1283,6 +1252,7 @@ class JarvisSettings(Document):
 					base_url=self.llm_base_url or "",
 					api_key=self._resolve_llm_secret_for_push(),
 					auth_mode=creds_wire_auth_mode(self.llm_auth_mode),
+					**_idempotency_kwarg(idempotency_key),
 				)
 				or {}
 			)
@@ -1310,9 +1280,6 @@ class JarvisSettings(Document):
 			# A concurrent reload can repopulate boot before this transaction commits.
 			# Invalidate again once the new preference is visible to other sessions.
 			frappe.db.after_commit.add(clear_brand_boot_cache)
-
-		if self.flags.get("reader_routing_save_only"):
-			return
 
 		# ------------------------------------------------------------------ #
 		# Unified LLM path (2026-06-26): models table rows or preset present.
@@ -1355,18 +1322,11 @@ class JarvisSettings(Document):
 	# Fields that only the Administrator identity may change (field -> label for the refusal).
 	_ADMIN_ONLY_FIELDS = {
 		"enforce_agent_min_model": "Enforce Agent Minimum Model",
-		"payment_calendar_chat_handoff": "Payment Calendar chat hand-off",
-		"payment_calendar_reader": "Payment Calendar reader mode",
-		"payment_calendar_reader_companies": "Payment Calendar reader served companies",
-		"payment_calendar_reader_shadow_companies": "Payment Calendar reader shadow companies",
-		"payment_calendar_cache": "Payment Calendar cache mode",
-		"payment_calendar_cache_companies": "Payment Calendar cache companies",
-		"payment_calendar_cache_full_cadence": "Payment Calendar cache full cadence",
 	}
 
 	def _guard_admin_only_fields(self):
 		"""Security review F4: the fields in ``_ADMIN_ONLY_FIELDS``
-		(enforce_agent_min_model, payment_calendar_chat_handoff) may change ONLY as
+		(enforce_agent_min_model) may change ONLY as
 		Administrator. Frappe's own permlevel gate (validate_higher_perm_levels,
 		runs before validate()) already reverts these permlevel-2 fields for a user
 		genuinely lacking write access there - but a tenant System Manager can
@@ -1488,6 +1448,10 @@ class JarvisSettings(Document):
 					)
 					# Mask in-memory so nothing downstream re-writes plaintext.
 					self.set("llm_api_key", "*" * 10)
+
+		from jarvis.chat.usage_limits_cache import invalidate_usage_limits
+
+		invalidate_usage_limits()
 
 		# Step 4: Route to pool or single-model path. Keyed on pool_mode, NOT
 		# proxy_active: an agent-direct pool still has to be pushed as a whole
@@ -1899,6 +1863,9 @@ class JarvisSettings(Document):
 		action = self._classify_llm_change()
 		if action is None:
 			return
+		from jarvis.chat.usage_limits_cache import invalidate_usage_limits
+
+		invalidate_usage_limits()
 		# Async path (2026-06-09): a container restart can take 30-60s on
 		# the admin side waiting for healthz to come back up. Blocking the
 		# save call for that long stalls the onboarding UI and feels
@@ -1947,6 +1914,10 @@ class JarvisSettings(Document):
 		# one "restart" are not the same op) but the in-worker Redis
 		# lock makes them run serially, not interleaved.
 		# Budget rationale lives on ADMIN_SYNC_RQ_TIMEOUT_S.
+		#
+		# The Apply attempt's idempotency key (set by save_llm_pool) rides along so a
+		# retried Apply resolves to the operation admin already made instead of
+		# pushing the same creds a second time. Absent for every other caller.
 		frappe.enqueue(
 			"jarvis.jarvis.doctype.jarvis_settings.jarvis_settings._enqueued_sync_via_admin",
 			queue="long",
@@ -1956,9 +1927,10 @@ class JarvisSettings(Document):
 			job_id=f"jarvis_settings_sync:{action}",
 			deduplicate=True,
 			action=action,
+			**_idempotency_kwarg(self.flags.get("apply_idempotency_key")),
 		)
 
-	def _sync_via_admin(self, action: str) -> None:
+	def _sync_via_admin(self, action: str, idempotency_key: str | None = None) -> None:
 		"""Prod path: route LLM creds through admin → fleet → agent container.
 
 		``action`` is the classifier output:
@@ -2001,7 +1973,9 @@ class JarvisSettings(Document):
 					# complete_paste_signin BEFORE this job ever runs), the unified
 					# table's oauth_blob just sits in subscription_accounts until
 					# something pushes it. See _sync_subscription_connect_restart.
-					result = self._sync_subscription_connect_restart() or {}
+					result = (
+						self._sync_subscription_connect_restart(**_idempotency_kwarg(idempotency_key)) or {}
+					)
 				else:
 					# In api_key mode the container reads the credential from this
 					# very push.
@@ -2013,6 +1987,7 @@ class JarvisSettings(Document):
 							base_url=self.llm_base_url or "",
 							api_key=secret,
 							auth_mode=creds_wire_auth_mode(self.llm_auth_mode),
+							**_idempotency_kwarg(idempotency_key),
 						)
 						or {}
 					)
@@ -3197,8 +3172,17 @@ def sync_pool_now(idempotency_key: str | None = None, force_probe: bool = False)
 	return outcome
 
 
+def _idempotency_kwarg(key: str | None) -> dict:
+	"""``{"idempotency_key": key}`` when there is one, else nothing, so every caller
+	that has no key keeps sending exactly the call it sent before."""
+	return {"idempotency_key": key} if key else {}
+
+
 def _enqueued_sync_via_admin(
-	action: str, retry_left: int = ADMIN_SYNC_LOCK_RETRIES, llm_switch_run_id: str | None = None
+	action: str,
+	retry_left: int = ADMIN_SYNC_LOCK_RETRIES,
+	llm_switch_run_id: str | None = None,
+	idempotency_key: str | None = None,
 ) -> None:
 	"""Background-queue wrapper: re-load Jarvis Settings + run _sync_via_admin.
 
@@ -3262,6 +3246,7 @@ def _enqueued_sync_via_admin(
 						# Carry the switch's run token down the retry chain too
 						# (review fix wave) - see the pool worker's matching comment.
 						llm_switch_run_id=llm_switch_run_id,
+						**_idempotency_kwarg(idempotency_key),
 					)
 					switch_continues = True
 					return
@@ -3275,7 +3260,7 @@ def _enqueued_sync_via_admin(
 				)
 				return
 			settings = frappe.get_single("Jarvis Settings")
-			settings._sync_via_admin(action)
+			settings._sync_via_admin(action, **_idempotency_kwarg(idempotency_key))
 	except BaseException:
 		# Live e2e finding (2026 review, third pass): see the pool worker's
 		# matching comment - distinguishes a genuine crash from a deliberate

@@ -6,6 +6,7 @@ import { call } from "frappe-ui";
 import { fetchToday } from "@jsshared/holiday/store.mjs";
 import { PAYMENT_CALENDAR_PAGE } from "@jsshared/goto_pages.mjs";
 import { firstServerMessage, messageText } from "./lib/errors.js";
+import { cookieUser } from "./lib/sessionCookie.js";
 import { listPageArgs as _page } from "./api/listPageArgs";
 import { HISTORY_PAGE_SIZE } from "./lib/historyPaging.js";
 import { __ } from "./lib/i18n.js";
@@ -158,6 +159,17 @@ export const getChatUiSettings = () => call("jarvis.chat.api.get_chat_ui_setting
 // null/zeros until then (design doc §6, UsagePane's "Measured usage" block).
 export const getUsage = (conversation) =>
 	call("jarvis.chat.api.get_usage", { conversation: conversation || "" });
+export const getUsageDashboard = ({ period = "30d", scope = "me" } = {}) =>
+	call("jarvis.chat.api.get_usage_dashboard", { period, scope });
+// Plan limits of the workspace's Claude / ChatGPT subscriptions:
+// {providers: [{provider, plan, windows, accountCountConfigured, updatedAt}], refreshing}.
+// `refreshing`: the server is reading newer ones, so ask again shortly. `retry` makes it ask
+// the provider again right after a failure.
+export const getSubscriptionUsage = ({ retry = false } = {}) =>
+	call("jarvis.chat.api.get_subscription_usage", { retry });
+// API credit balances and key spending limits, for admins. Same `refreshing` and `retry`.
+export const getProviderBalances = ({ retry = false } = {}) =>
+	call("jarvis.chat.api.get_provider_balances", { retry });
 // Context-window meter for one chat: {used, capacity, pct, warn_pct,
 // auto_compact_pct, route, compaction_count, last_compacted_at, compacting,
 // fresh}. Bench snapshot, refreshed after every completed turn.
@@ -260,6 +272,8 @@ export const logCapabilityPick = (title) => call(US + "log_capability_pick", { t
 // Jarvis Admin (or System Manager) only — server re-checks independently of
 // the client's window.is_jarvis_admin gate.
 export const adminListUserUsage = () => call(US + "admin_list_user_usage");
+export const adminGetUserUsageReport = (user, period = "30d") =>
+	call(US + "admin_get_user_usage_report", { user, period });
 // limitPeriod: "All time" | "Daily" | "Weekly" | "Monthly"; omitted = unchanged.
 // Switching it restarts the user's window server-side.
 export const adminSetUserLimit = (user, monthlyTokenLimit, limitPeriod) =>
@@ -273,6 +287,11 @@ export const adminSetUserModelLimit = (user, model, monthlyTokenLimit) =>
 		user,
 		model,
 		monthly_token_limit: monthlyTokenLimit,
+	});
+export const adminResetUserTokens = (user, model = "") =>
+	call(US + "admin_reset_user_tokens", {
+		user,
+		...(model ? { model } : {}),
 	});
 export const adminSyncUsage = () => call(US + "admin_sync_usage");
 
@@ -675,6 +694,20 @@ export const finishPayment = (payload) => call("jarvis.onboarding.finish_payment
 // `error` object on a throw, the `{ok, data, context}` envelope on a coded 4xx.
 // `rawOnboardingCall` returns `{status, body, networkError}` untouched, and
 // @/onboarding/paymentCodec.decode reads it. usePaymentFlow consumes this map.
+// A 401/403 that carries none of the payment contract's coded answers, while the
+// session cookie now reads Guest: the login lapsed (Frappe clears the cookie with
+// the 403). A coded answer (a stamped error, or the {ok} envelope) is the bench
+// speaking and is left to the codec. A 403 on a LIVE session is a real permission
+// error and stays as it was.
+export function isLapsedSession(status, body) {
+	if (status !== 401 && status !== 403) return false;
+	if (cookieUser()) return false;
+	if (body && body.error && body.error.code) return false;
+	const envelope = body && body.message;
+	if (envelope && typeof envelope === "object" && typeof envelope.ok === "boolean") return false;
+	return true;
+}
+
 async function rawOnboardingCall(method, args, opts = {}) {
 	const headers = {
 		Accept: "application/json",
@@ -704,6 +737,8 @@ async function rawOnboardingCall(method, args, opts = {}) {
 		} catch (e) {
 			body = null; // an HTML error page, an empty 502 - decode() treats it as unreadable
 		}
+		if (isLapsedSession(res.status, body))
+			return { status: res.status, body, sessionExpired: true };
 		return { status: res.status, body };
 	} catch (e) {
 		// fetch itself rejected: offline, DNS, CORS - OR the deadline aborted it. An
@@ -839,17 +874,10 @@ export const disconnectSubscription = () => call("jarvis.oauth.api.disconnect");
 
 // --- LLM Monitor (System-Manager gated server-side). Real Bifrost usage, NOT the getUsage estimate. ---
 export const getLlmUsage = () => call("jarvis.account.get_llm_usage");
-export const getLlmConnectionStatus = () => call("jarvis.account.get_llm_connection_status");
 // Expired chat-subscription sign-ins for the banner, the failed-message card and the Settings
 // rail. Open to every workspace member; a member only learns whether THEIR chats are failing.
 export const getSubscriptionNotice = () =>
 	call("jarvis.subscription_health.get_subscription_notice");
-// The member-tier half of the same badge (jarvis#711). Returns ONLY { state },
-// one of ok / applying / attention / down - no shape, no model or provider
-// names, no profile ids, and no reason for "attention". Any workspace user may
-// call it; an admin uses getLlmConnectionStatus above instead, which is a
-// superset of this verdict.
-export const getLlmConnectionHealth = () => call("jarvis.account.get_llm_connection_health");
 export const getAccount = () => call("jarvis.account.get_account");
 // BILLING plan lifecycle. Not to be confused with disconnectSubscription
 // above, which drops the LLM PROVIDER subscription (ChatGPT/Claude OAuth).
@@ -919,6 +947,16 @@ export const getBillingProfile = () => call("jarvis.account.get_billing_profile"
 export const updateBillingDetails = (billing) =>
 	call("jarvis.account.update_billing_details", { billing });
 
+// The status and the server's own sentence, so uploadErrorCopy can name the cause.
+async function _attachError(r) {
+	const body = await r.json().catch(() => null);
+	const said = messageText(firstServerMessage(body && body._server_messages));
+	return Object.assign(new Error(`upload failed (${r.status})`), {
+		status: r.status,
+		messages: said ? [said] : [],
+	});
+}
+
 // File input: upload to Frappe's File doctype, return {file_url, file_name}.
 export async function uploadFile(file) {
 	const fd = new FormData();
@@ -930,7 +968,7 @@ export async function uploadFile(file) {
 		body: fd,
 		credentials: "include",
 	});
-	if (!r.ok) throw new Error(`upload failed (${r.status})`);
+	if (!r.ok) throw await _attachError(r);
 	const data = await r.json();
 	const f = data.message || data;
 	return {
@@ -1002,6 +1040,7 @@ export const listWikiWriteProposals = (p = {}) =>
 		start: p.start || 0,
 		page_length: p.page_length || 20,
 		...(p.order ? { order: p.order } : {}),
+		...(p.name ? { name: p.name } : {}),
 	});
 // expected_digest: the digest of the proposal the reviewer read (server refuses a
 // proposal that changed since).
@@ -1153,12 +1192,20 @@ export const probeConnectorAuth = (base_url) => call(CN + "probe_connector_auth"
 // Admin only, and only for a connector whose row reports needs_static_client:
 // the id/secret an admin got by registering this workspace at the provider
 // (against the row's oauth_redirect_uri). A blank secret keeps the stored one.
-export const setOauthClientCredentials = (name, client_id, client_secret) =>
+// Both switches refuse with exc_type SignsOutOthersError while other people hold
+// sign-ins the switch would drop; send again with signOutOthers once confirmed.
+export const setOauthClientCredentials = (name, client_id, client_secret, signOutOthers = false) =>
 	call(CN + "set_oauth_client_credentials", {
 		name,
 		client_id,
 		client_secret: client_secret || "",
+		sign_out_others: signOutOthers,
 	});
+
+// The owner of a Personal row, or an admin: switch a row on a Fleet preset from
+// the customer's own app back to one-click sign-in. Returns the updated row.
+export const useFleetSignin = (name, signOutOthers = false) =>
+	call(CN + "use_fleet_signin", { name, sign_out_others: signOutOthers });
 
 // --- Support panel (Plan 3) -------------------------------------------------
 export const supportListTickets = () => call("jarvis.support.api.list_tickets");
@@ -1218,3 +1265,50 @@ export async function checkMessageDelivery(requestId) {
 		)
 	);
 }
+
+// --- WhatsApp (jarvis.whatsapp.api). Admin holds every Meta secret; these only start
+// the connection and show its state. All of them need System Manager. ---
+const WA = "jarvis.whatsapp.api.";
+export const whatsappStatus = () => call(WA + "get_status");
+export const whatsappConnect = () => call(WA + "connect");
+export const whatsappRetrySetup = (phoneNumberId) =>
+	call(WA + "retry_setup", { phone_number_id: phoneNumberId });
+export const whatsappDisconnect = (phoneNumberId) =>
+	call(WA + "disconnect", { phone_number_id: phoneNumberId });
+export const whatsappSetCountryCode = (code) => call(WA + "set_default_country_code", { code });
+export const whatsappRefreshTemplates = () => call(WA + "refresh_templates");
+export const whatsappCreateTemplate = (spec) =>
+	call(WA + "create_template", { spec: JSON.stringify(spec) });
+export const whatsappDeleteTemplate = (templateKey) =>
+	call(WA + "delete_template", { template_key: templateKey });
+export const whatsappSetTemplateMapping = ({ templateKey, useFor, fills }) =>
+	call(WA + "set_template_mapping", {
+		template_key: templateKey,
+		use_for: useFor,
+		fills: JSON.stringify(fills),
+	});
+export const whatsappSendTest = ({ template, language, params, to }) =>
+	call(WA + "send_test", { template, language, params: JSON.stringify(params), to });
+
+// The WhatsApp assistant (jarvis.whatsapp.assistant_api). The manager calls all return the
+// whole assistant state; the last two are for any user with a linked number.
+const WAA = "jarvis.whatsapp.assistant_api.";
+export const whatsappAssistant = () => call(WAA + "get_assistant");
+export const whatsappSaveAssistant = ({ enabled, name, aliases, days }) =>
+	call(WAA + "save_assistant", {
+		// Left out by the form's Save: the server then keeps the switch as it is.
+		...(enabled === undefined ? {} : { enabled: enabled ? 1 : 0 }),
+		name,
+		aliases,
+		message_retention_days: days,
+	});
+export const whatsappSearchUsers = (query) => call(WAA + "search_users", { query });
+export const whatsappAddSender = ({ number, user }) => call(WAA + "add_sender", { number, user });
+export const whatsappSetSenderEnabled = (number, enabled) =>
+	call(WAA + "set_sender_enabled", { number, enabled: enabled ? 1 : 0 });
+export const whatsappSetSenderUser = ({ number, user }) =>
+	call(WAA + "set_sender_user", { number, user });
+export const whatsappRemoveSender = (number) => call(WAA + "remove_sender", { number });
+export const whatsappRetryPush = () => call(WAA + "retry_push");
+export const whatsappMyNumbers = () => call(WAA + "my_numbers");
+export const whatsappCreateCode = (number) => call(WAA + "create_code", { number });

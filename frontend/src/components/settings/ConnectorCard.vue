@@ -33,10 +33,19 @@
 			>
 				<template #prefix><FeatherIcon name="check" class="size-3.5" /></template>
 			</Badge>
+			<!-- Set up in its own Settings section, not through the connector dialog. -->
+			<Button
+				v-else-if="entry.settings_section"
+				class="shrink-0"
+				variant="subtle"
+				size="sm"
+				label="Open settings"
+				@click="emit('open-settings', entry.settings_section)"
+			/>
 			<Button
 				v-else-if="!entry.coming_soon"
 				class="shrink-0"
-				variant="solid"
+				variant="subtle"
 				size="sm"
 				label="Connect"
 				@click="emit('connect', entry.name)"
@@ -56,15 +65,22 @@ const props = defineProps({
 	entry: { type: Object, required: true },
 	categoryLabel: { type: String, default: "" },
 	connected: { type: Boolean, default: false },
+	// A row this viewer can see already has its OAuth app registered, so a
+	// bring-your-own-app preset only needs a sign-in now.
+	appRegistered: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(["connect"]);
+const emit = defineEmits(["connect", "open-settings"]);
 
 // One tag under the name: "Coming soon", or "Setup required" (orange) for a
-// preset that needs a pasted API key.
+// preset that needs a pasted API key, or the customer's own OAuth app that is
+// not registered yet.
+const SETUP_REQUIRED = { label: "Setup required", theme: "orange" };
 const tag = computed(() => {
 	if (props.entry.coming_soon) return { label: "Coming soon", theme: "gray" };
-	if (props.entry.auth === "token") return { label: "Setup required", theme: "orange" };
+	if (props.entry.fleet_oauth) return { label: "One click", theme: "blue" };
+	if (props.entry.auth === "token") return SETUP_REQUIRED;
+	if (props.entry.auth === "static" && !props.appRegistered) return SETUP_REQUIRED;
 	return null;
 });
 </script>
@@ -89,7 +105,7 @@ const tag = computed(() => {
 }
 
 .jv-card:not(.is-disabled):hover {
-	border-color: var(--outline-gray-3);
+	border-color: var(--outline-gray-2);
 }
 
 .jv-card.is-disabled {

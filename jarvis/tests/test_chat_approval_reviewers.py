@@ -7,6 +7,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat import approvals_api, docmeta_api
+from jarvis.tests._collaboration_test_site import require_collaboration_test_site
 from jarvis.tests._pending_action_helpers import as_user, ensure_user
 
 AR = "Jarvis Approval Request"
@@ -14,29 +15,105 @@ GRANT = "Jarvis Approval Reviewer"
 CONV = "Jarvis Conversation"
 
 
+USER_ROLES = (
+	("owner", ("Jarvis User",)),
+	("reviewer", ("Jarvis User", "Jarvis Admin")),
+	("manager", ("Jarvis User", "System Manager", "Purchase Master Manager")),
+	("ordinary", ("Jarvis User",)),
+)
+
+
+def drop_class_users(prefix):
+	"""Delete every user of one class (the four plus per-test extras), leftovers included."""
+	frappe.db.rollback()
+	frappe.set_user("Administrator")
+	users = frappe.get_all("User", filters={"name": ["like", prefix + "-%@example.com"]}, pluck="name")
+	with patch("frappe.enqueue"):
+		for user in users:
+			frappe.db.delete("Notification Log", {"for_user": user})
+			frappe.delete_doc("User", user, ignore_permissions=True, force=True)
+	if users:
+		frappe.db.delete("Deleted Document", {"deleted_doctype": "User", "deleted_name": ["in", users]})
+		frappe.db.delete("Version", {"ref_doctype": "User", "docname": ["in", users]})
+	frappe.db.commit()
+
+
+def build_class_users(cls):
+	"""The four review users, built once per class and committed (the tests roll back and
+	commit freely). The class cleanup deletes them even if the class crashes half way."""
+	require_collaboration_test_site(frappe.local.site)  # commits and deletes users
+	prefix = "qa756-" + cls.__name__.lower()
+	cls.addClassCleanup(drop_class_users, prefix)
+	drop_class_users(prefix)  # a crashed earlier run left these names behind
+	cls.class_users = {}
+	with patch("frappe.enqueue"):  # User contact jobs are unrelated to review authority.
+		for label, roles in USER_ROLES:
+			user = prefix + "-" + label + "@example.com"
+			ensure_user(user, roles)
+			setattr(cls, label, user)
+			cls.class_users[user] = set(frappe.get_all("Has Role", filters={"parent": user}, pluck="role"))
+
+
+def reset_class_users(baseline):
+	"""Undo what an earlier test left on the shared users: roles, enabled, deleted."""
+	users = list(baseline)
+	for user in users:  # a rolled-back edit can leave a stale per-user role cache
+		frappe.clear_cache(user=user)
+	rows = {
+		r.name: r
+		for r in frappe.get_all(
+			"User", filters={"name": ["in", users]}, fields=["name", "enabled", "user_type"]
+		)
+	}
+	roles = {user: set() for user in users}
+	for row in frappe.get_all(
+		"Has Role", filters={"parenttype": "User", "parent": ["in", users]}, fields=["parent", "role"]
+	):
+		roles[row.parent].add(row.role)
+	for user, wanted in baseline.items():
+		row = rows.get(user)
+		if row and row.enabled and row.user_type == "System User" and roles[user] == wanted:
+			continue
+		with patch("frappe.enqueue"):
+			ensure_user(user, tuple(wanted))
+			frappe.db.set_value("User", user, "user_type", "System User")
+			extra = roles[user] - wanted
+			if extra:
+				doc = frappe.get_doc("User", user)
+				doc.flags.ignore_permissions = True
+				doc.remove_roles(*extra)
+			frappe.db.commit()
+
+
+class LazyFiles(dict):
+	"""approval -> its private File row, created on first use (few tests read one)."""
+
+	def __init__(self, fixture):
+		super().__init__()
+		self.fixture = fixture
+
+	def __missing__(self, approval):
+		return self.fixture.attach_file(approval)
+
+
 class TestChatReviewers(FrappeTestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		build_class_users(cls)
+
 	def setUp(self):
 		super().setUp()
 		enqueue = patch("frappe.enqueue")  # User contact jobs are unrelated to review authority.
 		enqueue.start()
 		self.addCleanup(enqueue.stop)
 		assert frappe.local.site in ("test_jarvis", "jarvis-ci.test")
-		self.users = []
+		self.users = list(self.class_users)  # per-test extras are appended by the test
 		self.conversations = []
 		self.approvals = []
-		self.files = {}
+		self.files = LazyFiles(self)
 		self.addCleanup(self.cleanup_fixtures)
-		prefix = "qa756-" + uuid4().hex[:10]
-		for label, roles in (
-			("owner", ("Jarvis User",)),
-			("reviewer", ("Jarvis User", "Jarvis Admin")),
-			("manager", ("Jarvis User", "System Manager", "Purchase Master Manager")),
-			("ordinary", ("Jarvis User",)),
-		):
-			user = prefix + "-" + label + "@example.com"
-			self.users.append(user)
-			ensure_user(user, roles)
-			setattr(self, label, user)
+		reset_class_users(self.class_users)
 		self.chat = self.question("Chat")
 		self.filebox = self.question("File Box")
 
@@ -60,19 +137,26 @@ class TestChatReviewers(FrappeTestCase):
 			self.approvals.append(doc.name)
 			if source == "File Box":
 				frappe.db.set_value(CONV, conv.name, "file_box", 1)
+		frappe.db.commit()
+		return doc.name
+
+	def attach_file(self, approval):
+		"""The private File row on the approval's conversation; committed so cleanup finds it."""
+		conv = frappe.db.get_value(AR, approval, "conversation")
+		with as_user(self.owner):
 			file = frappe.get_doc(
 				{
 					"doctype": "File",
-					"file_name": "qa756-" + conv.name + ".txt",
-					"content": "Private QA756 fixture " + conv.name,
+					"file_name": "qa756-" + conv + ".txt",
+					"content": "Private QA756 fixture " + conv,
 					"is_private": 1,
 					"attached_to_doctype": CONV,
-					"attached_to_name": conv.name,
+					"attached_to_name": conv,
 				}
 			).insert(ignore_permissions=True)
-			self.files[doc.name] = file.name
+		self.files[approval] = file.name
 		frappe.db.commit()
-		return doc.name
+		return file.name
 
 	def cleanup_fixtures(self):
 		frappe.db.rollback()
@@ -94,7 +178,7 @@ class TestChatReviewers(FrappeTestCase):
 			frappe.db.delete(CONV, {"name": conv})
 		for user in self.users:
 			frappe.db.delete("Notification Log", {"for_user": user})
-			if frappe.db.exists("User", user):
+			if user not in self.class_users and frappe.db.exists("User", user):
 				frappe.delete_doc("User", user, ignore_permissions=True, force=True)
 		frappe.db.commit()
 

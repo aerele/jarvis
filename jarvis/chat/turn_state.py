@@ -634,15 +634,22 @@ def unclaim_unsent_dispatch(
 	)
 
 
-def mark_streaming(run_id: str, version: int, epoch: int, gateway_run_id: str | None = None) -> bool:
+def mark_streaming(
+	run_id: str, version: int, epoch: int, gateway_run_id: str | None = None, *, acked: bool = True
+) -> bool:
 	"""D2 row 6 (dispatching -> streaming), pump, EPOCH-fenced. Record
 	``gateway_run_id`` from the ack, ``first_event_at``, ``version+1``. Returns
-	won/lost (0 => caller routes through ``lease_lost_exit``). No commit."""
+	won/lost (0 => caller routes through ``lease_lost_exit``). No commit.
+
+	``acked=False`` (a later hop adopts a turn whose ack nobody read) leaves
+	``first_event_at`` unset: nothing proves the send reached the gateway, and
+	``macro_report_wait.is_transport_failure`` reads the stamp as "the model began"."""
+	stamp = "first_event_at=%(now)s, " if acked else ""
 	return (
 		_run_cas(
 			f"""UPDATE `tab{TURN}`
 			SET state='streaming', gateway_run_id=COALESCE(%(g)s, gateway_run_id),
-			    first_event_at=%(now)s, version=version+1
+			    {stamp}version=version+1
 			WHERE name=%(r)s AND state='dispatching' AND version=%(v)s AND pump_epoch=%(e)s""",
 			{"r": run_id, "g": gateway_run_id, "now": _now(), "v": version, "e": epoch},
 		)
@@ -893,13 +900,15 @@ def finalize_done(run_id: str, version: int) -> bool:
 	guarantees every effect reaches done, a permanently-failing enrichment can
 	NEVER strand a settled turn in ``finalizing`` (D2 §1a). Caller publishes
 	``message:enriched`` (SUX-7) AFTER commit. Returns won/lost. No commit."""
+	# COALESCE keeps MariaDB off the effect ``status`` index. This subquery takes locks, and
+	# through that index it locks every chat's open effects (deadlocks), not just this turn's.
 	return (
 		_run_cas(
 			f"""UPDATE `tab{TURN}`
 			SET state='done', done_at=%(now)s, version=version+1
 			WHERE name=%(r)s AND state='finalizing' AND version=%(v)s
 			  AND NOT EXISTS (
-			        SELECT 1 FROM `tab{EFFECT}` e WHERE e.turn=%(r)s AND e.status!='done'
+			        SELECT 1 FROM `tab{EFFECT}` e WHERE e.turn=%(r)s AND COALESCE(e.status,'')!='done'
 			  )""",
 			{"r": run_id, "now": _now(), "v": version},
 		)
@@ -1485,7 +1494,7 @@ def shards_with_open_effects() -> list[str]:
 	rows = frappe.db.sql(
 		"""SELECT DISTINCT t.relay_target_id
 		FROM `tabJarvis Turn Effect` e INNER JOIN `tabJarvis Chat Turn` t ON t.run_id = e.turn
-		WHERE e.status != 'done'"""
+		WHERE e.status IN ('pending','running')"""
 	)
 	return [r[0] for r in rows if r[0]]
 
@@ -1502,8 +1511,8 @@ def turns_with_open_effects(target: str) -> list[str]:
 		"""SELECT DISTINCT e.turn
 		FROM `tabJarvis Turn Effect` e INNER JOIN `tabJarvis Chat Turn` t ON t.run_id = e.turn
 		WHERE t.relay_target_id=%(t)s
-		  AND ( e.status='pending'
-		        OR (e.status='running' AND (e.claimed_at IS NULL OR e.claimed_at < %(stale)s)) )""",
+		  AND e.status IN ('pending','running')
+		  AND ( e.status='pending' OR e.claimed_at IS NULL OR e.claimed_at < %(stale)s )""",
 		{"t": target, "stale": stale_cut},
 	)
 	return [r[0] for r in rows]

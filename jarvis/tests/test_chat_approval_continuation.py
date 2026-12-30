@@ -33,6 +33,7 @@ _FIXTURE_ATTRS = (
 	"conversations",
 	"approvals",
 )
+_CLASS_ATTRS = ("owner", "reviewer", "manager", "ordinary", "class_users")
 
 
 class Realtime:
@@ -99,13 +100,21 @@ def failing_seed_insert(conversation):
 
 class ComposedChatReviewFixture:
 	"""Reuses TestChatReviewers' users/questions/cleanup by composition, so its own
-	tests are not collected again. Also removes this test's own audit artifacts."""
+	tests are not collected again. Also removes this test's own audit artifacts.
+	The four users are built once per class; conversations and approvals per test."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		reviewers_fixture.build_class_users(cls)
 
 	def setUp(self):
 		super().setUp()
 		self.started = frappe.utils.now_datetime()
 		self.comments, self.todos, self.extra_files = [], [], []
 		self.fx = reviewers_fixture.TestChatReviewers("runTest")
+		for attr in _CLASS_ATTRS:
+			setattr(self.fx, attr, getattr(self, attr))
 		self.addCleanup(self.cleanup_own_artifacts)  # LIFO: after the fixture's cleanup
 		self.addCleanup(self.fx.doCleanups)
 		self.fx.setUp()
@@ -341,6 +350,7 @@ class TestChatApprovalContinuation(ComposedChatReviewFixture, FrappeTestCase):
 				name = self.chat if source == "Chat" else self.filebox
 				conv = self.conversation_of(name)
 				todo = self.owned_todo()
+				self.fx.attach_file(name)  # a File Box resume re-attaches this source file
 				frappe.db.set_value(AR, name, {"ref_doctype": "ToDo", "ref_name": todo})
 				frappe.db.commit()
 				with (
@@ -557,7 +567,9 @@ class TestChatApprovalContinuation(ComposedChatReviewFixture, FrappeTestCase):
 			with self.subTest(actor=actor), as_user(actor), real_send_without_worker() as (_d, send):
 				with self.assertRaises(frappe.PermissionError) as refused:
 					approvals_api.continue_approval_chat(self.chat)
-				self.assertEqual(str(refused.exception), "Not permitted")
+				self.assertEqual(
+					str(refused.exception), "Only the person who asked for this approval can continue it."
+				)
 				send.assert_not_called()
 		with as_user("Guest"), self.assertRaises(frappe.PermissionError):
 			approvals_api.continue_approval_chat(self.chat)

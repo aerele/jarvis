@@ -46,6 +46,14 @@ def claim(key: str, ttl_s: float) -> bool:
 	return cache.lock(cache.make_key(key), timeout=ttl_s).acquire(blocking=False)
 
 
+def release(*keys: str) -> None:
+	"""Give back claims taken with ``claim``, so a later step that failed does not
+	keep them until they expire."""
+	cache = frappe.cache()
+	for key in keys:
+		cache.delete(cache.make_key(key))
+
+
 @contextlib.contextmanager
 def redis_lock(name: str, *, timeout_s: int = 60, blocking_timeout_s: float = 0.0) -> Iterator[bool]:
 	"""Acquire a Redis advisory lock named ``name``.

@@ -10,6 +10,7 @@ import frappe
 from frappe.query_builder.functions import Coalesce
 from pypika.terms import ExistsCriterion, LiteralValue
 
+from jarvis.notifications import trigger as notices
 from jarvis.permissions import JARVIS_ADMIN_ROLES
 
 AR = "Jarvis Approval Request"
@@ -105,7 +106,10 @@ def may_review(doc, user: str | None = None) -> bool:
 
 def check(doc, *, manage=False):
 	if requester(doc) != frappe.session.user and (manage or not may_review(doc)):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You do not have access to this approval. Ask your workspace admin for access.",
+			frappe.PermissionError,
+		)
 
 
 def reviewers(name: str) -> list[dict]:
@@ -165,6 +169,7 @@ def change_tag(name: str, user: str, *, remove=False) -> list[dict]:
 	payload = {"kind": "approval:untagged" if remove else "approval:tagged", "name": name}
 	recipients = {user, requester(doc)}
 	frappe.db.after_commit.add(lambda: publish_each(recipients, payload))
+	notices.approval_changed(name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish only the committed explicit grant
 	return reviewers(name)
 
@@ -232,7 +237,7 @@ def decide_pending(name: str, decision: str, approve: bool):
 	if not is_chat(doc) or doc.get("sheet") or doc.get("routing") or doc.get("assessment_key"):
 		frappe.throw("Use the approval's own decision controls.", frappe.PermissionError)
 	if doc.status != "Pending":
-		frappe.throw("This question has already been decided.")
+		frappe.throw("This question was already answered. Reload the page to see the result.")
 	a = frappe.qb.DocType(AR)
 	update = (
 		frappe.qb.update(a)

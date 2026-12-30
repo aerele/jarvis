@@ -207,8 +207,8 @@
 				class="jvp-worker-notice"
 				role="status"
 			>
-				{{ brandName }} is low on background workers, so answers may take longer. Add more
-				workers to your bench to speed this up.
+				Replies may be slow because many chats are running at once. Wait a little longer.
+				If still slow after an hour, report it to support.
 			</div>
 
 			<div class="jvp-body" ref="bodyEl" @scroll.passive="onBodyScroll">
@@ -225,15 +225,16 @@
 							/>
 						</svg>
 					</div>
-					<div class="jvp-nudge-h">Finish setting up {{ brandName }}</div>
+					<div class="jvp-nudge-h">{{ brandName }} is not set up yet</div>
 					<p class="jvp-nudge-s">
 						<template v-if="canOnboard">
-							This workspace isn't connected to an AI agent yet. Complete a short
-							setup to start chatting with {{ brandName }} about your ERPNext data.
+							This workspace has not finished setup, so chat has nothing to answer
+							with. Select Complete setup, follow the steps, then send a test
+							message.
 						</template>
 						<template v-else>
-							{{ brandName }} isn't set up for this workspace yet. Please ask your
-							administrator (a System Manager) to complete onboarding.
+							This workspace has not finished setup, so chat has nothing to answer
+							with. Ask your workspace admin to finish the {{ brandName }} setup.
 						</template>
 					</p>
 					<button
@@ -461,12 +462,15 @@
 							{{ turnErrorHeadline }}
 						</div>
 						<div v-else-if="turnError" class="jvp-turn-err" role="alert">
+							<div
+								v-if="turnErrorDetails.card.side?.label"
+								class="jvp-turn-err-side"
+							>
+								{{ turnErrorDetails.card.side.label }}
+							</div>
 							<div class="jvp-turn-err-h">{{ turnErrorHeadline }}</div>
-							<div v-if="turnErrorDetails.models" class="jvp-turn-err-models">
-								<div v-for="(mod, mdi) in turnErrorDetails.models" :key="mdi">
-									<strong>{{ mod.model }}</strong> {{ mod.reason }}.
-									{{ mod.next }}
-								</div>
+							<div v-if="turnErrorDetails.card.reason" class="jvp-turn-err-hint">
+								{{ turnErrorDetails.card.reason }}
 							</div>
 							<div
 								v-if="turnErrorHint || turnErrorDetails.statusUrl"
@@ -483,9 +487,6 @@
 									<span aria-hidden="true">&#8599;</span></a
 								>
 							</div>
-							<pre v-if="turnErrorShowsRaw" class="jvp-turn-err-raw">{{
-								turnError
-							}}</pre>
 							<div
 								v-if="turnErrorDetails.retryable || reportOpen"
 								class="jvp-turn-err-acts"
@@ -833,7 +834,7 @@
 
 <script setup>
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
-import { turnErrorInfo, showsRawReason } from "../../turn_errors.mjs";
+import { turnErrorInfo } from "../../turn_errors.mjs";
 import { contextLabel } from "./desk_context.mjs";
 import { isDarkNow, watchTheme } from "./desk_theme.mjs";
 import { renderReply } from "./panel_markdown.mjs";
@@ -855,7 +856,12 @@ import { tileUnits } from "../../shared/holiday/worn-room.mjs";
 import { prefersReduced, watchReducedMotion } from "./reduced_motion.mjs";
 import { classifyReadiness, degradedActionable, shouldWarnWorkers } from "./panel_readiness.mjs";
 import { isKnownRefusal, sendRefusalMessage } from "./panel_send_copy.mjs";
-import { failureCopy, failureKind, uploadFailureCopy } from "../../shared/chat_failure_copy.mjs";
+import {
+	failureCopy,
+	failureKind,
+	serverReason,
+	uploadFailureCopy,
+} from "../../shared/chat_failure_copy.mjs";
 import { openErrorReport, showReportError } from "../../shared/support_error_report.mjs";
 import { advanceViewGeneration, isViewCurrent } from "./view_generation.mjs";
 import { maintenance, foldSend, startPollIfHeld } from "./maintenance_state.mjs";
@@ -1021,14 +1027,12 @@ const turnErrorDetails = computed(() => {
 		provider: row?.provider,
 		// An admin is told the fix; a member, who can do it for them.
 		admin: canOnboard,
+		brand: brandName,
 	});
 });
 const turnErrorHeadline = computed(() => turnErrorDetails.value.headline);
 const turnErrorHint = computed(() => turnErrorDetails.value.hint);
 // The raw text shows only when it is the sole reason available.
-const turnErrorShowsRaw = computed(
-	() => !!(turnError.value || "").trim() && showsRawReason(turnErrorDetails.value)
-);
 // Report error: only where Aerele support is the one who can fix the failure, and only for a
 // user who can raise a ticket (boot flag jarvis_can_report_error, see jarvis/boot.py).
 const supportOn = !!window.frappe?.boot?.jarvis_can_report_error;
@@ -1050,9 +1054,12 @@ async function reportError() {
 			openTab: (url, target) => window.open(url, target),
 			navigate: (url) => window.location.assign(url),
 		});
-		if (!opened) reportNote.value = "Could not open Support. Try again.";
+		if (!opened)
+			reportNote.value =
+				"This reply has no error details to send. Open Support and describe the problem yourself.";
 	} catch {
-		reportNote.value = "Could not open Support. Try again.";
+		reportNote.value =
+			"Support page did not open and the browser gave no reason. Reload the page, then try again.";
 	} finally {
 		reporting.value = false;
 	}
@@ -1800,14 +1807,17 @@ async function onFilePicked(e) {
 	const conversation = convId.value;
 	uploading.value = true;
 	loadError.value = "";
+	let fileName = "";
 	try {
 		for (const f of files) {
+			fileName = f.name;
 			const uploaded = await uploadFile(f);
 			if (!isCurrentView(generation, conversation)) return;
 			attachments.value.push(uploaded);
 		}
 	} catch (err) {
-		if (isCurrentView(generation, conversation)) loadError.value = uploadFailureCopy(err);
+		if (isCurrentView(generation, conversation))
+			loadError.value = uploadFailureCopy(err, fileName);
 	} finally {
 		if (isCurrentView(generation, conversation)) uploading.value = false;
 	}
@@ -1974,7 +1984,9 @@ async function toggleVoice() {
 	} catch (err) {
 		if (isCurrentView(generation, conversation))
 			loadError.value =
-				"Microphone permission was refused. Allow it in your browser settings, then try again.";
+				err?.name === "NotAllowedError"
+					? "Microphone access is blocked. Allow the microphone for this page in your browser settings, then try again."
+					: "Recording did not start. Check that no other app is using the microphone, then try again.";
 	}
 }
 
@@ -2118,11 +2130,20 @@ async function send() {
 	} catch (e) {
 		if (!isCurrentView(generation, sentConversation)) return;
 		sending.value = false;
-		loadError.value = failureCopy(
-			e,
-			"Could not send. Your message was not delivered. Try sending it again."
-		);
+		loadError.value = failureCopy(e, sendThrownCopy(e));
 	}
+}
+
+// What failureCopy does not name: a busy or restarting server, or a sentence it sent.
+function sendThrownCopy(e) {
+	const status = Number(e?.status) || 0;
+	if (status === 429) return "Too many requests right now. Wait one minute, then send it again.";
+	if ([502, 503, 504].includes(status))
+		return "Your message was not sent because the server is restarting. Wait 5 minutes, then send it again.";
+	const said = e?.responseJSON?._server_messages ? serverReason(e.responseJSON) : "";
+	return said
+		? `Your message was not sent. ${said}`
+		: "Your message was not sent and the server gave no reason. Try again once. If it fails again, report the problem.";
 }
 
 function retryLast() {
@@ -2178,7 +2199,7 @@ async function resolvePending(token) {
 		if (!actionIsCurrent()) return;
 		loadError.value = failureCopy(
 			e,
-			"Could not confirm that action. Check your connection and try again."
+			"Could not confirm that action. Reload the chat to see whether it ran, then try again if it did not."
 		);
 	} finally {
 		if (actionIsCurrent() && resolving.value === token) resolving.value = "";
@@ -2919,6 +2940,11 @@ defineExpose({ load, startNewChat, convId });
 	color: var(--jv-text-2, inherit);
 	opacity: 0.85;
 }
+.jvp-turn-err-side {
+	font-size: 12px;
+	color: var(--jv-text-3, inherit);
+	opacity: 0.8;
+}
 .jvp-turn-err-muted {
 	margin: 6px 0;
 	font-size: 11.5px;
@@ -2935,23 +2961,6 @@ defineExpose({ load, startNewChat, convId });
 	cursor: pointer;
 	text-decoration: underline;
 	text-underline-offset: 2px;
-}
-.jvp-turn-err-models {
-	font-size: 11.5px;
-	line-height: 1.4;
-	color: var(--jv-text-2, inherit);
-	opacity: 0.85;
-}
-.jvp-turn-err-raw {
-	margin: 0;
-	max-height: 160px;
-	overflow: auto;
-	font-size: 11px;
-	line-height: 1.45;
-	white-space: pre-wrap;
-	word-break: break-word;
-	color: var(--jv-text-2, inherit);
-	opacity: 0.85;
 }
 .jvp-turn-err-acts {
 	display: flex;

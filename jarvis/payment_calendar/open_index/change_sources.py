@@ -30,6 +30,7 @@ from datetime import datetime
 import frappe
 from frappe.utils import now_datetime
 
+from jarvis.payment_calendar.open_index import ledger_reads
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE, OVERLAP, PS_PARENT_CHUNK
 
 PLE = "Payment Ledger Entry"
@@ -141,6 +142,11 @@ def read_ral(company: str, run_from: datetime) -> ChangePage:
 	return _read_small("ral", company, run_from)
 
 
+def party_sort_key(party) -> tuple:
+	"""The order of (party_type, party) pairs, one for the replay and the flip: a NULL part sorts as ''."""
+	return tuple(str(part or "") for part in party)
+
+
 def cancelled_parties(company: str, rows, already=frozenset()) -> set[tuple[str, str]]:
 	"""Source 3: (party_type, party) of the cancelled vouchers named by source-1 `rows`, minus `already`.
 
@@ -204,7 +210,7 @@ def count_vouchers_bounded(company: str, run_from: datetime, limit: int) -> int:
 		rows = _select(
 			f"SELECT DISTINCT {type_column} AS voucher_type, {no_column} AS voucher_no "  # nosemgrep: frappe-sql-format-injection -- column names come from the constants above
 			f"FROM `tab{PLE}` WHERE company = %(company)s AND {column} >= %(run_from)s "
-			f"AND IFNULL({no_column}, '') != '' LIMIT %(cap)s",
+			f"AND IFNULL({no_column}, '') != '' AND IFNULL({type_column}, '') != '' LIMIT %(cap)s",
 			{"company": company, "run_from": run_from, "cap": cap},
 		)
 		found.update((row.voucher_type, row.voucher_no) for row in rows)
@@ -265,8 +271,8 @@ def _page(rows, keys) -> ChangePage:
 def _row_keys(row) -> list[tuple[str, str]]:
 	"""The voucher a ledger row belongs to, and the voucher it settles (when it names one)."""
 	keys = [(row["voucher_type"], row["voucher_no"])]
-	if row["against_voucher_no"]:
-		keys.append((row["against_voucher_type"], row["against_voucher_no"]))
+	if target := ledger_reads.against_target(row["against_voucher_type"], row["against_voucher_no"]):
+		keys.append(target)
 	return keys
 
 

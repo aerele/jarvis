@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   CANCEL_FALLBACK,
+  applyStuckCopy,
   OFFLINE,
   SESSION_EXPIRED,
   cancelCopy,
@@ -42,7 +43,10 @@ test("refusal copy covers the codes the desktop app handles, and nothing else", 
     refusalCopy("usage_limit", "Aida", { limit_period: "Daily" }),
     /today's usage limit/
   );
-  assert.match(refusalCopy("usage_limit", "Aida", {}), /Ask your Aida admin/);
+  assert.match(
+    refusalCopy("usage_limit", "Aida", {}),
+    /Ask your Aida workspace admin/
+  );
   assert.match(
     refusalCopy("llm_not_configured", "Jarvis"),
     /No AI model is connected/
@@ -50,7 +54,7 @@ test("refusal copy covers the codes the desktop app handles, and nothing else", 
   assert.match(refusalCopy("subscription_suspended", "Jarvis"), /Renew it/);
   assert.match(
     refusalCopy("workspace_resetting", "Aida"),
-    /Aida is being reset/
+    /workspace is being rebuilt/
   );
   assert.equal(refusalCopy("who_knows", "Jarvis"), "");
   assert.equal(refusalCopy("constructor", "Jarvis"), "");
@@ -69,7 +73,7 @@ test("a cancelled queued turn: sentences pass, codes and JSON get the plain line
 test("an upload failure says what to do", () => {
   assert.match(
     uploadFailureCopy({ status: 413 }, "a.pdf"),
-    /"a.pdf" is too large/
+    /"a.pdf" is bigger than the upload limit/
   );
   assert.equal(uploadFailureCopy({ status: 403 }), SESSION_EXPIRED);
   assert.equal(uploadFailureCopy(new TypeError("Failed to fetch")), OFFLINE);
@@ -82,8 +86,9 @@ test("an upload failure says what to do", () => {
   );
   assert.match(
     uploadFailureCopy({ status: 500 }),
-    /could not be attached\. Check your connection/
+    /was not attached and the server sent no reason/
   );
+  assert.match(uploadFailureCopy({ status: 502 }), /server is restarting/);
 });
 
 test("serverReason reads Frappe's server message", () => {
@@ -117,4 +122,25 @@ test("a 403 the server explained shows its own sentence, not 'session expired'",
     ),
     "File type is not allowed."
   );
+});
+
+test("a stuck AI change names its cause, with the admin step or a pointer to the admin", () => {
+  assert.equal(
+    applyStuckCopy("pending", true),
+    "Your AI change was sent, but no confirmation came back. Select Retry to send it again."
+  );
+  assert.equal(
+    applyStuckCopy("waiting", true),
+    "Your AI change is still waiting its turn. Wait a few minutes. If it does not finish, select Retry."
+  );
+  assert.equal(
+    applyStuckCopy("unreachable", false),
+    "Your ERP could not send the AI change: the connection failed. Ask your workspace admin to retry the change."
+  );
+  assert.equal(
+    applyStuckCopy("rate_limited", true),
+    "Too many requests were in progress when your AI change was sent. Wait a few minutes, then select Retry."
+  );
+  for (const unknown of ["", "later", "constructor", undefined, null, 7])
+    assert.equal(applyStuckCopy(unknown, true), "");
 });

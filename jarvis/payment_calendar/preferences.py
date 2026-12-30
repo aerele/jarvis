@@ -4,7 +4,6 @@ import json
 
 import frappe
 
-from jarvis.payment_calendar.access import refresh_actor_access
 from jarvis.payment_calendar.scope import normalize_scope
 
 FIELD = "payment_calendar_preferences"
@@ -48,32 +47,3 @@ def validate_document(doc):
 		if value is not None:
 			value["accounts"] = prefs.legacy_accounts(raw, value["company"])
 	doc.set(FIELD, json.dumps(value, separators=(",", ":")) if value else "")
-
-
-def get_preferences() -> dict | None:
-	actor = refresh_actor_access()
-	value = frappe.db.get_value(DOCTYPE, {"user": actor}, FIELD)
-	try:
-		return normalize_preferences(value)
-	except (frappe.ValidationError, frappe.PermissionError, frappe.DoesNotExistError):
-		return None
-
-
-def save_preferences(company: str, accounts: list[str] | str | None) -> dict:
-	from jarvis.chat.usage import get_or_create_user_settings
-	from jarvis.payment_calendar.v2 import prefs
-
-	actor = refresh_actor_access()
-	value = normalize_preferences({"company": company, "accounts": accounts})
-	doc = get_or_create_user_settings(actor)
-	stored = value
-	try:
-		previous = prefs.decode(doc.get(FIELD))
-		if previous and "basis" in previous:
-			v2 = prefs.normalize(previous)
-			stored = {**value, **{key: v2[key] for key in _V2_FIELDS}}
-	except frappe.ValidationError:
-		pass
-	doc.set(FIELD, json.dumps(stored, separators=(",", ":")))
-	doc.save()
-	return value

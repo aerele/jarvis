@@ -118,6 +118,29 @@ def _connection_fault(method):
 		yield fired
 
 
+def _any_company() -> str:
+	"""Supply a Company when a fresh shard site has none."""
+	company_name = frappe.db.get_value("Company", {}, "name")
+	if company_name:
+		return company_name
+
+	company_name = "_Jarvis Test Company RS"
+	company = frappe.get_doc(
+		{
+			"doctype": "Company",
+			"company_name": company_name,
+			"abbr": "JTCRS",
+			"default_currency": "INR",
+			"country": "India",
+		}
+	)
+	company.name = company_name
+	company.flags.ignore_links = True
+	company.flags.ignore_mandatory = True
+	company.db_insert()
+	return company_name
+
+
 class SnapshotCase(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
@@ -147,7 +170,7 @@ class SnapshotCase(FrappeTestCase):
 				"roles": [{"role": "System Manager"}],
 			}
 		).insert(ignore_permissions=True)
-		cls.company = frappe.db.get_value("Company", {}, "name")
+		cls.company = _any_company()
 
 	@classmethod
 	def tearDownClass(cls):

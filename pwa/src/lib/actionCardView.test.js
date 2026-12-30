@@ -39,7 +39,7 @@ for (const f of ACTION_FIXTURES) {
 test("error copy is exact", () => {
 	assert.equal(
 		actionCardView(null, "Jarvis").message,
-		"Couldn't show this draft. Ask Jarvis to send it again."
+		"Jarvis cannot show this draft because it is unreadable. Your data was not changed. Ask Jarvis to send it again."
 	);
 });
 

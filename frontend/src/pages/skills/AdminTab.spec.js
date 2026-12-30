@@ -213,7 +213,7 @@ afterEach(() => {
 describe("Skills AdminTab, rows", () => {
 	it("names the tab in the app header, as the other tabs of the page do", async () => {
 		const w = await mountWith([]);
-		expect(w.find(".stub-crumbs").text()).toBe("Skills / Admin");
+		expect(w.find(".stub-crumbs").text()).toBe("Skills / All users' skills");
 	});
 
 	it("shows each skill with its state, audience and flags in words", async () => {
@@ -986,7 +986,7 @@ describe("Skills AdminTab, Hand over", () => {
 		await flushPromises();
 		expect(w.find(".stub-handover").attributes("data-open")).toBe("");
 		expect(toast.create).toHaveBeenCalledWith({
-			message: "That skill is no longer in the list.",
+			message: "That skill is no longer in the list. It was deleted or handed over.",
 			type: "info",
 		});
 	});

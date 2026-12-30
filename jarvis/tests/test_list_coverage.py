@@ -10,7 +10,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError, ResultTooLargeError
-from jarvis.tools.get_list import get_list
+from jarvis.tools.get_list import EMPTY_NOTE, get_list
 
 # No field "exists" on the mocked meta, so the field-permission check stays quiet.
 META = SimpleNamespace(istable=False, has_field=lambda fieldname: False)
@@ -36,6 +36,12 @@ class TestListCoverage(unittest.TestCase):
 			self.assertEqual(query["limit"], 21)
 			self.assertEqual(query["limit_start"], 0)
 			self.assertNotIn("ignore_permissions", query)
+
+	def test_only_an_empty_first_page_says_nothing_matched(self):
+		self.assertEqual(self.read([])[0]["note"], EMPTY_NOTE)
+		# Past the end of a list, rows did match: the paging note stays.
+		self.assertNotEqual(self.read([], start=40)[0]["note"], EMPTY_NOTE)
+		self.assertNotEqual(self.read([{"name": "a"}])[0]["note"], EMPTY_NOTE)
 
 	def test_sentinel_does_not_trigger_row_guard(self):
 		result, _ = self.read([{}] * 201, limit=200)

@@ -6,10 +6,12 @@
 import {
 	OFFLINE_MESSAGE,
 	SESSION_EXPIRED_MESSAGE,
+	isInternalCrash,
 	isNetworkFailure,
 	isSessionExpired,
 	messageText,
 	serverSentMessage,
+	statusCause,
 } from "./errors.js";
 
 export function isPermissionError(e) {
@@ -40,7 +42,7 @@ export function nextStepOf(e) {
 export function actionErrorCopy(what, e, said = "") {
 	const head = trimDot(what);
 	const cause = said || causeOf(e);
-	if (!cause) return `${head}. Try again in a moment.`;
+	if (!cause) return `${head}. ${statusCause(e) || "Try again in a moment."}`;
 	if (cause === SESSION_EXPIRED_MESSAGE || cause === OFFLINE_MESSAGE) return `${head}. ${cause}`;
 	return `${head}: ${trimDot(cause)}. ${nextStepOf(e)}`;
 }
@@ -53,6 +55,24 @@ export function thrownActionError(e, fallback) {
 	const cause = causeOf(e);
 	const status = Number(e && e.status) || 0;
 	if (cause && status < 500) return { message: cause };
+	// A proxy answer means the server is restarting or busy, not that it crashed. The action may
+	// still have run, so the step is to look before a second try.
+	if ([502, 503, 504].includes(status)) {
+		return {
+			code: "ServerRestarting",
+			message:
+				"The server is restarting or busy. Wait a minute, check if the action ran, then try again if it did not.",
+		};
+	}
+	// A reply that was not JSON (a proxy's HTML page) reaches us with no status, so the page
+	// cannot tell a restart from a crash. It says what it knows, and to look before a retry.
+	if (isInternalCrash(e)) {
+		return {
+			code: "ServerUnreadable",
+			message:
+				"The server sent a reply this page could not read. It is often restarting. Wait a minute, check if the action ran, then try again if it did not.",
+		};
+	}
 	return { code: "InternalError", message: fallback, hint: "Try again in a moment." };
 }
 
@@ -76,11 +96,11 @@ export function uploadErrorCopy(e) {
 	}
 	const said = messageText(serverSentMessage(e));
 	if (said) return said;
-	return "Couldn't attach that file. Try again.";
+	return `Couldn't attach that file. ${statusCause(e) || "Try again."}`;
 }
 
 export const MIC_BLOCKED_MESSAGE =
-	"Allow microphone access in your browser settings, then try again.";
+	"Your browser is blocking the microphone. Allow microphone access for this page in your browser settings, then try again.";
 export const RECORDING_FAILED_MESSAGE = "Recording failed. Try again.";
 
 // The recorders' own sentences are already plain; only the blocked-microphone one needs

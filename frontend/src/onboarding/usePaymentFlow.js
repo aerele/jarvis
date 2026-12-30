@@ -410,12 +410,16 @@ export function createPaymentFlow(deps) {
 				return { sent: false };
 			}
 			if (my !== token) return { sent: false };
+			const before = state.value;
 			const code = absorb(decoded);
+			// The reducer hands back the SAME state when it drops an answer (a
+			// superseded generation, a signup that is already paid).
+			const accepted = state.value !== before;
 			// Only a genuine re-arm of THIS screen counts as a send: a failure, a
-			// rate limit, or an answer that moved the machine elsewhere (verified
-			// out from under the resend, a terminal code) starts no cooldown and
-			// claims nothing sent.
-			if (decoded.ok && code === CODES.SIGNUP_VERIFICATION_REQUIRED) {
+			// rate limit, a dropped answer, or an answer that moved the machine
+			// elsewhere (verified out from under the resend, a terminal code) starts
+			// no cooldown and claims nothing sent.
+			if (decoded.ok && accepted && code === CODES.SIGNUP_VERIFICATION_REQUIRED) {
 				state.value = noteVerificationResent(state.value, now());
 				return { sent: true };
 			}
@@ -676,8 +680,10 @@ export function createPaymentFlow(deps) {
 		if (state.value.value === STATES.PAID) {
 			apply({ type: EVENTS.PROVISIONING_STARTED });
 		}
+		const deadlineAt = now() + PROVISIONING_ATTEMPTS * PROVISIONING_INTERVAL_MS;
 		for (let i = 0; i < PROVISIONING_ATTEMPTS; i++) {
 			if (my !== token) return { status: "superseded" };
+			const pastDeadline = i > 0 && now() >= deadlineAt;
 			let r;
 			try {
 				r = await deadlined(() => api.syncConnection(), fetchDeadlineMs, "sync");
@@ -689,6 +695,7 @@ export function createPaymentFlow(deps) {
 			if (r && (r.synced || r.tenant_status === "running")) {
 				return { status: "ready" };
 			}
+			if (pastDeadline || now() >= deadlineAt) break;
 			await sleep(PROVISIONING_INTERVAL_MS);
 		}
 		if (my !== token) return { status: "superseded" };

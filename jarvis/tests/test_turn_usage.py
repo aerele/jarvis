@@ -146,6 +146,60 @@ class TestTurnUsage(FrappeTestCase):
 		self.assertEqual(row.cache_write, 0)
 		self.assertEqual(row.cache_reported, 0)
 
+	def test_prune_clears_every_old_row_and_leaves_no_comments(self):
+		def add(days_old):
+			return (
+				frappe.get_doc(
+					{
+						"doctype": TURN_USAGE,
+						"user": USER_A,
+						"session_key": "agent:tu-prune",
+						"day": frappe.utils.add_days(frappe.utils.today(), -days_old),
+					}
+				)
+				.insert(ignore_permissions=True)
+				.name
+			)
+
+		old = [add(usage.TURN_USAGE_RETENTION_DAYS + 1) for _ in range(3)]
+		kept = add(usage.TURN_USAGE_RETENTION_DAYS - 1)
+		comments = {"comment_type": "Deleted", "reference_doctype": TURN_USAGE}
+		before = frappe.db.count("Comment", comments)
+		with patch.object(usage, "TURN_USAGE_PRUNE_BATCH", 2):
+			self.assertGreaterEqual(usage.prune_turn_usage(), 3)
+		self.assertFalse(frappe.db.count(TURN_USAGE, {"name": ("in", old)}))
+		self.assertTrue(frappe.db.exists(TURN_USAGE, kept))
+		self.assertEqual(frappe.db.count("Comment", comments), before)
+
+	def test_prune_that_fails_keeps_its_count_and_writes_an_error_log(self):
+		"""A failed batch must not raise into the scheduler, and must not fail unseen."""
+		for _ in range(3):
+			frappe.get_doc(
+				{
+					"doctype": TURN_USAGE,
+					"user": USER_A,
+					"session_key": "agent:tu-prune-fail",
+					"day": frappe.utils.add_days(frappe.utils.today(), -usage.TURN_USAGE_RETENTION_DAYS - 1),
+				}
+			).insert(ignore_permissions=True)
+		real, batches = frappe.db.delete, []
+
+		def second_batch_fails(doctype, filters=None, **kwargs):
+			if doctype == TURN_USAGE:
+				batches.append(1)
+				if len(batches) == 2:
+					raise frappe.QueryDeadlockError("conflict")
+			return real(doctype, filters, **kwargs)
+
+		with (
+			patch.object(usage, "TURN_USAGE_PRUNE_BATCH", 2),
+			patch.object(frappe.db, "delete", side_effect=second_batch_fails),
+			patch.object(frappe, "log_error") as log,
+		):
+			self.assertEqual(usage.prune_turn_usage(), 2)
+		self.assertEqual([c.kwargs.get("title") for c in log.call_args_list], ["usage.prune_turn_usage"])
+		self.assertEqual(frappe.db.count(TURN_USAGE, {"session_key": "agent:tu-prune-fail"}), 1)
+
 	# -- (a2) C1: contextTokens -> context_capacity / context_pct on the session #
 	def test_recorded_row_stores_context_capacity_and_pct(self):
 		# Live fact (2026-09-04): contextTokens is the model's context-window

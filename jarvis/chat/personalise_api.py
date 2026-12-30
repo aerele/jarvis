@@ -134,11 +134,14 @@ def _require_system_user() -> None:
 
 	user = frappe.session.user
 	if not user or user == "Guest":
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(_("Sign in to use Personalise."), frappe.PermissionError)
 	if user == "Administrator":
 		return
 	if frappe.db.get_value("User", user, "user_type") != "System User":
-		frappe.throw(_("Not permitted."), frappe.PermissionError)
+		frappe.throw(
+			_("Your account cannot use Personalise. Ask your workspace admin for a desk user account."),
+			frappe.PermissionError,
+		)
 	require_jarvis_access(user)
 
 
@@ -258,11 +261,11 @@ def get_skills_area_caps() -> dict:
 		stt_enabled = False
 		stt_state = "error"
 
-	unanswered_count = frappe.db.count(QUESTION, {"user": me, "status": "Unanswered"})
+	unanswered_count = frappe.db.count(QUESTION, {"user": me, "status": "Unanswered", "retired": 0})
 	# Any non-Deleted question, any status - the SPA uses this to tell a
 	# brand-new user (never had a question at all) apart from a caught-up one
 	# (has questions, none Unanswered) in the Questions empty state.
-	questions_total = frappe.db.count(QUESTION, {"user": me, "status": ["!=", "Deleted"]})
+	questions_total = frappe.db.count(QUESTION, {"user": me, "status": ["!=", "Deleted"], "retired": 0})
 
 	return {
 		"personalise": True,
@@ -287,6 +290,7 @@ def list_questions_page(
 	sort: str = "newest",
 	start: int = 0,
 	page_length: int = 20,
+	origins: str = "",
 ) -> dict:
 	"""The caller's own questions (owner-scoped via the ``user`` field, which
 	the controller keeps in lockstep with ``owner`` regardless of which
@@ -294,22 +298,33 @@ def list_questions_page(
 	states; "Deleted" is never returned or acceptable as a filter value
 	(soft-deleted rows are gone from every list, per the controller's own
 	docstring contract). ``search`` is a wildcard-escaped LIKE on question
-	text; ``sort`` is ``newest|oldest|origin``. Envelope:
+	text; ``sort`` is ``newest|oldest|origin``. ``origins`` (comma-separated)
+	limits the list to those origins (the Personalise page shows only
+	"From your organisation" and "From your reviewer"). Envelope:
 	``{rows, total, has_more, start, page_length}``."""
 	_require_system_user()
 	me = frappe.session.user
 	start, pl = _clamp_page(start, page_length)
 
-	filters: dict = {"user": me, "status": ["!=", "Deleted"]}
+	# Retired (old chat-pattern questions, see the v2_34 patch) are hidden like Deleted.
+	filters: dict = {"user": me, "status": ["!=", "Deleted"], "retired": 0}
 	status = (status or "").strip()
 	if status:
 		if status not in _QUESTION_STATUSES:
-			frappe.throw(_("Invalid status filter."))
+			frappe.throw(_("That status filter is not accepted. Pick a status from the list."))
 		filters["status"] = status
 
 	search = (search or "").strip()[:_SEARCH_MAX]
 	if search:
 		filters["question"] = ["like", f"%{_lk(search)}%"]
+
+	wanted = [o.strip() for o in (origins or "").split(",") if o.strip()]
+	if wanted:
+		from jarvis.jarvis.doctype.jarvis_personalise_question.jarvis_personalise_question import ORIGINS
+
+		if not set(wanted) <= set(ORIGINS):
+			frappe.throw(_("Invalid origin filter."))
+		filters["origin"] = ["in", wanted]
 
 	order_by = {
 		"oldest": "creation asc, name asc",
@@ -378,7 +393,10 @@ def get_question(name: str) -> dict:
 		as_dict=True,
 	)
 	if not row:
-		frappe.throw(_("Question not found."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This question no longer exists. Go back to the list and pick another."),
+			frappe.DoesNotExistError,
+		)
 	if row.user != me:
 		frappe.throw(_("Not your question."), frappe.PermissionError)
 	if row.status == "Deleted":
@@ -409,7 +427,7 @@ def answer_question(
 	me = frappe.session.user
 	row = frappe.db.get_value(QUESTION, name, ["user", "status"], as_dict=True)
 	if not row:
-		frappe.throw(_("Question not found."))
+		frappe.throw(_("This question no longer exists. Go back to the list and pick another."))
 	if row.user != me:
 		frappe.throw(_("Not your question."), frappe.PermissionError)
 	if row.status == "Deleted":
@@ -455,7 +473,7 @@ def ignore_question(name: str) -> dict:
 	me = frappe.session.user
 	row = frappe.db.get_value(QUESTION, name, ["user", "status"], as_dict=True)
 	if not row:
-		frappe.throw(_("Question not found."))
+		frappe.throw(_("This question no longer exists. Go back to the list and pick another."))
 	if row.user != me:
 		frappe.throw(_("Not your question."), frappe.PermissionError)
 	if row.status == "Deleted":
@@ -479,7 +497,7 @@ def delete_question(name: str) -> dict:
 	me = frappe.session.user
 	owner_user = frappe.db.get_value(QUESTION, name, "user")
 	if not owner_user:
-		frappe.throw(_("Question not found."))
+		frappe.throw(_("This question no longer exists. Go back to the list and pick another."))
 	if owner_user != me:
 		frappe.throw(_("Not your question."), frappe.PermissionError)
 	frappe.db.set_value(QUESTION, name, "status", "Deleted", update_modified=False)
@@ -548,7 +566,10 @@ def _validate_and_resolve_attachment(file_url: str) -> str:
 			record_row = row.name
 	if record_row:
 		return record_row
-	frappe.throw(_("Not permitted."), frappe.PermissionError)
+	frappe.throw(
+		_("You do not have access to this file. Upload your own copy and add it again."),
+		frappe.PermissionError,
+	)
 
 
 def _extract_attachment_text(file_name: str | None) -> str:
@@ -755,7 +776,7 @@ def list_notes_page(
 	status = (status or "").strip()
 	if status:
 		if status not in _NOTE_STATUSES:
-			frappe.throw(_("Invalid status filter."))
+			frappe.throw(_("That status filter is not accepted. Pick a status from the list."))
 		filters["status"] = status
 
 	search = (search or "").strip()[:_SEARCH_MAX]
@@ -873,18 +894,26 @@ def get_personalisation_settings() -> dict:
 	chat-mining run status so an operator can see the daily sweep is alive."""
 	_admin_guard()
 	return {
-		"daily_question_cap": _single_int("personalise_daily_question_cap", 5),
+		"daily_question_cap": _single_int("personalise_daily_question_cap", 0),
 		"personalise_enabled": _single_bool("personalise_enabled", True),
 		"chat_question_mining_enabled": _single_bool("chat_question_mining_enabled", True),
+		"chat_preference_suggestions_enabled": _single_bool("chat_preference_suggestions_enabled", True),
+		"preference_suggestion_daily_cap": _preference_daily_cap(),
 		"chat_mining_last_run_at": frappe.db.get_single_value(SETTINGS, "chat_mining_last_run_at") or None,
 		"chat_mining_last_run_status": frappe.db.get_single_value(SETTINGS, "chat_mining_last_run_status")
 		or "",
 	}
 
 
+def _preference_daily_cap() -> int:
+	from jarvis.learning import preference_suggest
+
+	return preference_suggest.daily_cap()
+
+
 @frappe.whitelist(methods=["POST"])
 def set_personalisation_settings(payload: str | dict | None = None) -> dict:
-	"""Admin-only write. Only the two known keys are accepted; unknown keys
+	"""Admin-only write. Only the known keys are accepted; unknown keys
 	are refused (``learned_api.set_learning_settings``'s idiom). Writes via
 	``frappe.db.set_single_value(update_modified=False)`` - a Personalise
 	toggle has no business firing ``Jarvis Settings.on_update`` (the LLM-pool
@@ -894,7 +923,13 @@ def set_personalisation_settings(payload: str | dict | None = None) -> dict:
 	if not isinstance(payload, dict) or not payload:
 		frappe.throw(_("Provide a settings object to write."))
 
-	known = ("daily_question_cap", "personalise_enabled", "chat_question_mining_enabled")
+	known = (
+		"daily_question_cap",
+		"personalise_enabled",
+		"chat_question_mining_enabled",
+		"chat_preference_suggestions_enabled",
+		"preference_suggestion_daily_cap",
+	)
 	unknown = [k for k in payload if k not in known]
 	if unknown:
 		frappe.throw(_("Unknown settings field(s): {0}.").format(", ".join(unknown)))
@@ -912,6 +947,18 @@ def set_personalisation_settings(payload: str | dict | None = None) -> dict:
 		values["personalise_enabled"] = 1 if cint(payload["personalise_enabled"]) else 0
 	if "chat_question_mining_enabled" in payload:
 		values["chat_question_mining_enabled"] = 1 if cint(payload["chat_question_mining_enabled"]) else 0
+	if "chat_preference_suggestions_enabled" in payload:
+		values["chat_preference_suggestions_enabled"] = (
+			1 if cint(payload["chat_preference_suggestions_enabled"]) else 0
+		)
+	if "preference_suggestion_daily_cap" in payload:
+		try:
+			pcap = int(payload["preference_suggestion_daily_cap"])
+		except (TypeError, ValueError):
+			frappe.throw(_("Preference suggestions per day must be a number."))
+		if pcap < 0 or pcap > 10:
+			frappe.throw(_("Preference suggestions per day must be between 0 and 10."))
+		values["preference_suggestion_daily_cap"] = pcap
 
 	frappe.db.set_single_value(SETTINGS, values, update_modified=False)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes

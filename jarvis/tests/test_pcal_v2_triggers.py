@@ -442,7 +442,9 @@ class TestTriggers(TestCase):
 		self.assertTrue(writes[0].startswith(f"INSERT IGNORE INTO `{state.TABLE}`"))
 
 	def test_delta_enqueues_warm_only_when_enabled(self):
-		run = SimpleNamespace(company=self.company, lock=Mock(spec=["assert_held"]), target=None)
+		run = SimpleNamespace(
+			company=self.company, lock=Mock(spec=["assert_held"]), target=None, deferred=set()
+		)
 		for enabled, months in ((False, {_NOW.date()}), (True, set()), (True, {_NOW.date()})):
 			with self.subTest(enabled=enabled, bumped=bool(months)):
 				slice_ = delta._Slice(run)

@@ -18,6 +18,12 @@
     "support_context_copy_pref",
     "show_holiday_touches",
     "suggest_replies",
+    "suggest_preferences",
+    "approval_notices_section",
+    "notify_my_chats",
+    "notify_my_documents",
+    "notify_reviews",
+    "notify_manager_items",
     "payment_calendar_preferences",
     "app_state_section",
     "business_greeting_state",
@@ -39,6 +45,7 @@
     "month_output_tokens",
     "month_tokens",
     "total_tokens",
+    "total_tokens_at_reset",
     "period_key",
     "period_tokens",
     "last_usage_at",
@@ -121,6 +128,46 @@
       "label": "Suggest follow-up replies",
       "default": "1",
       "description": "Show this user one to three likely next messages under a finished reply (jarvis.chat.suggest_replies). Their own switch; the site-wide one is Jarvis Settings > Suggest follow-up replies."
+    },
+    {
+      "fieldname": "suggest_preferences",
+      "fieldtype": "Check",
+      "label": "Suggest Preferences In Chat",
+      "default": "1",
+      "description": "Let Jarvis offer a habit it noticed as a small card under a reply ('Make PDF your default?'). Off: no cards for this user; saved preferences still apply. No row reads as ON."
+    },
+    {
+      "fieldname": "approval_notices_section",
+      "fieldtype": "Section Break",
+      "label": "Approval Notifications"
+    },
+    {
+      "default": "1",
+      "description": "Tell this user when a confirmation or question from their own chat is waiting.",
+      "fieldname": "notify_my_chats",
+      "fieldtype": "Check",
+      "label": "My chats"
+    },
+    {
+      "default": "1",
+      "description": "Tell this user when a record or question is waiting from a document they added, or from an upload rule they own.",
+      "fieldname": "notify_my_documents",
+      "fieldtype": "Check",
+      "label": "My documents"
+    },
+    {
+      "default": "1",
+      "description": "Tell this user when they are named or tagged as reviewer.",
+      "fieldname": "notify_reviews",
+      "fieldtype": "Check",
+      "label": "Reviews assigned to me"
+    },
+    {
+      "default": "1",
+      "description": "Tell this user about other people's items they are allowed to answer.",
+      "fieldname": "notify_manager_items",
+      "fieldtype": "Check",
+      "label": "Items I can answer as a manager"
     },
     {
       "fieldname": "app_state_section",
@@ -283,6 +330,16 @@
       "no_copy": 1
     },
     {
+      "fieldname": "total_tokens_at_reset",
+      "fieldtype": "Int",
+      "label": "Total Tokens at Last Reset",
+      "permlevel": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "default": "0",
+      "description": "Total Tokens when an admin last reset this user. An All time limit counts from here; 0 = never reset."
+    },
+    {
       "fieldname": "period_key",
       "fieldtype": "Data",
       "label": "Period Key",
@@ -381,5 +438,5 @@
   "sort_field": "modified",
   "sort_order": "DESC",
   "track_changes": 0,
-  "modified": "2026-11-21 13:35:12.976361"
+  "modified": "2026-12-28 18:00:00.000000"
 }

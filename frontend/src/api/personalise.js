@@ -23,7 +23,7 @@ export const getSkillsAreaCaps = () => call(PA + "get_skills_area_caps");
 // Owner-scoped question bank. Envelope {rows, total, has_more, start,
 // page_length}; rows: {name, question, origin, status, context_md, created,
 // answered_at, has_answer, source_pattern}. status maps Unanswered/Answered/
-// Ignored; sort newest|oldest|origin.
+// Ignored; sort newest|oldest|origin; origins: comma-separated origin filter.
 export const listQuestionsPage = (p = {}) =>
 	call(PA + "list_questions_page", {
 		status: p.status || "Unanswered",
@@ -31,14 +31,8 @@ export const listQuestionsPage = (p = {}) =>
 		sort: p.sort || "newest",
 		start: p.start || 0,
 		page_length: p.page_length || 20,
+		origins: p.origins || "",
 	});
-
-// The caller's own single question (owner-only), same row shape as a
-// list_questions_page row (incl. context_md/status) so the SPA can rehydrate an
-// "Answering:" panel from a re-answer hand-off without paging the whole list.
-// Rejects with exc_type "DoesNotExistError" when the row is missing OR soft-
-// Deleted (both mean "no longer available"), "PermissionError" for a non-owner.
-export const getQuestion = (name) => call(PA + "get_question", { name });
 
 // Answer a question from ANY status. Creates a Note (kind derived server-side:
 // url→Link, attachment→Attachment, duration_s>0→Voice, else Text), links it,
@@ -54,38 +48,6 @@ export const answerQuestion = (p = {}) =>
 
 // "Not now" - stays listed and answerable. → {ok}
 export const ignoreQuestion = (name) => call(PA + "ignore_question", { name });
-// Soft-delete (audit row kept so the generator won't re-mint it). → {ok}
-export const deleteQuestion = (name) => call(PA + "delete_question", { name });
-
-// ── notes ────────────────────────────────────────────────────────────────────
-// Free capture (no question). Same 4-kind payload / kind derivation as
-// answer_question; keeps save_voice_note untouched for chat-nudge compat.
-// → {ok, note}
-export const saveNote = (p = {}) =>
-	call(PA + "save_note", {
-		text: p.text || "",
-		url: p.url || "",
-		attachment: p.attachment || "",
-		duration_s: p.duration_s || 0,
-		source: p.source || "Personalise",
-	});
-
-// Owner-scoped notes list (answered-question notes + free-capture notes).
-// Envelope idiom; kind/status quick-filters + wildcard-escaped search.
-export const listNotesPage = (p = {}) =>
-	call(PA + "list_notes_page", {
-		kind: p.kind || "",
-		status: p.status || "",
-		search: p.search || "",
-		start: p.start || 0,
-		page_length: p.page_length || 20,
-	});
-
-// Note detail incl. question back-ref + the wiki pages the note produced.
-// → {..., question, question_text, wiki_pages:[{slug, title}]}
-export const getNote = (name) => call(PA + "get_note", { name });
-// Owner-only delete (aliases delete_voice_note server-side). → {ok}
-export const deleteNote = (name) => call(PA + "delete_note", { name });
 
 // ── personalisation settings (admin set: SM | Administrator | Jarvis Admin) ───
 // → {daily_question_cap, personalise_enabled}

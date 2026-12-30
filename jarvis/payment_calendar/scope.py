@@ -7,10 +7,43 @@ import frappe
 from frappe.utils import add_days, add_months, get_first_day, get_last_day, nowdate
 
 from jarvis.exceptions import PermissionDeniedError
-from jarvis.payment_calendar.banks import validate_bank_accounts
 from jarvis.payment_calendar.permissions import require_company
+from jarvis.tools._ledger_access import assert_gl_balance_in_scope, assert_ledger_readable
 
 PROTOCOL = 1
+MAX_BANK_ACCOUNTS = 50
+
+
+def validate_bank_accounts(company: str, accounts: list[str]) -> list[str]:
+	"""Authorize selection without reading money; deduplicate database identities."""
+	require_company(company)
+	assert_ledger_readable()
+	if (
+		not isinstance(accounts, list)
+		or not accounts
+		or len(accounts) > MAX_BANK_ACCOUNTS
+		or any(not isinstance(a, str) or not a for a in accounts)
+	):
+		raise frappe.ValidationError("Select bank or cash accounts.")
+	names = []
+	for name in dict.fromkeys(accounts):
+		assert_gl_balance_in_scope(name, None)
+		if not frappe.has_permission("Account", "read", doc=name):
+			raise frappe.PermissionError("A selected account is unavailable.")
+		account = frappe.db.get_value(
+			"Account", name, ["name", "company", "is_group", "disabled", "account_type"], as_dict=True
+		)
+		if (
+			not account
+			or account.company != company
+			or account.is_group
+			or account.disabled
+			or account.account_type not in ("Bank", "Cash")
+		):
+			raise frappe.ValidationError("Select enabled bank or cash ledger accounts from this company.")
+		if account.name not in names:
+			names.append(account.name)
+	return names
 
 
 def _account_ids(accounts):

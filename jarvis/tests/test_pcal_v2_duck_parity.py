@@ -33,7 +33,8 @@ from jarvis.payment_calendar.open_index import (
 from jarvis.payment_calendar.open_index.constants import STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.open_index.lock import WriterBusy
-from jarvis.payment_calendar.v2 import month_book
+from jarvis.payment_calendar.v2 import month_book, switches
+from jarvis.tests._duckdb import close_default_connection
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
@@ -50,6 +51,8 @@ AP = "Payable"
 AMOUNT = Decimal("100000001.123456789")
 GRAND = AMOUNT + Decimal("2")
 TOTAL = AMOUNT + Decimal("3")
+
+tearDownModule = close_default_connection
 
 
 class TestParitySelection(TestCase):
@@ -861,6 +864,104 @@ class TestDuckParity(JobsInTest, TestCase):
 		self.assertTrue(young.exists())
 		self.assertTrue(recent_child.exists())
 		self.assertTrue(link.is_symlink())
+
+	def test_maintenance_stops_candidate_parity_before_any_step(self):
+		check = self._target("candidate")
+		build_id = self._row().duck_build_id
+		self.addCleanup(switches.consume_chain_stopped, self.company, "duck", build_id)
+		with (
+			patch.object(switches, "maintenance_on", return_value=True),
+			patch.object(parity, "_compare") as compare,
+			patch.object(parity, "_save_result") as save,
+		):
+			self.assertEqual(check(attempt=1), "stopped")
+		compare.assert_not_called()
+		save.assert_not_called()
+		self.enqueue.assert_not_called()
+		self.assertTrue(switches.chain_stopped(self.company, "duck", build_id))
+		self.assertEqual(self._row().duck_build_status, "verifying")
+		self.assertIsNone(self._row().duck_build_failed_at)
+
+	def test_maintenance_during_compare_stops_before_apply(self):
+		for target in ("candidate", "active"):
+			with self.subTest(target=target):
+				check = self._target(target, amount=AMOUNT + 1)
+				build_id = self._row().duck_build_id if target == "candidate" else None
+				self.addCleanup(switches.consume_chain_stopped, self.company, "duck", build_id)
+				on = {"value": False}
+				file_sums = read.file_sums
+
+				def turn_on(*args, file_sums=file_sums, on=on, **kwargs):
+					on["value"] = True
+					return file_sums(*args, **kwargs)
+
+				with (
+					patch.object(switches, "maintenance_on", side_effect=lambda on=on: on["value"]),
+					patch.object(read, "file_sums", side_effect=turn_on),
+					patch.object(parity, "_matches_live") as matches,
+					patch.object(parity, "_apply") as apply,
+					patch.object(parity, "_save_result") as save,
+					patch.object(build, "start_build") as start,
+				):
+					self.assertEqual(check(attempt=1), "stopped")
+				# The compare loop stops between steps, before it reads another month.
+				matches.assert_not_called()
+				apply.assert_not_called()
+				save.assert_not_called()
+				start.assert_not_called()
+				self.enqueue.assert_not_called()
+				self.assertNotEqual(self._row().duck_pair_status, "unusable")
+				self.assertNotEqual(self._row().duck_build_status, "failed")
+				self.assertEqual(self._alerts("duck_parity"), 0)
+
+	def test_maintenance_stops_between_posting_and_due_months_in_compare(self):
+		check = self._target("candidate")
+		build_id = self._row().duck_build_id
+		self.addCleanup(switches.consume_chain_stopped, self.company, "duck", build_id)
+		on = {"value": False}
+		matches_live = parity._matches_live
+
+		def posting_then_maintenance(*args, matches_live=matches_live, on=on, **kwargs):
+			result = matches_live(*args, **kwargs)
+			on["value"] = True
+			return result
+
+		with (
+			patch.object(switches, "maintenance_on", side_effect=lambda: on["value"]),
+			patch.object(parity, "_matches_live", side_effect=posting_then_maintenance) as matches,
+			patch.object(parity, "_apply") as apply,
+			patch.object(parity, "_save_result") as save,
+		):
+			self.assertEqual(check(attempt=1), "stopped")
+		# Only the posting check for the first side ran; the due-months loop never started.
+		self.assertEqual(matches.call_count, 1)
+		apply.assert_not_called()
+		save.assert_not_called()
+		self.enqueue.assert_not_called()
+		self.assertTrue(switches.chain_stopped(self.company, "duck", build_id))
+
+	def test_maintenance_after_compare_stops_before_apply(self):
+		check = self._target("candidate")
+		build_id = self._row().duck_build_id
+		self.addCleanup(switches.consume_chain_stopped, self.company, "duck", build_id)
+		on = {"value": False}
+		compare = parity._compare
+
+		def compare_then_maintenance(*args):
+			outcome = compare(*args)
+			on["value"] = True
+			return outcome
+
+		with (
+			patch.object(switches, "maintenance_on", side_effect=lambda: on["value"]),
+			patch.object(parity, "_compare", side_effect=compare_then_maintenance),
+			patch.object(parity, "_save_result") as save,
+		):
+			self.assertEqual(check(), "stopped")
+		save.assert_not_called()
+		self.assertEqual(self._row().duck_build_status, "verifying")
+		self.enqueue.assert_not_called()
+		self.assertTrue(switches.chain_stopped(self.company, "duck", build_id))
 
 	def _identity(self, company, row):
 		return gate.Identity(

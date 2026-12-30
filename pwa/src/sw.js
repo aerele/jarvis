@@ -17,6 +17,13 @@ import { precacheAndRoute, cleanupOutdatedCaches, matchPrecache } from "workbox-
 import { clientsClaim } from "workbox-core";
 import { NavigationRoute, registerRoute, setCatchHandler } from "workbox-routing";
 import { NetworkOnly } from "workbox-strategies";
+import {
+	notificationOptions,
+	parsePush,
+	pickClient,
+	routerPath,
+	watchingSameChat,
+} from "./lib/swPush.js";
 
 const BASE = "/assets/jarvis/pwa/";
 const OFFLINE_URL = `${BASE}offline.html`;
@@ -64,3 +71,34 @@ setCatchHandler(async ({ request }) => {
 // leaving the user on a stale bundle behind a "reload?" prompt.
 self.skipWaiting();
 clientsClaim();
+
+// Web Push (jarvis/mobile/push.py): a finished reply, a macro run, or a change waiting
+// for approval, while the app is closed or in the background.
+self.addEventListener("push", (event) => {
+	const msg = parsePush(event.data ? event.data.text() : "");
+	event.waitUntil(
+		self.clients
+			.matchAll({ type: "window", includeUncontrolled: true })
+			.then((wins) =>
+				self.registration.showNotification(
+					msg.title,
+					notificationOptions(msg, watchingSameChat(wins, msg.url))
+				)
+			)
+	);
+});
+
+// A tap opens the chat: in the app window already open (its router moves, no reload),
+// or a new one.
+self.addEventListener("notificationclick", (event) => {
+	event.notification.close();
+	const url = event.notification.data?.url || "/jarvis-mobile";
+	event.waitUntil(
+		self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (wins) => {
+			const win = pickClient(wins);
+			if (!win) return self.clients.openWindow(url);
+			await win.focus();
+			win.postMessage({ type: "jv:open", path: routerPath(url) });
+		})
+	);
+});

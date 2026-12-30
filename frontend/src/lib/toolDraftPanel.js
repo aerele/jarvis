@@ -21,6 +21,12 @@ export const STORED_UNAVAILABLE_TEXT =
 // carry it: the typed path keeps resolving by label and keeps refusing an unloadable record.
 export const FROM_CARD = Symbol("jarvis.fromCard");
 
+// Marks a field entry the APP added from a Behavioural Learning fill (lib/draftPatternFields).
+// Its `fieldname` is the exact form field, so it resolves by fieldname, never by label: the
+// label "Payment Terms" is the section heading on a Sales Order, not payment_terms_template.
+// A Symbol, so a typed action's JSON can never carry it (a model's entries still resolve by label).
+export const PATTERN_FIELD = Symbol("jarvis.patternField");
+
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 
 // Which form field a drafted entry belongs to. With `exact` (the action came from a server draft
@@ -30,7 +36,7 @@ const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 // it (every typed action, whatever keys the model wrote) the entry's label is resolved as before:
 // `byLabel(label)`.
 export function resolveDraftField(entry, metaFields, byLabel, exact) {
-	if (exact) {
+	if (exact || (entry && entry[PATTERN_FIELD])) {
 		const name = entry && entry.fieldname;
 		if (!name) return null;
 		return (

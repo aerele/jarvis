@@ -88,6 +88,13 @@ _SETTINGS_DEFAULTS = {
 	"wiki_enabled": 1,
 	"wiki_nudge_cooldown_hours": 24,
 	"knowledge_language": "English",
+	# Chat preference cards (NULL=ON). Seeded so a later whole-doc save of
+	# Jarvis Settings cannot store them as 0.
+	"chat_preference_suggestions_enabled": 1,
+	"preference_suggestion_daily_cap": 1,
+	# Behavioural Learning draft fills ship OFF (NULL=OFF): an admin turns them on
+	# per site (Skills > Analysis), since they change how the agent drafts.
+	"pattern_autofill_enabled": 0,
 }
 
 
@@ -327,11 +334,16 @@ def _extract_batch(batch: dict) -> list | None:
 		# extracted here verbatim), so hooking only the wiki prompt would miss
 		# them.
 		system = _EXTRACTION_SYSTEM + "\n\n" + knowledge_language.language_directive()
+		owner = (batch.get("owner") or "").strip()
+		eff_user = owner if (owner and owner not in ("Administrator", "Guest")) else ""
 		raw = voice.openrouter_complete(
 			[
 				{"role": "system", "content": system},
 				{"role": "user", "content": _batch_prompt(batch["notes"])},
-			]
+			],
+			usage_feature="voice_facts",
+			usage_user=eff_user,
+			usage_scope="user" if eff_user else "workspace",
 		)
 	except Exception:
 		frappe.log_error(

@@ -19,22 +19,23 @@ export function useListExport(router, showToast, onRefused) {
 		stopPoll?.();
 	}
 
-	function failed(code) {
-		showToast(exportErrorText(code), null, code);
+	function failed(code, side, cause) {
+		showToast(exportErrorText(code, side, cause), null, code);
 	}
 
-	function refused(code) {
-		failed(code);
+	function refused(code, side, cause) {
+		failed(code, side, cause);
 		if (!closed && code === "ledger_scope") onRefused(code);
 	}
 
 	async function run(args) {
 		if (exporting.value || closed) return;
+		const { side } = args;
 		exporting.value = true;
 		try {
 			const result = await exportList(args);
 			if (!result.ok) {
-				refused(result.code);
+				refused(result.code, side, result.cause);
 				return;
 			}
 			const data = result.data;
@@ -51,8 +52,8 @@ export function useListExport(router, showToast, onRefused) {
 				stopPoll = pollExport(data.export_id, {
 					router,
 					onComplete: finished,
-					onError: failed,
-					onRefused: refused,
+					onError: (code, cause) => failed(code, side, cause),
+					onRefused: (code, cause) => refused(code, side, cause),
 					onTimeout: () =>
 						showToast(
 							__("The export is taking long. Check your Jarvis notifications.")
@@ -152,10 +153,10 @@ export function pollExport(
 			onComplete(result.data);
 		} else if (result.ok && result.data.state === "failed") {
 			stop();
-			onError(result.data.code);
+			onError(result.data.code, result.data.cause);
 		} else if (!result.ok && !result.retryable) {
 			stop();
-			onRefused(result.code);
+			onRefused(result.code, result.cause);
 		} else {
 			schedule();
 		}

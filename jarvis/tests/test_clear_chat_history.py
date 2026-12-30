@@ -40,8 +40,9 @@ def setUpModule():
 	install_synthetic_runtime_profile()
 
 
-def _result(*kept, deleted, failed=(), retained_count_plan_names=()):
-	"""``kept``: retained chat names. ``failed``: names left by an error."""
+def _result(*kept, deleted, failed=(), retained_count_plan_names=(), failed_not_tried=0):
+	"""``kept``: retained chat names. ``failed``: names left by an error, of which
+	``failed_not_tried`` were skipped after the run of failures."""
 	result = {
 		"ok": True,
 		"deleted": deleted,
@@ -52,6 +53,8 @@ def _result(*kept, deleted, failed=(), retained_count_plan_names=()):
 	}
 	if retained_count_plan_names:
 		result["retained_count_plan_names"] = list(retained_count_plan_names)
+	if failed_not_tried:
+		result["failed_not_tried"] = failed_not_tried
 	return result
 
 
@@ -94,7 +97,7 @@ class TestDeleteAllDuringALiveReply(_PumpTestCase):
 		self._mk_msg(idle, content="an older chat")
 
 		double = _HeldGateway()
-		self._doubles.append(double)
+		self.addCleanup(double.stop)
 		deps = self._deps(double=double, prepare=self._prepare_stub(live, double, "success"))
 		seen = {}
 		real_slice = pump.drain_slice
@@ -389,7 +392,8 @@ class TestWhichChatsAreKept(_ChatsTestCase):
 		out, failures, tried = self._clear_with_failing(set(order))
 		self.assertEqual(tried, order[:3])
 		self.assertEqual(len(failures), 3)
-		self.assertEqual(out, _result(deleted=0, failed=order))
+		# Three were tried and failed; the other three were never tried.
+		self.assertEqual(out, _result(deleted=0, failed=order, failed_not_tried=3))
 		for conv in order:
 			self.assertTrue(frappe.db.exists(CONV, conv))
 
@@ -564,8 +568,9 @@ class TestAWriteConflictInTheTrashHook(_ChatsTestCase):
 			patch("frappe.log_error") as log,
 		):
 			admission.on_conversation_trash(conv)
-		(row,) = log.call_args_list
-		self.assertEqual(row.kwargs["title"], "admission.on_conversation_trash")
+		# One row per failed step: the turn delete and the effect delete fail apart.
+		titles = {row.kwargs["title"] for row in log.call_args_list}
+		self.assertEqual(titles, {"admission.on_conversation_trash"})
 
 
 class TestStillRefusedInsideATool(_InDispatch):

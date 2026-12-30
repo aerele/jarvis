@@ -1,13 +1,13 @@
 <script setup>
 // AnnouncementBanner (PWA): the fleet-wide operator announcement as a soft strip,
-// mounted at the app shell (App.vue) next to InstallBanner. Hand-rolled markup -
+// mounted at the app shell (App.vue). Hand-rolled markup -
 // the PWA has no reusable Banner.vue - but the same guarantees as the desktop SPA:
 // the title renders as PLAIN TEXT via {{ }}; the body is markdown and renders
 // through the shared renderMarkdown, which escapes the whole source first, only
 // then builds its own tags, and links only http(s) targets. The CTA is
 // scheme-gated (isSafeLink) with rel="noopener noreferrer". Dismiss snoozes
 // per-device (announcementGate.dismissAnnouncement); the reactive showAnnouncement
-// hides it. Visibility (yield to InstallBanner + a signed-out visitor) is the
+// hides it. Visibility (hidden from a signed-out visitor) is the
 // caller's v-if in App.vue.
 import { bannerToneFor, isSafeLink } from "@shared/announcementNudge";
 import { renderMarkdown } from "@shared/markdown.js";

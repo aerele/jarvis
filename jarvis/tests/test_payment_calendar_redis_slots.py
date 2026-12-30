@@ -13,7 +13,7 @@ from unittest.mock import patch
 import frappe
 from rq.timeouts import JobTimeoutException
 
-from jarvis.payment_calendar import redis_slots, routing
+from jarvis.payment_calendar import redis_slots
 
 
 def redis(*command):
@@ -122,28 +122,3 @@ class TestRemember(SlotCase):
 		with patch.object(frappe.cache, "execute_command", side_effect=JobTimeoutException()):
 			with self.assertRaises(JobTimeoutException):
 				redis_slots.remember(self.keys[0], 60)
-
-
-class TestRoutingUsesTheSharedPrimitives(SlotCase):
-	"""`routing` has no Redis code of its own: its names are thin callers of `redis_slots`."""
-
-	def test_the_routing_names_are_the_shared_ones(self):
-		self.assertIs(routing._release, redis_slots.release)
-		self.assertIs(routing._remember, redis_slots.remember)
-		self.assertEqual(routing._RELEASE, redis_slots.RELEASE)
-
-	def test_the_routing_claim_and_slot_take_use_the_site_slot_ttl(self):
-		with patch.object(redis_slots, "claim", return_value=True) as claim:
-			self.assertTrue(routing._claim(self.keys[0], "a"))
-		claim.assert_called_once_with(self.keys[0], "a", routing.SLOT_TTL_S)
-		with patch.object(redis_slots, "take_slot", return_value=self.keys[1]) as take:
-			self.assertEqual(routing._take_slot("a"), self.keys[1])
-		take.assert_called_once_with(
-			"a", [routing.slot_key(n) for n in range(routing.READER_SLOTS)], routing.SLOT_TTL_S
-		)
-
-	def test_routing_holds_no_redis_script_of_its_own(self):
-		import inspect
-
-		self.assertNotIn("redis.call", inspect.getsource(routing))
-		self.assertNotIn('"SET"', inspect.getsource(routing))

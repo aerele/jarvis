@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import frappe
 
+from jarvis.notifications import trigger as notices
+
 PA = "Jarvis Pending Action"
 WAITER = "Jarvis Pending Action Waiter"
 CONV = "Jarvis Conversation"
 
 SHEET = "file_box_sheet"
-KINDS = ("chat", "file_box_held", SHEET)
+WHATSAPP = "whatsapp_draft"
+KINDS = ("chat", "file_box_held", SHEET, WHATSAPP)
+# Kinds that belong to ONE conversation and end with it.
+CHAT_BOUND = ("chat", WHATSAPP)
 PENDING, EXECUTING = "Pending", "Executing"
 EXECUTED, FAILED, DISCARDED, CANCELLED, SUPERSEDED = (
 	"Executed",
@@ -25,15 +30,17 @@ EXECUTED, FAILED, DISCARDED, CANCELLED, SUPERSEDED = (
 	"Superseded",
 )
 TERMINAL = (EXECUTED, FAILED, DISCARDED, CANCELLED, SUPERSEDED)
+# The user approved it: it runs, or it ran and its receipt may not be written yet.
+APPROVED = (EXECUTING, EXECUTED, FAILED)
 
 # Fixed bench text per reason code; the row never carries free text (§4.1).
 REASON_TEXT = {
 	"failed": "The action could not be applied; nothing was changed.",
-	"not_sent": "The app was not called; nothing was changed.",
+	"not_sent": "The action was refused before it took effect; nothing was sent or changed.",
 	"stale": "The record changed after this action was proposed.",
 	"target_missing": "The record this action targets no longer exists.",
 	"unverifiable": "This action can no longer be verified on this site.",
-	"tampered": "This action failed an integrity check.",
+	"tampered": "This action could not be checked, so it was refused.",
 	"interrupted": "The action was interrupted; its outcome is unknown.",
 	"stuck": "The approval sheet got stuck while it was still being listed; nothing was changed.",
 	"safety_update": "This confirmation was cancelled during an agent safety update. Submit the action again if it is still needed.",
@@ -136,6 +143,20 @@ def reseal_sheet(row, *, args: dict, card, **cols) -> bool:
 	return rowcount() == 1
 
 
+def reseal_card(row, *, args: dict, targets: list, card) -> None:
+	"""Put another card on a Pending row that the caller holds locked, and on ``row``. For
+	what a person edits on the card itself (a WhatsApp reply): the call does not change."""
+	from jarvis.chat.pending_actions import _seal
+
+	row.card = _seal.json_text(card)
+	row.sealed_call = _seal.seal_call(row, args, targets)
+	frappe.db.sql(
+		"UPDATE `tabJarvis Pending Action` SET card=%(card)s, sealed_call=%(call)s, modified=%(now)s"
+		" WHERE name=%(n)s AND status='Pending'",
+		{"n": row.name, "card": row.card, "call": row.sealed_call, "now": frappe.utils.now_datetime()},
+	)
+
+
 def seal_sheet(name: str) -> bool:
 	"""Collecting -> sealed (``collecting`` 1 -> 0) while Pending: the only writer of
 	that flip (a CAS). True iff this call sealed it."""
@@ -209,7 +230,10 @@ def _terminal_update(
 		"WHERE name=%(n)s AND status IN %(from)s" + mine,
 		params,
 	)
-	return rowcount() == 1
+	moved = rowcount() == 1
+	if moved:
+		notices.action_changed(name)
+	return moved
 
 
 def _json_col(col: str, value):

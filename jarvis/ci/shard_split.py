@@ -293,5 +293,61 @@ def main(argv=None) -> int:
 	return args.func(args)
 
 
+def _exit_status(code: object) -> int:
+	if code is None:
+		return 0
+	if issubclass(type(code), int):
+		return int.__index__(code)
+
+	from contextlib import suppress
+
+	stderr = getattr(sys, "stderr", None)
+	if stderr is None:
+		stderr = sys.__stderr__
+	# CPython still exits with status 1 if it cannot print the message.
+	with suppress(BaseException):
+		stderr.write(str(code))
+	try:
+		stderr.write("\n")
+	except BaseException:
+		with suppress(OSError):
+			os.write(2, b"\n")
+	return 1
+
+
+def _flush_and_exit(status: int) -> None:
+	from contextlib import suppress
+
+	for name, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+		if stream is None:
+			continue
+		try:
+			stream.flush()
+		except BaseException as exc:
+			if status == 0:
+				# CPython uses 120 for a failed flush at exit.
+				status = 120
+			with suppress(BaseException):
+				os.write(2, f"Error flushing {name}: {exc}\n".encode("utf-8", errors="backslashreplace"))
+
+	try:
+		os._exit(status)
+	except OverflowError:
+		# CPython casts a signed 64-bit status to a C int. CI sees its low byte.
+		os._exit(status & 0xFF if -(1 << 63) <= status < (1 << 63) else -1)
+
+
 if __name__ == "__main__":
-	sys.exit(main())
+	if len(sys.argv) > 1 and sys.argv[1] == "run":
+		try:
+			code = main()
+		except SystemExit as exc:
+			code = exc.code
+
+		# bench_helper.main() reports test results and saves coverage before exit.
+		# Skip finalization to avoid a C-extension abort in CI (PR 3132).
+		# This skips atexit cleanup for agent_session_pool.drain_all, Frappe's
+		# temporary test search store, and coverage. The results need none of these.
+		_flush_and_exit(_exit_status(code))
+	else:
+		sys.exit(main())

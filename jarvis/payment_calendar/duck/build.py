@@ -216,12 +216,15 @@ def run_build_slice(company, build_id):
 		try:
 			outcome = _run_slice(company, build_id, start, meter)
 		finally:
+			# `outcome == "stopped"` also covers `gate.stopped()`; tag the maintenance cause only.
+			extra = {"reason": "maintenance"} if outcome == "stopped" and switches.maintenance_on() else {}
 			metrics.metrics_line(
 				"duck_build_slice",
 				company,
 				rows=meter.spent,
 				ms=int((monotonic() - start) * 1000),
 				outcome=outcome,
+				**extra,
 			)
 	return outcome
 
@@ -535,7 +538,7 @@ def _mark_verifying(company, row, nonce, progress, deadline, check_slot):
 			if monotonic() + delay >= deadline:
 				break
 			sleep(delay)
-		if gate.stopped():
+		if gate.stopped() or switches.stop_for_maintenance(company, _BENCH_KIND, row.duck_build_id):
 			return "stopped"
 		updated = _heartbeat(company, row, fields, check_slot)
 		if updated is not None:
@@ -664,6 +667,8 @@ class _BuildSlice:
 					return "superseded", None
 				self.heartbeat_at = monotonic()
 				self.recovered = False
+			if switches.stop_for_maintenance(self.company, _BENCH_KIND, self.row.duck_build_id):
+				return "stopped", None
 			if monotonic() >= self.deadline and self.cursor.month is not None:
 				return "continue", None
 		if gate.stopped():

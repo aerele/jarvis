@@ -134,7 +134,9 @@ describe("client view identity wiring", () => {
 		expect(panel).toContain("if (!draftActionViewIsCurrent(view)) return false;");
 
 		const summary = body(desktop, "async function ensureActionSummary(", "// A create card");
-		expect(summary).toContain("summaryState.value.messageKey !== messageKey");
+		// a newer message (or pattern fill) supersedes the build: same() checks all three
+		expect(summary).toContain("summaryState.value.messageKey === messageKey");
+		expect(summary).toContain("if (!draftActionViewIsCurrent(view) || !same()) return;");
 		expect(summary).toContain("!draftActionViewIsCurrent(view)");
 
 		const apply = body(desktop, "async function applyDraft(", "// SUX-3/SUXI-2:");
@@ -217,5 +219,28 @@ describe("client view identity wiring", () => {
 		expect(desktop).toMatch(
 			/v-if="\s*hasCurrentMessageSnapshot\s*&&\s*toolOpen\[item\.row\.name\]\s*"/
 		);
+	});
+
+	it("'Use it' on a pattern suggestion dismisses only its own card, not every pending one", () => {
+		// jarvis.learning.draft_fills: one chat can hold several pending cards
+		// (a batch or plan); "Use it" must not discard the ones it was not clicked
+		// on (regression for the card reviewer's finding on this function).
+		const fn = body(
+			desktop,
+			"async function sendPatternSuggestion(",
+			'provide("jvSendToJarvis"'
+		);
+		expect(fn).toContain("visiblePendingActions.value.find((p) => p.token === token)");
+		// A send must be possible BEFORE the card is dismissed, and the message goes
+		// out through send() (sendSuggestion needs a message id this path has not).
+		expect(fn.indexOf("canSendPatternSuggestion(view)")).toBeGreaterThan(-1);
+		expect(fn.indexOf("canSendPatternSuggestion(view)")).toBeLessThan(
+			fn.indexOf("await discardPending(pa)")
+		);
+		expect(fn).toContain("await send(text)");
+		expect(fn).not.toContain("sendSuggestion(text)");
+		expect(fn).not.toMatch(/for\s*\(\s*const\s+\w+\s+of\s+(visiblePendingActions|pending)/);
+		expect(desktop).toContain('<PatternFillsNote\n\t\t\t\t\t\t\t\tv-if="cardOfItem(pa)"');
+		expect(desktop).toContain(':token="pa.token"');
 	});
 });

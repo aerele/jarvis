@@ -85,6 +85,12 @@ const approvalsCount = ref(0);
 // Pending review work for a skill reviewer (skill + wiki promotions and
 // surfaced learned patterns): the same total as the Skills page Review tab.
 const reviewCount = ref(0);
+// Where the sidebar badge should open: the Skills-page tab whose queue has items
+// (Behavioural learning first, then Skill sharing, then Wiki sharing). "" = none.
+const reviewHash = ref("");
+// Pending requests per sharing queue, for the "Skill sharing · N" / "Wiki sharing · N" tabs.
+const skillSharingCount = ref(0);
+const wikiSharingCount = ref(0);
 const settingsOpen = ref(false); // the shell SettingsDialog binds to this
 const settingsSection = ref("general"); // active pane key in the settings dialog
 // True while the active settings pane is applying a change it cannot safely be
@@ -115,8 +121,7 @@ const paletteOpen = ref(false);
 // the shell-level settings panes can read the current conversation's live stats
 // and degrade gracefully (—/empty) on non-chat routes. Shape when set:
 //   { conversationId, sessionStats:{ msgCount,userMsgCount,assistantMsgCount,
-//       avgTokensPerMsg,convCount,starredCount,toolCount },
-//     modelLabel, ui }
+//       avgTokensPerMsg,convCount,starredCount,toolCount } }
 // Tool-call counts are deliberately NOT here: they are read from the persisted
 // rows (jarvis.chat.api.get_tool_activity), not from this live snapshot (#551).
 const chatContext = ref(null);
@@ -125,8 +130,8 @@ function setChatContext(v) {
 }
 
 // Actions with chat side-effects, registered by ChatView while mounted so panes
-// can invoke them when present (and disable/hint when absent). ChatView
-// registers { clearAllHistory }.
+// can invoke them when present. ChatView registers { clearAllHistory }; without
+// it GeneralPane deletes the chats itself.
 const settingsActions = reactive({});
 function registerSettingsActions(obj) {
 	Object.assign(settingsActions, obj || {});
@@ -661,6 +666,15 @@ function refreshReviewCount() {
 					(a.pending_patterns || 0) +
 					(a.pending_promotions || 0) +
 					(a.pending_skill_promotions || 0);
+				skillSharingCount.value = a.pending_skill_promotions || 0;
+				wikiSharingCount.value = a.pending_promotions || 0;
+				reviewHash.value = a.pending_patterns
+					? "#analysis?section=candidates"
+					: a.pending_skill_promotions
+					? "#skill-requests"
+					: a.pending_promotions
+					? "#wiki-requests"
+					: "";
 			} catch (e) {
 				/* badge is best-effort */
 			}
@@ -725,7 +739,7 @@ function requestNewChat(router) {
 // back to "general" so old call-sites keep opening the dialog harmlessly.
 //
 // Guarded here (jarvis#810), not at each call site, so EVERY caller is
-// covered without auditing them one by one. GeneralPane/UserMenu/ChatView
+// covered without auditing them one by one. UserMenu/ChatView
 // only ever call this post-onboarding anyway, but AppShell's openSettingsFromQuery()
 // reads a `?settings=` deep link on mount with no onboarding check of its own,
 // which let a never-onboarded workspace open the dialog straight over the
@@ -734,8 +748,8 @@ function requestNewChat(router) {
 // already in flight or resolved by the time any real caller fires.
 //
 // Also guarded on settingsApplying (jarvis#821 review): this is a second writer
-// of settingsSection alongside SettingsDialog's rail go() - GeneralPane's "AI
-// models" buttons, UserMenu, ChatView and AppShell's deep-link handler all reach
+// of settingsSection alongside SettingsDialog's rail go() -
+// UserMenu, ChatView and AppShell's deep-link handler all reach
 // settingsSection through here, not through go(), so a lock enforced only in
 // go() left every one of those callers free to switch away from AiModelsPane
 // mid-apply. settingsApplying can only be true while the dialog is already open
@@ -806,6 +820,9 @@ const store = reactive({
 	activeConversationActivity,
 	approvalsCount,
 	reviewCount,
+	reviewHash,
+	skillSharingCount,
+	wikiSharingCount,
 	settingsOpen,
 	settingsSection,
 	settingsApplying,

@@ -85,13 +85,14 @@ def routed_read(gate, op, request, read):
 		gate = pcal_gate.entry(company)
 
 
-def read_access(gate):
+def read_access(gate, build_version):
 	access = {}
 	for side in gate.allowed_sides:
+		indexed_masks = pcal_gate.indexed_master_masks(gate.company, side, build_version)
 		access[side.lower()] = {
 			"status": gate.status[side],
-			"hidden": masks.hidden_map(gate, side, gate.voucher_doctypes),
-			"masked": masks.masked_payload(gate, side, gate.voucher_doctypes),
+			"hidden": masks.hidden_map(gate, side, gate.voucher_doctypes, indexed_masks=indexed_masks),
+			"masked": masks.masked_payload(gate, side, gate.voucher_doctypes, indexed_masks=indexed_masks),
 		}
 	return access
 
@@ -117,7 +118,7 @@ def note_metrics(snap, **fields):
 def _read_overview(gate, snap):
 	now = now_datetime()
 	info = states.overview_state(snap.state, now, updating=snap.updating, job_id=snap.job)
-	access = read_access(gate)
+	access = read_access(gate, snap.build_version)
 	figures = {}
 	candidates = {}
 	if info.state == "ready":

@@ -14,7 +14,6 @@ const CHAT_SURFACES = [
 	"frontend/src/lib/useDraftLink.js",
 	"frontend/src/pages/dashboards/DashboardChatPane.vue",
 	"frontend/src/components/ActionError.vue",
-	"frontend/src/components/personalise/ChatComposer.vue",
 	"frontend/src/components/VoiceRecorder.vue",
 	"pwa/src/views/ChatView.vue",
 	"jarvis/public/js/jarvis_chat/widget/Panel.vue",

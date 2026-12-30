@@ -100,6 +100,7 @@ function harness(initial = "A") {
 		resyncQueuedTurn: noop,
 		refreshFileboxWaits: noop,
 		refreshReportRuns: noop,
+		loadPrefCard: noop,
 		promptsOf: () => [],
 		promptRows: (_recent, messages) => messages,
 		ensureCanvas: noop,
@@ -180,9 +181,12 @@ describe("unavailable chat recovery through the actual ChatView functions", () =
 			expect(s.drafts.value.A).toBe("Draft A");
 			expect(s.router.replace).toHaveBeenLastCalledWith({ name: "Chat" });
 			expect(s.notify).toHaveBeenCalledTimes(1);
-			expect(s.notify).toHaveBeenCalledWith("Translated: That chat isn't available", {
-				type: "error",
-			});
+			expect(s.notify).toHaveBeenCalledWith(
+				"Translated: That chat is not available because it was deleted or is not shared with you. Pick another chat from Recent chats.",
+				{
+					type: "error",
+				}
+			);
 			expect(s.composerRef.value.focusInput).not.toHaveBeenCalled();
 			expect(h.forbiddenCalls).not.toHaveBeenCalled();
 		}

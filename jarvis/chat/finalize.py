@@ -205,8 +205,29 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 	# turn is already terminal; no finalize_done, no un-settling.
 	done = False
 	if state == "finalizing" and ts.all_required_effects_done(run_id):
-		v = int(frappe.db.get_value(TURN, run_id, "version") or 0)
-		if ts.finalize_done(run_id, v):
+		# The version read and the CAS are one unit: another finalizer or the watchdog
+		# can move the turn row after our snapshot opened, and the CAS then fails with a
+		# write conflict (production: QueryDeadlockError out of this job). Nothing is
+		# uncommitted here, so a replay from a fresh snapshot is safe. If it still
+		# loses, the turn stays 'finalizing' and the watchdog requeues finalize, as for
+		# any lost CAS: answer instead of raising, as the docstring promises.
+		def flip_done() -> bool:
+			v = int(frappe.db.get_value(TURN, run_id, "version") or 0)
+			return ts.finalize_done(run_id, v)
+
+		try:
+			won = txn.replay_on_conflict(flip_done, label=f"finalize.done {run_id}", fresh=True)
+		except Exception as e:
+			txn.report_lost_race(e, title="finalize.done lost a write race")
+			return {
+				"ok": True,
+				"ran": ran,
+				"done": False,
+				"published": published,
+				"state": state,
+				"retry": "write_conflict",
+			}
+		if won:
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before publish
 			done = True
 			if not published and ts.claim_enrichment_publish(run_id):
@@ -372,6 +393,11 @@ def _effect_file_box_sheet_seal(ctx: _Ctx) -> None:
 			filebox_cards.park_from_turn(ctx.conversation, ctx.turn.get("assistant_message"))
 	finally:
 		held_sheet_seal.seal_turn(ctx.conversation, ctx.run_id)
+	# A chat started from WhatsApp has the same need: its card goes on the board, or its
+	# owner hears that it waits. A no-op read for every other conversation.
+	from jarvis.whatsapp.assistant import turn_end
+
+	turn_end.on_turn_end(ctx.conversation, ctx.run_id)
 
 
 def _effect_macro_advance(ctx: _Ctx) -> None:
@@ -406,13 +432,20 @@ def _effect_auto_title(ctx: _Ctx) -> None:
 
 
 def _effect_wiki_nudge(ctx: _Ctx) -> None:
+	"""Post-turn cards: the wiki nudge, and the in-chat preference suggestion
+	(which rides this effect rather than adding a new name to the
+	turn_state.EFFECT_NAMES ledger). Both are fire-and-forget short-queue jobs
+	that re-check every gate themselves and share one card slot per turn."""
 	from jarvis.chat import wiki as wiki_mod
 
-	if not wiki_mod.wiki_enabled():
-		return
 	# Nudge goes to the turn's actual sender (chat_user), not conv.owner — they
 	# diverge in shared conversations. prepare stashes chat_user; fall back to owner.
 	chat_user = ctx.payload.get("chat_user") or ctx.owner
+	from jarvis.learning import preference_suggest
+
+	preference_suggest.enqueue_offer(ctx.conversation, chat_user, ctx.run_id)
+	if not wiki_mod.wiki_enabled():
+		return
 	frappe.enqueue(
 		"jarvis.chat.wiki.maybe_nudge",
 		queue="short",

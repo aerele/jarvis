@@ -1057,155 +1057,39 @@
 									</svg>
 									<span>{{ m.error }}</span>
 								</div>
-								<div
+								<TurnErrorCard
 									v-else-if="m.error"
-									role="alert"
-									style="
-										border: 1px solid var(--red-bd);
-										border-radius: 11px;
-										background: var(--red-bg);
-										padding: 13px 15px;
-										display: flex;
-										align-items: flex-start;
-										gap: 10px;
+									:card="errorInfo(m).card"
+									:run-ref="m.name"
+									:no-change="errorInfo(m).noChange"
+									:status-url="errorInfo(m).statusUrl"
+									:status-label="errorInfo(m).statusLabel"
+									:can-retry="
+										hasCurrentMessageSnapshot &&
+										errorInfo(m).retryable &&
+										mi === retryIdx
 									"
-								>
-									<svg
-										width="17"
-										height="17"
-										style="margin-top: 1px; flex: none"
-										viewBox="0 0 24 24"
-										fill="none"
-										stroke="var(--red)"
-										stroke-width="1.9"
-										stroke-linecap="round"
-										stroke-linejoin="round"
-									>
-										<path
-											d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"
-										/>
-										<path d="M12 9v4M12 17h.01" />
-									</svg>
-									<div style="flex: 1">
-										<div
-											style="
-												font-size: 13.5px;
-												font-weight: 600;
-												color: var(--red);
-											"
-										>
-											{{ errorInfo(m).headline }}
-										</div>
-										<div
-											v-if="errorInfo(m).noChange"
-											style="
-												font-size: 12px;
-												color: var(--text-2);
-												margin-top: 3px;
-											"
-										>
-											No changes were made to your data.
-										</div>
-										<!-- #702: the "what you can do" line - mirrors ActionError.vue's
-										     `.jv-ae-hint`. A failover error lists each model and why it
-										     failed; the raw text shows only when it is the sole reason. -->
-										<div
-											v-if="errorInfo(m).models"
-											style="
-												font-size: 12.5px;
-												color: var(--text-2);
-												line-height: 1.5;
-												margin-top: 6px;
-											"
-										>
-											<div
-												v-for="(mod, mdi) in errorInfo(m).models"
-												:key="mdi"
-											>
-												<strong>{{ mod.model }}</strong>
-												{{ mod.reason }}.
-												{{ mod.next }}
-											</div>
-										</div>
-										<div
-											v-if="errorInfo(m).hint || errorInfo(m).statusUrl"
-											style="
-												font-size: 12.5px;
-												color: var(--text-2);
-												line-height: 1.5;
-												margin-top: 6px;
-											"
-										>
-											{{ errorInfo(m).hint }}
-											<a
-												v-if="errorInfo(m).statusUrl"
-												:href="errorInfo(m).statusUrl"
-												target="_blank"
-												rel="noopener noreferrer"
-												class="jv-err-link"
-												>{{ errorInfo(m).statusLabel }}
-												<span aria-hidden="true">&#8599;</span></a
-											>
-										</div>
-										<div
-											v-if="showsRawReason(errorInfo(m)) && m.error"
-											style="
-												font-size: 12px;
-												color: var(--text-2);
-												margin-top: 4px;
-												line-height: 1.5;
-												white-space: pre-wrap;
-												overflow-wrap: anywhere;
-											"
-										>
-											{{ m.error }}
-										</div>
-										<button
-											v-if="
-												hasCurrentMessageSnapshot &&
-												errorInfo(m).retryable &&
-												mi === retryIdx
-											"
-											class="jv-retry"
-											@click="retry(m.name)"
-											:disabled="retrying || busy"
-											:style="{
-												cursor: retrying || busy ? 'default' : 'pointer',
-												opacity: retrying || busy ? 0.6 : 1,
-											}"
-										>
-											{{ retrying || busy ? "Retrying…" : retryText }}
-										</button>
-										<!-- Expired chat sign-in: admins get the fix, members the hint above. Same
-										     look as the Retry button (shared .jv-retry class). -->
-										<button
-											v-if="
-												hasCurrentMessageSnapshot &&
-												errorInfo(m).action === 'reconnect' &&
-												canConnectModel
-											"
-											class="jv-retry"
-											@click="goReconnectSubscription(errorInfo(m).upstream)"
-										>
-											{{ errorInfo(m).actionLabel }}
-										</button>
-										<button
-											v-if="canReportError(m)"
-											type="button"
-											class="jv-retry"
-											:disabled="openSupportInFlight"
-											:style="{
-												cursor: openSupportInFlight
-													? 'default'
-													: 'pointer',
-												opacity: openSupportInFlight ? 0.6 : 1,
-											}"
-											@click="openErrorSupport(m)"
-										>
-											{{ __("Report error") }}
-										</button>
-									</div>
-								</div>
+									:retry-label="retryText"
+									:retrying="retrying || busy"
+									:can-reconnect="
+										hasCurrentMessageSnapshot &&
+										errorInfo(m).action === 'reconnect' &&
+										canConnectModel
+									"
+									:reconnect-label="errorInfo(m).actionLabel"
+									:can-add-model="
+										hasCurrentMessageSnapshot &&
+										errorInfo(m).code === 'quota' &&
+										!errorInfo(m).retryable &&
+										canConnectModel
+									"
+									:can-report="canReportError(m)"
+									:report-disabled="openSupportInFlight"
+									@retry="retry(m.name)"
+									@reconnect="goReconnectSubscription(errorInfo(m).upstream)"
+									@add-model="store.openSettings('aimodels')"
+									@report="openErrorSupport(m)"
+								/>
 							</template>
 							<template #below-body>
 								<!-- a draft block we cannot show: the error card INSTEAD of any draft card -->
@@ -1497,6 +1381,20 @@
 										</div>
 										<div v-else class="jv-summary-body jv-summary-loading">
 											Preparing summary...
+										</div>
+										<!-- Behavioural Learning fills for this create draft: shown before
+										     Create; apply_action fills the same values on Create. -->
+										<div
+											v-if="activeAction.verb === 'create' && actionFills"
+											style="margin: 0 14px 10px"
+										>
+											<PatternFillsNote
+												:card="actionFills"
+												:skipped="actionFills.skipped"
+												:used="actionFills.used"
+												@skip="toggleActionFill"
+												@use="toggleActionUse"
+											/>
 										</div>
 
 										<div
@@ -2316,6 +2214,13 @@
 								@edit="openToolDraft(pa)"
 								@cancel="cancelToolDraft(pa)"
 							/>
+							<!-- Behavioural Learning fills on this draft: drawn by the desktop host,
+							     not inside the shared DraftCard (the phone app imports DraftCard). -->
+							<PatternFillsNote
+								v-if="cardOfItem(pa)"
+								:card="cardOfItem(pa)"
+								:token="pa.token"
+							/>
 							<div v-if="pa.error" style="margin: 8px 0 12px">
 								<ActionError
 									:error="pa.error"
@@ -2365,8 +2270,9 @@
 									{{ pendingSummaryOf(pa) }}
 								</div>
 								<div v-if="pendingExpiredOf(pa)" class="jv-pending-expired">
-									This confirmation expired. Tell me the action again to retry
-									it.
+									This confirmation expired. It was left open too long, so
+									nothing ran. Ask {{ brand.agentName }} to propose the action
+									again.
 								</div>
 								<template v-else>
 									<!-- F9: the server-built "what will change" card (raw preview behind Details) -->
@@ -2374,6 +2280,7 @@
 										v-if="pendingCardOf(pa)"
 										:card="pendingCardOf(pa)"
 										:details="pendingDetailsOf(pa)"
+										:token="pa.token"
 									/>
 									<template v-else>
 										<div v-if="pendingNoteOf(pa)" class="jv-pending-note">
@@ -2689,7 +2596,7 @@
 				<Banner
 					v-else-if="noAiConnected"
 					type="warning"
-					title="No AI connected"
+					title="No AI model is connected"
 					:message="noAiConnectedMessage"
 					style="margin-bottom: 10px"
 				>
@@ -2714,8 +2621,11 @@
 				<Banner
 					v-else-if="containerUnavailable"
 					type="warning"
-					title="Chat is temporarily unavailable"
-					:message="notReadyNotice || 'We\'re working to bring your workspace back.'"
+					title="Chat is unavailable right now"
+					:message="
+						notReadyNotice ||
+						'Your workspace stopped responding. We have been told and are bringing it back. Reload the page in a few minutes. If it is still down, report this problem to support.'
+					"
 					style="margin-bottom: 10px"
 				/>
 				<!-- Private network: an established workspace must re-pass the connection test (for
@@ -2725,7 +2635,7 @@
 				<Banner
 					v-else-if="networkCheckRequired"
 					type="warning"
-					title="Allow your Jarvis server"
+					:title="`${brand.agentName} cannot reach your ERP`"
 					:message="notReadyNotice"
 					style="margin-bottom: 10px"
 				>
@@ -2759,8 +2669,8 @@
 				<Banner
 					v-else-if="llmApplying"
 					type="info"
-					title="Updating your AI configuration"
-					message="Chat may be briefly unavailable while this finishes."
+					title="AI settings are being applied"
+					message="Chat may pause for a minute while the new AI settings load. Send your message again in one minute."
 					style="margin-bottom: 10px"
 				/>
 				<!-- jarvis#825: the mid-apply window (llmApplying) aged out without ever
@@ -2775,11 +2685,7 @@
 					v-else-if="llmApplyStuck"
 					type="warning"
 					title="Your last AI update didn't finish"
-					:message="
-						canRetryApply
-							? 'It looks like the last change to your AI setup got stuck. Retry to finish it.'
-							: 'It looks like the last change to your AI setup got stuck. Ask your administrator to retry it.'
-					"
+					:message="applyStuckMessage(llmApplyState, canRetryApply)"
 					style="margin-bottom: 10px"
 				>
 					<template v-if="canRetryApply" #action>
@@ -2869,6 +2775,16 @@
 									</svg>
 								</button>
 							</div>
+							<!-- in-chat preference suggestion ("Make PDF your default?"): in the chat
+							     column above the composer, like the wiki nudge below, so it lines up
+							     with the chat on any screen width and never covers the input. Stays until
+							     the user answers or closes it (PreferenceSuggestionCard). -->
+							<PreferenceSuggestionCard
+								v-if="prefCard && prefCard.conversation === currentId"
+								:key="'pref-' + prefCard.name"
+								:suggestion="prefCard"
+								@done="onPrefCardDone"
+							/>
 							<!-- wiki nudge: "anything worth remembering?" card (realtime wiki:nudge
 							     event, §voice/wiki). Own block ABOVE the composer so it never
 							     shifts the input while a reply is streaming. -->
@@ -3002,10 +2918,7 @@
 										@click="
 											ui.stt_enabled
 												? startNudgeMic()
-												: notify(
-														`Voice notes aren't set up on this workspace. Ask your administrator.`,
-														{ type: 'info' }
-												  )
+												: explainSttUnavailable()
 										"
 									>
 										<svg
@@ -4255,6 +4168,7 @@ import DateControl from "@/components/forms/DateControl.vue";
 import { DRAFT_DATE_CONTROL } from "@/lib/draftSurface";
 import ExportCard from "@/components/chat/ExportCard.vue";
 import GotoCard from "@/components/chat/GotoCard.vue";
+import TurnErrorCard from "@/components/chat/TurnErrorCard.vue";
 import { createGotoCountdown, GOTO_COUNTDOWN_MS, PAUSE } from "@/lib/gotoCountdown";
 import { exportSummary } from "@/lib/exportJobs.js";
 import ReportScope from "@/components/chat/ReportScope.vue";
@@ -4390,6 +4304,9 @@ import { chartsForSheet, tablePreviewFields } from "@/components/sheetCharts";
 import ModelEffortPicker from "@/components/chat/ModelEffortPicker.vue";
 import AskCard from "@/components/chat/AskCard.vue";
 import SuggestedReplies from "@/components/chat/SuggestedReplies.vue";
+import PreferenceSuggestionCard from "@/components/chat/PreferenceSuggestionCard.vue";
+import PatternFillsNote from "@/components/chat/PatternFillsNote.vue";
+import { getPendingSuggestion } from "@/api/preferences";
 import { suggestRepliesOn } from "@/lib/suggestRepliesPref";
 import FileBoxWaits from "@/components/chat/FileBoxWaits.vue";
 import FileBoxSheetReview from "@/components/chat/FileBoxSheetReview.vue";
@@ -4439,6 +4356,11 @@ import { draftBlockError } from "@/lib/chatAction";
 import { isSilentRun, shouldStopSpinning, streamingRowIsLive } from "@/lib/silentRun";
 import { markMissing } from "@/lib/docFields";
 import { makeDraftModelBuilder } from "@/lib/draftModel";
+import {
+	patternFieldValues,
+	patternFieldsPayload,
+	withPatternFields as withPatternFieldsOf,
+} from "@/lib/draftPatternFields";
 import { useDraftLink } from "@/lib/useDraftLink";
 import { alignComputedRows, blankComputedColumns, draftValues } from "@/lib/draftApply";
 import { applyAutoOpen, markMissingRows } from "@/lib/draftTables";
@@ -4501,10 +4423,11 @@ import {
 	shouldHideNextStep,
 	thrownCardError,
 } from "@/lib/chatCardActions";
-import { errMessage, turnErrorInfo, showsRawReason } from "@/lib/errors";
+import { errMessage, turnErrorInfo } from "@/lib/errors";
 import {
 	actionErrorCopy,
 	causeOf,
+	isPermissionError,
 	micErrorCopy,
 	nextStepOf,
 	thrownActionError,
@@ -4551,6 +4474,8 @@ import {
 	needsLlmConnection,
 	isLlmApplying,
 	isLlmApplyStuck,
+	llmApplyStuckState,
+	applyStuckMessage,
 	isContainerUnavailable,
 	needsNetworkCheck,
 	NETWORK_INTENT_URL,
@@ -4907,6 +4832,13 @@ const llmApplying = ref(false);
 // genuinely cannot answer, and before #825 it silently bounced the customer to the
 // setup wizard. Its own honest banner with a Retry that re-drives the saved config.
 const llmApplyStuck = ref(false);
+// Why it is stuck, as the closed token the server sends ("" when it names none).
+const llmApplyState = ref("");
+// Re-read both halves off the one memoized readiness verdict.
+async function readApplyStuck() {
+	llmApplyState.value = await llmApplyStuckState();
+	llmApplyStuck.value = await isLlmApplyStuck();
+}
 // True while a Retry (resyncLlm) is in flight, so the button shows progress and
 // cannot be double-clicked into the server's 180s throttle for no reason.
 const retryingApply = ref(false);
@@ -4938,7 +4870,7 @@ async function retryApply() {
 	}
 	try {
 		forgetReady();
-		llmApplyStuck.value = await isLlmApplyStuck();
+		await readApplyStuck();
 		llmApplying.value = await isLlmApplying();
 	} catch (e) {
 		/* leave the last known state */
@@ -4958,8 +4890,8 @@ const canConnectModel = !!(window.is_jarvis_admin || window.is_system_manager);
 // ask an admin instead; an admin keeps the original actionable wording.
 const noAiConnectedMessage = computed(() =>
 	canConnectModel
-		? "Connect a model to start chatting again"
-		: "Ask your administrator to reconnect a model"
+		? "Chat cannot answer until an AI model is connected. Connect a model in Settings > AI models."
+		: "Chat cannot answer until an AI model is connected. Ask your workspace admin to connect one."
 );
 function goNetworkCheck() {
 	// A full load, like the desk banner's link: the wizard re-reads readiness on mount.
@@ -5302,7 +5234,9 @@ async function openErrorSupport(m) {
 		if (!draft) return;
 		await router.push({ name: "SupportNew", query: draft });
 	} catch {
-		notify(__("Could not open Support. Try again."), { type: "error" });
+		notify(__("Support page did not load. Reload the page, then open Support again."), {
+			type: "error",
+		});
 	} finally {
 		openSupportInFlight.value = false;
 	}
@@ -5320,7 +5254,9 @@ async function openActionErrorSupport({ reference } = {}) {
 		});
 		if (draft) await router.push({ name: "SupportNew", query: draft });
 	} catch {
-		notify(__("Could not open Support. Try again."), { type: "error" });
+		notify(__("Support page did not load. Reload the page, then open Support again."), {
+			type: "error",
+		});
 	} finally {
 		openSupportInFlight.value = false;
 	}
@@ -5548,7 +5484,6 @@ watch(
 		}
 	}
 );
-// Load usage stats whenever the dialog opens (was openSettings()).
 watch(
 	() => store.settingsOpen,
 	async (open) => {
@@ -5581,7 +5516,7 @@ watch(
 			// can leave this pane on a stuck apply, so re-derive it here too off the
 			// same dropped verdict.
 			try {
-				llmApplyStuck.value = await isLlmApplyStuck();
+				await readApplyStuck();
 			} catch (e) {
 				/* leave the last known state */
 			}
@@ -5594,6 +5529,15 @@ watch(
 		// flag from the section the dialog is opening on instead of relying on a
 		// change event that may never come.
 		aiModelsPaneVisited = store.settingsSection === SETTINGS_READINESS_SECTION;
+	}
+);
+// get_usage reads every message the user has, and only the Usage pane shows a
+// number from it here (avgTokensPerMsg), so fetch when that pane is shown, not on
+// every Settings open. "billing" is SettingsDialog's legacy alias for Usage.
+watch(
+	() => store.settingsOpen && ["usage", "billing"].includes(store.settingsSection),
+	async (usageShown) => {
+		if (!usageShown) return;
 		try {
 			usage.value = await api.getUsage(currentId.value);
 		} catch (e) {
@@ -6201,6 +6145,7 @@ const TOOL_PHRASES = {
 	share_doc: "Sharing {d}",
 	add_comment: "Adding a comment",
 	send_email: "Sending the email",
+	send_whatsapp: "Sending on WhatsApp",
 	create_doc: "Drafting a {d}",
 	update_doc: "Updating {d}",
 	submit_doc: "Submitting {d}",
@@ -6292,7 +6237,7 @@ const TURN_STATE_COPY = {
 	ready: () => "Starting…",
 	dispatching: () => "Starting…",
 	cancelled: () => "Cancelled",
-	errored: () => "Something went wrong",
+	errored: () => "Reply failed",
 	done: () => "",
 };
 function queuedChipLabel(pos, state) {
@@ -6309,6 +6254,15 @@ function queuedChipLabel(pos, state) {
 // several times per failed message per render, and classification is a regex
 // walk over the (capped) error text.
 const errorInfoCache = new Map();
+// A card with a wait ("used up until 3:01 PM") changes when that time passes, so the
+// answer is re-read every half minute; without it the card stays on "try again after"
+// with no Retry until the page reloads.
+const errorClock = ref(0);
+const errorClockTimer = setInterval(() => {
+	// Nothing failed in this chat: no card can change, so no re-read.
+	if (errorInfoCache.size) errorClock.value += 1;
+}, 30000);
+onBeforeUnmount(() => clearInterval(errorClockTimer));
 const expiredModels = computed(() => expiredModelMap(subscriptionNotice.expiredModels));
 function errorInfo(m) {
 	const meta = errorMeta.value[m.name] || {};
@@ -6322,7 +6276,9 @@ function errorInfo(m) {
 		meta.changed_data
 	}\u0000${m.provider || ""}\u0000${canConnectModel ? 1 : 0}\u0000${
 		known ? known.join(",") : "-"
-	}\u0000${m.model || ""}\u0000${m.modified || m.creation || ""}\u0000${Object.entries(
+	}\u0000${m.model || ""}\u0000${m.modified || m.creation || ""}\u0000${
+		brand.agentName || ""
+	}\u0000${hasOtherProvider.value ? 1 : 0}\u0000${errorClock.value}\u0000${Object.entries(
 		expiredModels.value
 	)
 		.map(([id, e]) => `${id}:${e.upstream}`)
@@ -6337,6 +6293,8 @@ function errorInfo(m) {
 				model: m.model,
 				expiredModels: expiredModels.value,
 				failedAtMs: toLocalMs(m.modified || m.creation) || undefined,
+				brand: brand.agentName || undefined,
+				otherProviders: hasOtherProvider.value,
 			}),
 			noChange: meta.changed_data === false,
 		};
@@ -6546,6 +6504,15 @@ const pickableModels = computed(() => {
 	}));
 });
 
+// True when the customer can pick a model from a second provider. A failed-reply card
+// offers "pick another provider's model" only then (#125): with one provider the step
+// is a dead end.
+const hasOtherProvider = computed(
+	() =>
+		!!ui.value.multi_provider &&
+		new Set(pickableModels.value.map((r) => r.provider).filter(Boolean)).size > 1
+);
+
 // Show the provider grouping only when the customer actually has a choice.
 // A subscription pool stores provider="" on every row, so without this the
 // menu would render a "Provider" header above a single blank group.
@@ -6610,7 +6577,12 @@ function explainUnavailable(feature) {
 	});
 }
 function explainSttUnavailable() {
-	explainUnavailable("Voice dictation");
+	notify(sttNotSetUpCopy(), { type: "info" });
+}
+function sttNotSetUpCopy() {
+	return window.is_jarvis_admin || window.is_system_manager
+		? "Voice input is not set up. Turn on speech to text in Settings, then try a voice note."
+		: "Voice input is not set up. Ask your workspace admin to turn it on.";
 }
 
 // A FAILED tool call with no assistant turn ahead of it in the thread, keyed by
@@ -6727,9 +6699,9 @@ const clearingHistory = ref(false);
 async function clearAllHistory() {
 	if (
 		!(await confirm({
-			title: "Delete ALL chat history?",
+			title: "Delete your chats?",
 			message: CLEAR_HISTORY_CONFIRM,
-			confirmLabel: "Delete everything",
+			confirmLabel: "Delete my chats",
 			danger: true,
 		}))
 	)
@@ -6759,8 +6731,17 @@ async function clearAllHistory() {
 	} catch (e) {
 		// The server deletes chat by chat: some may be gone although the request
 		// failed, so say so and show the list as it now is.
+		const cause = causeOf(e);
 		notify(
-			[clearHistoryFailedNotice(causeOf(e) || "Couldn't delete your history"), nextStepOf(e)]
+			[
+				clearHistoryFailedNotice(
+					cause
+						? `Chat history was not deleted. ${cause}`
+						: "Chat history was not deleted and the server sent no reason"
+				),
+				nextStepOf(e),
+				cause ? "" : "If it fails again, report the problem.",
+			]
 				.filter(Boolean)
 				.join(" "),
 			{ type: "error" }
@@ -7776,6 +7757,71 @@ const activeAction = computed(() =>
 	hasCurrentMessageSnapshot.value ? _rawActiveAction.value : null
 );
 const actionFor = computed(() => (activeAction.value ? _cardMessage.value.name : null));
+// Behavioural Learning fills for the in-chat create draft (jarvis.learning.draft_fills):
+// fetched whenever the draft's doctype / values change and shown under the summary as
+// "filled from a pattern". On Create, apply_action fills only the pattern fields the
+// draft model itself was built with (model.patternFields, lib/draftPatternFields
+// patternFieldsPayload): one the person turned off with "Don't fill", one that was
+// never shown (a value they cleared), or one that arrived after the panel opened,
+// stays blank.
+const actionFills = ref(null);
+function toggleActionFill(field, off) {
+	const f = actionFills.value;
+	if (!f) return;
+	f.skipped = off ? [...new Set([...f.skipped, field])] : f.skipped.filter((x) => x !== field);
+}
+// "Use it" on a suggested value: Create fills it like an auto-filled one.
+function toggleActionUse(field, on) {
+	const f = actionFills.value;
+	if (!f) return;
+	f.used = on ? [...new Set([...f.used, field])] : f.used.filter((x) => x !== field);
+}
+// The pattern values the draft shows as its own fields: lib/draftPatternFields.
+function withPatternFields(a) {
+	return withPatternFieldsOf(a, actionFills.value);
+}
+const patternFieldsSig = computed(() =>
+	JSON.stringify(patternFieldValues(actionFills.value, activeAction.value))
+);
+function _actionFillsKey() {
+	const a = activeAction.value;
+	return a && a.verb === "create" && a.doctype
+		? JSON.stringify([a.doctype, a.values || {}, a.fields || [], a.tables || []])
+		: "";
+}
+watch(
+	_actionFillsKey,
+	async (key) => {
+		actionFills.value = null;
+		if (!key) return;
+		const a = activeAction.value;
+		try {
+			const { getDraftFills } = await import("@/api/draftFills");
+			const out = await getDraftFills(
+				a.doctype,
+				a.values || {},
+				a.fields || [],
+				a.tables || [],
+				currentId.value
+			);
+			if (_actionFillsKey() !== key) return; // the draft moved on meanwhile
+			const fills = out?.fills || [];
+			if (!fills.length && !out?.copied) return;
+			actionFills.value = {
+				doctype: a.doctype,
+				pattern_fills: fills.filter((f) => f.mode === "auto"),
+				pattern_suggestions: fills.filter((f) => f.mode === "suggest"),
+				pattern_matches: fills.filter((f) => f.mode === "matched"),
+				copied_from: out.copied,
+				skipped: [],
+				used: [],
+			};
+		} catch {
+			// best-effort: the draft works without the hint
+		}
+	},
+	{ immediate: true }
+);
 function captureDraftActionView(
 	a = activeAction.value,
 	messageKey = actionFor.value || "",
@@ -7978,15 +8024,19 @@ async function openDraftPanel(a, capturedView = null) {
 	// note. Returns whether it rebuilt.
 	if (openPanelFor(draftPanel.value, actionKey)) return false;
 	let model;
+	// The pattern values the panel is built with (none when Edit opens before the fills
+	// arrive): Create sends exactly these, never fills the panel does not hold.
+	const patternFields = patternFieldsPayload(actionFills.value, a);
 	// Deliberate: swallow to the SAME dead-end the old `if (!model) return` gave, so
 	// a guard throw cannot escape a @click handler. The summary card already shows
 	// the error. Do not "fix" this into a rethrow.
 	try {
-		model = await buildDraftModel(a);
+		model = await buildDraftModel(withPatternFields(a));
 	} catch (e) {
 		return false;
 	}
 	if (!model || !draftActionViewIsCurrent(view)) return false;
+	model.patternFields = patternFields;
 	markDraftBaseline(model);
 	// An update's changed rows (1 to 3) open on the first build, or when a re-emit changes
 	// what the agent proposed (the same draft re-sent keeps its panel above). A rebuild
@@ -8065,45 +8115,72 @@ async function ensureActionSummary(a) {
 	const card = activeAction.value || null;
 	const view = captureDraftActionView(a, messageKey, key);
 	if (!draftActionViewIsCurrent(view)) return;
-	if (summaryState.value.key === key && summaryState.value.messageKey === messageKey) return;
-	summaryState.value = { key, messageKey, model: null, view: null, error: "" };
+	const fillsSig = patternFieldsSig.value;
+	const same = () =>
+		summaryState.value.key === key &&
+		summaryState.value.messageKey === messageKey &&
+		summaryState.value.fillsSig === fillsSig;
+	if (same()) return;
+	const prev = summaryState.value;
+	// Only the fills changed (a late fills reply, a value kept or turned off): keep the
+	// card's current model and buttons while the new one builds, and never swap the model
+	// under a Create already in flight (applyDraft checks the summary still holds it).
+	const sameDraft = prev.key === key && prev.messageKey === messageKey && !!prev.model;
+	if (sameDraft && prev.model.applying) return;
+	summaryState.value = {
+		key,
+		messageKey,
+		model: sameDraft ? prev.model : null,
+		view: sameDraft ? prev.view : null,
+		error: "",
+		fillsSig,
+	};
+	const shown = withPatternFields(a);
+	const patternFields = patternFieldsPayload(actionFills.value, a);
 	let model;
 	try {
-		model = await buildDraftModel({ verb: a.verb || "create", ...a });
+		model = await buildDraftModel({ verb: a.verb || "create", ...shown });
 	} catch (e) {
-		const msg = (e && e.jvUserMessage) || "Could not load this draft. Tell me to try again.";
-		if (
-			draftActionViewIsCurrent(view) &&
-			summaryState.value.key === key &&
-			summaryState.value.messageKey === messageKey
-		)
-			summaryState.value = { key, messageKey, model: null, view: null, error: msg };
-		return;
-	}
-	if (!model) {
-		if (
-			draftActionViewIsCurrent(view) &&
-			summaryState.value.key === key &&
-			summaryState.value.messageKey === messageKey
-		)
+		const msg =
+			(e && e.jvUserMessage) ||
+			`${brand.agentName} cannot show this draft. Your data was not changed. Ask ${brand.agentName} to send it again.`;
+		if (draftActionViewIsCurrent(view) && same() && !summaryState.value.model?.applying)
 			summaryState.value = {
 				key,
 				messageKey,
 				model: null,
 				view: null,
-				error: "Could not load this draft. Tell me to try again.",
+				error: msg,
+				fillsSig,
 			};
 		return;
 	}
-	if (
-		!draftActionViewIsCurrent(view) ||
-		summaryState.value.key !== key ||
-		summaryState.value.messageKey !== messageKey
-	)
-		return; // a newer action or view superseded this build
+	if (!model) {
+		if (draftActionViewIsCurrent(view) && same() && !summaryState.value.model?.applying)
+			summaryState.value = {
+				key,
+				messageKey,
+				model: null,
+				view: null,
+				error: `${brand.agentName} cannot show this draft. Your data was not changed. Ask ${brand.agentName} to send it again.`,
+				fillsSig,
+			};
+		return;
+	}
+	if (!draftActionViewIsCurrent(view) || !same()) return; // a newer action, view or fill superseded this build
+	if (summaryState.value.model && summaryState.value.model.applying) return; // a Create started meanwhile
+	// The pattern values THIS model holds: Create sends exactly these (lib/draftPatternFields).
+	model.patternFields = patternFields;
 	stampDraftModel(model, { messageKey, card, editable: false, actionKey: key });
-	summaryState.value = { key, messageKey, model, view: summarize(model, a), error: "" };
-	if (model.verb === "create") fillComputedCells(key, model, a, view);
+	summaryState.value = {
+		key,
+		messageKey,
+		model,
+		view: summarize(model, shown),
+		error: "",
+		fillsSig,
+	};
+	if (model.verb === "create") fillComputedCells(key, model, shown, view);
 }
 // A create card's blank read-only cells (amounts, tax totals) are what ERPNext
 // computes on save: ask a dry run for them and show them on the card, marked as
@@ -8257,6 +8334,14 @@ watch(actionFor, () => {
 	}
 });
 
+// A pattern value kept, turned off or chosen with "Use it": the card shows it (or
+// stops showing it) as one of the draft's fields.
+watch(patternFieldsSig, () => {
+	const a = activeAction.value;
+	if (!a || a.kind === "email" || !isEditVerb(a)) return;
+	ensureActionSummary(a);
+});
+
 // --- apply wiring: draft panel create/update round-trip via apply_action ---
 
 async function applyDraft(submitFlag, model = draftPanel.value, capturedView = null) {
@@ -8295,6 +8380,7 @@ async function applyDraft(submitFlag, model = draftPanel.value, capturedView = n
 				submit: submitFlag,
 				conversation: view.conversation,
 				fallback: { messageKey: draftKey, card },
+				patternFields: p.verb === "create" ? p.patternFields || [] : [],
 			})
 		);
 		if (!draftStillCurrent()) return;
@@ -8386,7 +8472,9 @@ async function cancelDraftFor(key) {
 			await api.dismissDraft(view.conversation, key);
 		} catch {
 			if (chatViewIsCurrent(view)) {
-				notify("Couldn't cancel this draft. Try again.", { type: "error" });
+				notify("Could not cancel this draft, so it is still open. Select Cancel again.", {
+					type: "error",
+				});
 			}
 			return;
 		}
@@ -10778,7 +10866,7 @@ async function decideFileboxWait(item, text, approve) {
 		if (!fileboxWaitIsCurrent(view)) return;
 		if (res.reason === "source_unavailable") {
 			notify(
-				"Decision saved. The source file is unavailable. Select a source file, then send a new message to continue.",
+				"Your decision was saved, but the original file is gone. Upload it again if needed, then send a new message.",
 				{ type: "warning" }
 			);
 		} else {
@@ -10825,6 +10913,8 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		safetySettledTokens.value = new Set();
 		safetyUpdateNotice.value = null;
 		safetyUpdateQueue.value = [];
+		prefCard.value = null;
+		if (id) loadPrefCard(id);
 	}
 	const _keepScrollTop =
 		_sameConv && !pinnedToBottom.value && threadEl.value ? threadEl.value.scrollTop : null;
@@ -10901,7 +10991,12 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 			loadConversation(null);
 			if (sharedTarget) router.replace(sharedTarget);
 			else {
-				notify(__("That chat isn't available"), { type: "error" });
+				notify(
+					__(
+						"That chat is not available because it was deleted or is not shared with you. Pick another chat from Recent chats."
+					),
+					{ type: "error" }
+				);
 				router.replace({ name: "Chat" });
 			}
 		}
@@ -11412,6 +11507,15 @@ async function selectConversation(id) {
 // the extracted reason so a non-string Frappe error payload can't throw inside the
 // caller's catch and re-swallow the very failure we're trying to report.
 function notifyActionError(prefix, e) {
+	if (isPermissionError(e) && !causeOf(e)) {
+		notify(
+			`${prefix}. Your role has no right to do this. Ask your workspace admin for access.`,
+			{
+				type: "error",
+			}
+		);
+		return;
+	}
 	notify(actionErrorCopy(prefix, e), { type: "error" });
 }
 // Promote the unsaved new-chat composer to a real conversation id via the shared voiceSendGlue
@@ -12026,8 +12130,8 @@ async function send(textArg, resendAck) {
 		// is a dead end.
 		notify(
 			canConnectModel
-				? "No AI connected. Connect a model to start chatting again."
-				: "No AI connected. Ask your administrator to reconnect a model.",
+				? "No AI model is connected. Connect one in Settings > AI models."
+				: "No AI model is connected. Ask your workspace admin to connect one.",
 			{ type: "info" }
 		);
 		return;
@@ -12041,7 +12145,10 @@ async function send(textArg, resendAck) {
 	try {
 		requestId = newSendRequestId();
 	} catch {
-		notify("Could not prepare the message. Your draft is preserved.", { type: "error" });
+		notify(
+			"The app failed before the message left this device. Your draft is kept. Send it again, or reload the page.",
+			{ type: "error" }
+		);
 		return;
 	}
 	if (fromMain) {
@@ -12336,9 +12443,7 @@ async function send(textArg, resendAck) {
 				return;
 			}
 			if (r.reason === "workspace_resetting") {
-				notify(`${brand.agentName} is being reset. Chat will be back in a few minutes.`, {
-					type: "warning",
-				});
+				notify(rejectionCopy(r, brand.agentName).message, { type: "warning" });
 				return;
 			}
 			if (r.reason === "llm_not_configured") {
@@ -13164,6 +13269,14 @@ function onEvent(p) {
 			loadConversation(currentId.value);
 			break;
 		}
+		case "preference:suggest": {
+			// In-chat preference suggestion for a reply in the chat on screen. An
+			// off-screen chat picks it up from get_pending_suggestion when opened.
+			if (p.suggestion && p.conversation_id === currentId.value) {
+				prefCard.value = { ...p.suggestion, conversation: p.conversation_id };
+			}
+			break;
+		}
 		case "wiki:nudge": {
 			// Post-turn "remember this?" prompt. Don't clobber a card the user is
 			// already recording into / editing — only replace an idle (or absent)
@@ -13599,10 +13712,13 @@ function _onVoicePersistFail() {
 	if (micState.value !== "recording") return;
 	void stopMic();
 	notify(
-		"Couldn't safely save your voice audio on this device (storage may be full or private mode). Recording stopped. Download the recording to keep it, or retry once you've freed space.",
+		"Recording could not be saved because your device is full or your browser blocks saving. Recording stopped. Download it to keep it, or free some space and retry.",
 		{ type: "error" }
 	);
 }
+
+const MIC_START_FAILED =
+	"Recording did not start. Check that no other app is using the microphone, then try again.";
 
 const micRec = useDictationRecorder({
 	// A ~15 s timeslice fragment arrived mid-take: mirror it NOW so a crash costs at most this
@@ -13628,7 +13744,9 @@ const micRec = useDictationRecorder({
 		// transcribed, and one audible word anywhere in the take clears the gate.
 		if (isNearSilent(take.peakRms)) {
 			voiceStore.finishSilent(id, take);
-			notify("Nothing was heard. Try closer to the microphone.", { type: "info" });
+			notify("No speech was heard. Move closer to the microphone, then record again.", {
+				type: "info",
+			});
 			return;
 		}
 		voiceStore.finish(id, take);
@@ -13663,7 +13781,13 @@ const micRec = useDictationRecorder({
 	onError: (msg) => {
 		if (micState.value !== "recording") return;
 		micState.value = "idle";
-		notify(micErrorCopy(msg), { type: "error" });
+		notify(
+			micErrorCopy(
+				msg,
+				"Recording stopped. Check that no other app is using the microphone, then try again."
+			),
+			{ type: "error" }
+		);
 	},
 });
 
@@ -13692,7 +13816,7 @@ async function startMic() {
 	// voiceBusyCount then never returns to 0 and every send, voice or not, is refused.
 	const started = await micRec.start();
 	if (micRec.state === "error") {
-		notify(micErrorCopy(micRec.error, "Couldn't start the microphone."), { type: "error" });
+		notify(micErrorCopy(micRec.error, MIC_START_FAILED), { type: "error" });
 		return;
 	}
 	if (!started || micRec.state !== "recording") return;
@@ -13785,7 +13909,8 @@ function downloadRecording(id) {
 	const blob = _recordingBlob(rec);
 	if (blob)
 		_downloadBlob(blob, `dictation-${_fmtClock(rec.durationS || 0).replace(":", "m")}s.webm`);
-	else notify("There is no audio to download for that recording.", { type: "error" });
+	else
+		notify("This recording has no audio, so there is nothing to download.", { type: "error" });
 }
 // Drop a permanently-failed recording — confirmed, so recoverable audio is never one-click-deleted,
 // and it clears the unload-guard nag after a Download.
@@ -13843,7 +13968,10 @@ function _downloadBlob(blob, filename) {
 		a.remove();
 		setTimeout(() => URL.revokeObjectURL(url), 4000);
 	} catch (e) {
-		notify("Couldn't download the recording.", { type: "error" });
+		notify(
+			"Recording download did not start. Allow downloads for this page in your browser, then try again.",
+			{ type: "error" }
+		);
 	}
 }
 
@@ -13935,7 +14063,8 @@ function downloadTake(t) {
 			blob,
 			`dictation-recovered-${_fmtClock(t.durationS || 0).replace(":", "m")}s.webm`
 		);
-	else notify("There is no audio to download for that recording.", { type: "error" });
+	else
+		notify("This recording has no audio, so there is nothing to download.", { type: "error" });
 }
 // Destructive: permanently delete the saved audio — confirmed. The whole feature exists to
 // prevent exactly a silent one-click loss.
@@ -13993,6 +14122,88 @@ onBeforeRouteLeave(async () => {
 // Set by the realtime `wiki:nudge` event for the on-screen conversation; the
 // card renders above the composer only while that conversation stays current.
 // ref(object) is deeply reactive, so per-field writes (mode/text/saving) stick.
+// In-chat preference suggestion card (preference:suggest realtime event, or
+// get_pending_suggestion when a chat opens): { name, text, anchor_message,
+// conversation, ... } or null. Rendered in the chat column, above the composer.
+// "Use it" on a Behavioural Learning suggestion (PatternFillsNote, inside the
+// confirm / draft cards) sends its request to Jarvis as the user. The card it
+// came from (`token`, when it was a parked confirm card: the live draft has
+// no token and no other card to clear) is dismissed first, so the single-flight
+// guard does not reject the message; any OTHER parked card in this chat is left
+// alone (one plan can hold several). Nothing is dismissed unless the message can
+// be sent right now (no turn running, nothing blocking the composer): dismissing
+// and then failing to send would lose the draft and never ask for the
+// replacement. A failed dismiss leaves its own error on that card instead.
+function canSendPatternSuggestion(view) {
+	return (
+		chatViewIsCurrent(view) &&
+		!booting.value &&
+		!busy.value &&
+		!convStreaming.value &&
+		!compacting.value &&
+		!holdActive.value &&
+		!suspendedNotice.value &&
+		!noAiConnected.value &&
+		!voiceSendBlockReason.value
+	);
+}
+async function sendPatternSuggestion(text, token) {
+	if (!text) return;
+	const view = captureChatView();
+	if (!canSendPatternSuggestion(view)) {
+		notify("Wait for the current reply to finish, then try again.", { type: "info" });
+		return;
+	}
+	if (token) {
+		const pa = visiblePendingActions.value.find((p) => p.token === token);
+		if (pa) {
+			if (pa.busy) return;
+			await discardPending(pa);
+			const failed = visiblePendingActions.value.find((p) => p.token === token && p.error);
+			if (failed) return; // dismiss failed: its own error already shows on the card
+		}
+	}
+	if (!chatViewIsCurrent(view)) return;
+	await send(text);
+}
+provide("jvSendToJarvis", sendPatternSuggestion);
+const prefCard = ref(null);
+// A card that already showed (answered or closed) never pops up again
+// in this browser session. The server waits longer before offering an ignored
+// card again; it never declines it.
+const _PREF_SEEN_KEY = "jarvis-pref-cards-shown";
+function _prefShown() {
+	try {
+		return new Set(JSON.parse(sessionStorage.getItem(_PREF_SEEN_KEY) || "[]"));
+	} catch {
+		return new Set();
+	}
+}
+function _rememberPrefShown(name) {
+	try {
+		const seen = _prefShown();
+		seen.add(name);
+		sessionStorage.setItem(_PREF_SEEN_KEY, JSON.stringify([...seen].slice(-50)));
+	} catch {
+		/* storage unavailable: the card may show again after a reload */
+	}
+}
+function onPrefCardDone() {
+	if (prefCard.value) _rememberPrefShown(prefCard.value.name);
+	prefCard.value = null;
+}
+async function loadPrefCard(id) {
+	try {
+		const out = await getPendingSuggestion(id);
+		if (out && out.suggestion && _prefShown().has(out.suggestion.name)) return;
+		if (currentId.value === id && out && out.suggestion) {
+			prefCard.value = { ...out.suggestion, conversation: id };
+		}
+	} catch (e) {
+		// Best-effort: no card is a fine fallback. Keep a trace for debugging.
+		console.warn("preference card: load failed", e);
+	}
+}
 const nudge = ref(null); // { conversationId, entities: [{doctype,name,label,has_page}], mode: 'idle'|'recording'|'transcribing'|'edit', text, saving }
 const nudgeTaEl = ref(null);
 const nudgeLabels = computed(() =>
@@ -14012,7 +14223,7 @@ async function startNudgeMic() {
 	if (!nudge.value) return;
 	await nudgeRec.start();
 	if (nudgeRec.state === "error") {
-		notify(micErrorCopy(nudgeRec.error, "Couldn't start the microphone."), {
+		notify(micErrorCopy(nudgeRec.error, MIC_START_FAILED), {
 			type: "error",
 		});
 		return;
@@ -14037,7 +14248,7 @@ async function _nudgeTranscribe(r) {
 		const res = await voice.transcribeAudio(r.blob, { durationS: r.durationS });
 		const text = ((res && res.text) || "").trim();
 		if (!text) {
-			notify("Nothing was transcribed. Try again closer to the microphone.", {
+			notify("No speech was heard. Move closer to the microphone, then record again.", {
 				type: "info",
 			});
 			if (nudge.value) nudge.value.mode = "idle";
@@ -14200,10 +14411,16 @@ async function uploadOne(file) {
 		// Previously an empty catch: the file silently never appeared, which read
 		// as "the picker is broken" for anything the server refused (an oversize
 		// recording, a blocked extension, an expired session). Show it instead.
-		const why = uploadErrorCopy(err);
+		const tooBig = MAX_UPLOAD_BYTES && file && file.size > MAX_UPLOAD_BYTES;
+		const why = tooBig
+			? `${name} is bigger than the ${
+					MAX_UPLOAD_BYTES / 1048576
+			  } MB limit, so it was not attached. Shrink or split the file.`
+			: uploadErrorCopy(err);
 		if (currentId.value === forConv) {
 			failedUploads.value = [...failedUploads.value, { id, name, error: why }];
-			notify(`Couldn't attach ${name}. ${why}`, { type: "error" });
+			const reason = why.replace(/^Couldn't attach that file\. /, "");
+			notify(tooBig ? why : `Couldn't attach ${name}. ${reason}`, { type: "error" });
 		}
 	} finally {
 		_inflightKeys.delete(key);
@@ -14686,11 +14903,7 @@ onMounted(async () => {
 	// ...and the llm_apply_stuck half (jarvis#825): same fail-open posture, an
 	// unreachable backend just leaves the stuck banner off. Rides the same memoized
 	// verdict as the two flags above, so still no extra round trip.
-	isLlmApplyStuck()
-		.then((v) => {
-			llmApplyStuck.value = v;
-		})
-		.catch(() => {});
+	readApplyStuck().catch(() => {});
 	// ...and the expired chat sign-in (jarvis.subscription_health): one shared, realtime-refreshed
 	// reading. Same fail-open posture: an unreachable backend just leaves the banner off.
 	loadSubscriptionNotice();
@@ -14793,7 +15006,7 @@ onMounted(async () => {
 		// Recoverable, not a dead end: the composer is live again and whatever was still loading
 		// fills in when (if) it arrives; a reload retries the whole boot.
 		notify(
-			"Chat is taking longer than usual to load. You can keep typing, or reload to try again.",
+			`Chat is loading slowly because your connection or ${brand.agentName} is slow. You can keep typing, or reload the page if it stays blank.`,
 			{
 				type: "error",
 				duration: 10000,
@@ -14915,8 +15128,6 @@ watchEffect(() => {
 			starredCount: starredCount.value,
 			toolCount: toolCount.value,
 		},
-		modelLabel: modelLabel.value,
-		ui: ui.value,
 	});
 });
 onMounted(() => {
@@ -14979,27 +15190,6 @@ onUnmounted(() => {
 }
 .jv-ctxbtn:hover {
 	background: var(--surface-2);
-}
-.jv-retry {
-	margin-top: 10px;
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	padding: 6px 12px;
-	background: var(--red);
-	color: #fff;
-	border: none;
-	border-radius: 7px;
-	font-family: inherit;
-	font-size: 12px;
-	font-weight: 550;
-	cursor: pointer;
-}
-.jv-retry + .jv-retry {
-	margin-left: 8px;
-}
-.jv-retry:hover {
-	filter: brightness(0.94);
 }
 .jv-modelpill:hover {
 	background: var(--text) !important;
@@ -15780,7 +15970,6 @@ onUnmounted(() => {
 }
 /* visible keyboard focus (UX #15) */
 .jv-iconbtn:focus-visible,
-.jv-retry:focus-visible,
 .jv-modelpill:focus-visible,
 .jv-macrocard-btn:focus-visible {
 	outline: 2px solid var(--cta);
@@ -18773,15 +18962,5 @@ onUnmounted(() => {
 .jv-slide-enter-from .jv-artifact-panel,
 .jv-slide-leave-to .jv-artifact-panel {
 	transform: translateX(100%);
-}
-.jv-err-link {
-	font: inherit;
-	color: inherit;
-	background: none;
-	border: 0;
-	padding: 0;
-	cursor: pointer;
-	text-decoration: underline;
-	text-underline-offset: 2px;
 }
 </style>

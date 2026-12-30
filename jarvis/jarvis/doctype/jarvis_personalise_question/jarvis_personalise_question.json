@@ -17,7 +17,8 @@
     "asked_by",
     "answer_note",
     "answered_at",
-    "ignored_at"
+    "ignored_at",
+    "retired"
   ],
   "fields": [
     {
@@ -102,6 +103,15 @@
       "fieldname": "ignored_at",
       "fieldtype": "Datetime",
       "label": "Ignored At"
+    },
+    {
+      "fieldname": "retired",
+      "fieldtype": "Check",
+      "label": "Retired",
+      "default": "0",
+      "read_only": 1,
+      "search_index": 1,
+      "description": "Hidden from every list and count. Set once by the v2_34 patch on unanswered 'From your chat patterns' questions: chat habits are now offered as in-chat preference cards, not inbox questions. Not the same as Deleted (a user action)."
     }
   ],
   "permissions": [

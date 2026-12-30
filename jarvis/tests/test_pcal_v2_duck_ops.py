@@ -44,7 +44,7 @@ class TestDuckRunbook(TestCase):
 		self.assertEqual(
 			hooks.after_uninstall, ["jarvis.payment_calendar.duck.files.remove_all_after_uninstall"]
 		)
-		self.assertEqual(hooks.before_uninstall, ["jarvis.payment_calendar.lifecycle.before_uninstall"])
+		self.assertFalse(hasattr(hooks, "before_uninstall"))
 
 	def test_runbook_lists_miss_codes_and_host_split_clear_command(self):
 		runbook = RUNBOOK.read_text(encoding="utf-8").split("### Check DuckDB metrics and alerts", 1)[1]
@@ -69,7 +69,7 @@ class TestDuckRunbook(TestCase):
 		self.assertIn("schedule_idx_duplicate", runbook.split("| `duck_unusable` |", 1)[1].splitlines()[0])
 
 	def test_runbook_removes_duckdb_files_before_revert(self):
-		revert = RUNBOOK.read_text(encoding="utf-8").split("### Revert R1c", 1)[1]
+		revert = RUNBOOK.read_text(encoding="utf-8").split("### Revert the DuckDB release", 1)[1]
 		remove_at = revert.index('rm -r -- "')
 		self.assertIn('/private/jarvis_pcal"', revert[remove_at:].splitlines()[0])
 		self.assertLess(revert.index("set-config pcal_duckdb_disabled 1"), remove_at)
@@ -110,12 +110,13 @@ class TestDuckOps(TestCase):
 		self.addCleanup(metrics._reset_queue)
 		self.addCleanup(self._restore_fixtures)
 		self.enqueue = self.enterContext(patch.object(frappe, "enqueue", return_value="job"))
-		self.enterContext(patch.object(lifecycle, "_purge_company_cache"))
 
 	def test_company_trash_deletes_duck_files_wal_and_both_build_names(self):
 		families = self._families(self.company, 4)
 		peer = self._families(self.peer, 1)
-		lifecycle.on_company_trash(frappe._dict(name=self.company))
+		with patch.object(lifecycle, "_purge_company_index", wraps=lifecycle._purge_company_index) as index:
+			lifecycle.on_company_trash(frappe._dict(name=self.company))
+		index.assert_called_once_with(self.company)
 		self._assert_files(families + peer, exist=True)
 		frappe.db.rollback()
 		self._assert_files(families + peer, exist=True)
@@ -200,12 +201,18 @@ class TestDuckOps(TestCase):
 	def test_tdr_sitewide_files(self):
 		own = self._families(self.company, 4)
 		other = self._families(self.peer, 4)
+		doc = frappe._dict(company=self.company)
 		with (
 			patch.object(lifecycle, "_is_site_wide", return_value=True),
-			patch.object(lifecycle, "_purge_deletion_record"),
+			patch.object(
+				lifecycle,
+				"_purge_index_for_deletion_record",
+				wraps=lifecycle._purge_index_for_deletion_record,
+			) as index,
 		):
-			lifecycle.on_deletion_record(frappe._dict(company=self.company), "on_submit")
+			lifecycle.on_deletion_record(doc, "on_submit")
 			frappe.db.commit()
+		index.assert_called_once_with(doc)
 		self._assert_files(own, exist=False)
 		self._assert_files(other, exist=True)
 		sitewide = [job for job in self.enqueue.call_args_list if job.args[0].endswith(".purge_sitewide_job")]

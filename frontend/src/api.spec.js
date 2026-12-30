@@ -262,3 +262,37 @@ describe("sending a decided question to the chat", () => {
 		});
 	});
 });
+
+describe("isLapsedSession (payment transport)", () => {
+	const setCookie = (v) => {
+		document.cookie = `user_id=${v}; path=/`;
+	};
+
+	it("is a lapsed session on a 403 with no coded answer and a Guest cookie", async () => {
+		const { isLapsedSession } = await import("./api.js");
+		setCookie("Guest");
+		expect(isLapsedSession(403, { exc_type: "PermissionError" })).toBe(true);
+		expect(isLapsedSession(401, null)).toBe(true);
+	});
+
+	it("leaves a 403 on a live session alone: that is a real permission error", async () => {
+		const { isLapsedSession } = await import("./api.js");
+		setCookie("someone%40example.com");
+		expect(isLapsedSession(403, { exc_type: "PermissionError" })).toBe(false);
+		setCookie("Guest");
+	});
+
+	it("leaves a coded answer to the codec, even from a lapsed browser", async () => {
+		const { isLapsedSession } = await import("./api.js");
+		setCookie("Guest");
+		expect(isLapsedSession(403, { error: { code: "BENCH_ADMIN_AUTH_FAILED" } })).toBe(false);
+		expect(isLapsedSession(403, { message: { ok: false, error: { code: "X" } } })).toBe(false);
+	});
+
+	it("ignores every other status", async () => {
+		const { isLapsedSession } = await import("./api.js");
+		setCookie("Guest");
+		expect(isLapsedSession(500, null)).toBe(false);
+		expect(isLapsedSession(200, {})).toBe(false);
+	});
+});

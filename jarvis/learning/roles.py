@@ -193,11 +193,11 @@ _PERSONALISE_ROLES = ("Jarvis Admin", "Jarvis Skill Reviewer")
 # frappe.db.get_single_value casts an unset field via cint(), so BOTH an
 # unset Check (personalise_enabled) and an unset Int
 # (personalise_daily_question_cap) silently read back as 0 — not the JSON
-# defaults of 1 / 5 — until a tabSingles row exists for that field. Kept in
+# defaults of 1 / 0 — until a tabSingles row exists for that field. Kept in
 # sync with jarvis_settings.json's Personalisation section defaults.
 _PERSONALISE_SETTINGS = "Jarvis Settings"
 _PERSONALISE_SETTINGS_DEFAULTS = {
-	"personalise_daily_question_cap": 5,
+	"personalise_daily_question_cap": 0,
 	"personalise_enabled": 1,
 	"chat_question_mining_enabled": 1,
 	"chat_sharing_enabled": 1,

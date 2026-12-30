@@ -1510,7 +1510,7 @@ class TestRunAgentNowScribeGate(FrappeTestCase):
 		for opts in (None, {}, {"source_apps": []}, {"source_apps": ["nosuchapp"]}):
 			with self.assertRaises(frappe.exceptions.ValidationError) as cm:
 				self._run_now(inst, options=opts)
-			self.assertIn("Select which custom apps", str(cm.exception))
+			self.assertIn("Choose which apps to share", str(cm.exception))
 		# nothing was authorized on the installation either
 		self.assertFalse(frappe.db.get_value("Jarvis Agent Installation", inst, "source_apps_json"))
 

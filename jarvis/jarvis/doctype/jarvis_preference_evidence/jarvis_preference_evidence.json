@@ -1,0 +1,37 @@
+{
+  "doctype": "DocType",
+  "name": "Jarvis Preference Evidence",
+  "module": "Jarvis",
+  "istable": 1,
+  "custom": 0,
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "fields": [
+    {
+      "fieldname": "conversation",
+      "fieldtype": "Link",
+      "label": "Conversation",
+      "options": "Jarvis Conversation",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "day",
+      "fieldtype": "Date",
+      "label": "Day",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "quote",
+      "fieldtype": "Small Text",
+      "label": "Quote",
+      "in_list_view": 1,
+      "description": "The user's own words, verified to appear in that conversation."
+    }
+  ],
+  "permissions": [],
+  "field_order": [
+    "conversation",
+    "day",
+    "quote"
+  ]
+}

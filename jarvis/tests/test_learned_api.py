@@ -470,10 +470,14 @@ class TestLearnedApi(unittest.TestCase):
 	# badges / counters
 	# ------------------------------------------------------------------ #
 	def test_pending_learned_count(self):
+		# counted from where the site starts: a site with real findings has its own
+		before = learned_api.pending_learned_count()
 		_mk("p1", surfaced=1, status="Proposed")
 		_mk("p2", surfaced=0, status="Proposed")  # queued, not counted
 		_mk("p3", surfaced=1, status="Approved")  # decided, not counted
-		self.assertEqual(learned_api.pending_learned_count(), 1)
+		_mk("p4", surfaced=1, status="Stale")  # still waiting, counted
+		_mk("p5", surfaced=1, status="Proposed", effective_sensitivity="B")  # not org-level
+		self.assertEqual(learned_api.pending_learned_count(), before + 2)
 
 	# ------------------------------------------------------------------ #
 	# apply delegation + status proxy

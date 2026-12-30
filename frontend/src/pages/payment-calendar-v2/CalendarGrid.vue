@@ -45,6 +45,14 @@
 				</button>
 			</div>
 		</div>
+		<p
+			v-if="display === 'month'"
+			class="pcal2-month-scroll-hint"
+			:style="{ visibility: loading ? 'hidden' : undefined }"
+			aria-hidden="true"
+		>
+			{{ __("Scroll sideways to see all days.") }}
+		</p>
 		<div
 			v-if="display === 'month' || (loading && display !== 'week')"
 			ref="scroller"
@@ -102,6 +110,8 @@
 						:tab-stop="date === focusDate"
 						@focus="focusDate = date"
 						@open="select(date, $event)"
+						@pointerenter="enter($event, date, days[date]?.day, days[date]?.book)"
+						@pointerleave="leave"
 					/>
 				</template>
 			</div>
@@ -143,6 +153,8 @@
 					:disabled="!days[date]"
 					@focus="focusDate = date"
 					@open="select(date, $event)"
+					@pointerenter="enter($event, date, days[date]?.day, days[date]?.book)"
+					@pointerleave="leave"
 				/>
 			</template>
 		</div>
@@ -214,6 +226,14 @@
 			<strong v-if="emptyMonth(book)">{{ __("No invoices in this month.") }}</strong>
 			<span class="pcal2-narrow-hint">{{ __("Select a day to see its details.") }}</span>
 		</p>
+		<CalendarDayPreview
+			v-if="shown"
+			v-bind="shown"
+			:answer-of="answerOf"
+			:format="format"
+			@keep="keep"
+			@leave="leave"
+		/>
 	</section>
 </template>
 
@@ -224,6 +244,8 @@ import { addDays } from "@/lib/paymentCalendar/dates";
 import { dayAriaLabel } from "./dayAriaLabel";
 import { monthDates, weekDates, weekday } from "./calendarDates";
 import CalendarDayCell from "./CalendarDayCell.vue";
+import CalendarDayPreview from "./CalendarDayPreview.vue";
+import { useDayPreview } from "./useDayPreview";
 import {
 	balance,
 	basisMasked,
@@ -252,7 +274,10 @@ const props = defineProps({
 	canNext: Boolean,
 	todayEnabled: Boolean,
 });
-const emit = defineEmits(["move", "today", "display", "select"]);
+const emit = defineEmits(["move", "today", "display", "select", "refused"]);
+const { shown, answerOf, enter, keep, leave, close } = useDayPreview((code) =>
+	emit("refused", code)
+);
 const scroller = ref(null);
 const focusDate = ref(props.selected);
 const displays = [
@@ -316,6 +341,8 @@ const emptyText = computed(() => {
 	return unknown ? __("Hidden") : __("No invoices.");
 });
 
+// The popup belongs to the figures it opened on.
+watch([() => props.books, () => props.display, () => props.ym], close);
 watch([() => props.selected, () => props.display], ([date]) => {
 	focusDate.value = date;
 });
@@ -332,6 +359,7 @@ watch([scroller, loading, () => props.selected], async () => {
 });
 
 function select(date, opener) {
+	close();
 	emit("select", date, opener);
 }
 

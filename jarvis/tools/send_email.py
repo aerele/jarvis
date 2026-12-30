@@ -37,6 +37,7 @@ from jarvis._text import plaintext_to_html
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tools import require_doctype_and_name
 from jarvis.tools._bulk import run_atomic_batch
+from jarvis.tools._secret_guard import refuse_printed_secrets
 
 
 def send_email(
@@ -135,6 +136,35 @@ def require_outgoing_account(doctypes) -> None:
 			raise frappe.OutgoingEmailError(NO_OUTGOING_ACCOUNT_MESSAGE)
 
 
+UNLINKED_EMAIL_MESSAGE = (
+	"Every email must be about a record: pass `doctype` and `name` of the document it "
+	"concerns (for example the Sales Order or Customer), or set them on each entry of "
+	"`messages`. Nothing was sent and no confirmation card was shown."
+)
+
+
+def require_linked_records(call: dict) -> None:
+	"""Refuse a call whose send can only fail for want of its linked record.
+
+	``_send_one`` requires ``doctype`` and ``name`` and an existing document. The
+	confirmation gate calls this before showing a card, so the model is told to link the
+	record instead of the user confirming a card that can only fail (jarvis-tracker#6).
+	A merge (``recipients_from``) arrives already expanded: ``_email_merge.expand`` sets
+	both fields on every message and checks the records, so it always passes here."""
+	messages = call.get("messages")
+	if isinstance(messages, list) and messages:
+		refs = [(m.get("doctype"), m.get("name")) if isinstance(m, dict) else (None, None) for m in messages]
+	else:
+		refs = [(call.get("doctype"), call.get("name"))]
+	for doctype, name in refs:
+		if not doctype or not name:
+			raise InvalidArgumentError(UNLINKED_EMAIL_MESSAGE)
+		if not frappe.db.exists("DocType", doctype):
+			raise InvalidArgumentError(f"unknown DocType: {doctype}")
+		if not frappe.db.exists(doctype, name):
+			raise InvalidArgumentError(f"unknown {doctype}: {name}")
+
+
 def call_doctypes(args: dict) -> list:
 	"""The reference doctypes a ``send_email`` call would send about: each message's
 	in a batch (or an expanded merge), else the single call's."""
@@ -170,6 +200,8 @@ def _send_one(
 		raise InvalidArgumentError(f"unknown {doctype}: {name}")
 	# Per-record floor; email.make also enforces email permission on the ref doc.
 	frappe.has_permission(doctype, "read", doc=name, throw=True)
+	if print_format:  # attaches a print of the record
+		refuse_printed_secrets(doctype)
 
 	from frappe.core.doctype.communication.email import make as _make
 

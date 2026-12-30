@@ -385,11 +385,11 @@ class TestAFailedStepIsRecordedWithItsReason(MacroRunOutcomeBase):
 
 	def test_an_empty_reply_of_the_model_is_named_as_the_chat_names_it(self):
 		for raw, reason in (
-			("⚠️ Agent couldn't generate a response. Please try again.", "The model returned an empty reply."),
+			("⚠️ Agent couldn't generate a response. Please try again.", "The AI model sent an empty reply."),
 			(
 				"⚠️ Agent couldn't generate a response. Note: some tool actions may have already been"
 				" executed — please verify before retrying.",
-				"The model returned an empty reply after running actions.",
+				"The AI model sent an empty reply after running actions.",
 			),
 		):
 			with self.subTest(reason=reason):

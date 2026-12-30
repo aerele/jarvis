@@ -36,6 +36,29 @@ TOK_A = "tok_fc_a"
 TOK_B = "tok_fc_b"
 
 
+def _any_company() -> str:
+	"""Supply a Company when a fresh shard site has none."""
+	company_name = frappe.db.get_value("Company", {}, "name")
+	if company_name:
+		return company_name
+
+	company_name = "_Jarvis Test Company FC"
+	company = frappe.get_doc(
+		{
+			"doctype": "Company",
+			"company_name": company_name,
+			"abbr": "JTCFC",
+			"default_currency": "INR",
+			"country": "India",
+		}
+	)
+	company.name = company_name
+	company.flags.ignore_links = True
+	company.flags.ignore_mandatory = True
+	company.db_insert()
+	return company_name
+
+
 def _mk_user(email: str) -> str:
 	if not frappe.db.exists("User", email):
 		frappe.get_doc(
@@ -165,8 +188,8 @@ class TestPP2FalseCleanGate(FrappeTestCase):
 		frappe.set_user("Administrator")
 		cls.owner = _mk_user("fc-owner@example.com")
 		_mk_listing()
-		cls.company = frappe.db.get_value("Company", {}, "name")
 		cls.inst = _mk_installation(cls.owner)
+		cls.company = _any_company()
 		frappe.db.commit()
 
 	@classmethod
@@ -234,8 +257,8 @@ class TestDataGapCompletes(FrappeTestCase):
 		frappe.set_user("Administrator")
 		cls.owner = _mk_user("fc-owner@example.com")
 		_mk_listing()
-		cls.company = frappe.db.get_value("Company", {}, "name")
 		cls.inst = _mk_installation(cls.owner)
+		cls.company = _any_company()
 		frappe.db.commit()
 
 	@classmethod
@@ -352,8 +375,8 @@ class TestPP3CoverageNoteIsCustomerText(FrappeTestCase):
 		frappe.set_user("Administrator")
 		cls.owner = _mk_user("fc-owner@example.com")
 		_mk_listing()
-		cls.company = frappe.db.get_value("Company", {}, "name")
 		cls.inst = _mk_installation(cls.owner)
+		cls.company = _any_company()
 		frappe.db.commit()
 
 	@classmethod
@@ -420,8 +443,8 @@ class TestAdvisoryFindings(FrappeTestCase):
 		cls.owner = _mk_user("adv-owner@example.com")
 		frappe.get_doc("User", cls.owner).add_roles("System Manager")  # for the list_findings gate
 		_mk_listing_adv()
-		cls.company = frappe.db.get_value("Company", {}, "name")
 		cls.inst = _mk_installation(cls.owner, slug=SLUG_ADV)
+		cls.company = _any_company()
 		frappe.db.commit()
 
 	@classmethod

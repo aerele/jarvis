@@ -568,6 +568,12 @@ class TestCuratedLinksReachReaders(WikiGraphTestCase):
 		row = next(r for r in rows if r["slug"] == source.name)
 		self.assertEqual(row["manual_links"], [target.name])
 
+	def test_a_page_claims_no_sensitivity(self):
+		"""Tracker #34: nothing enforced the field, so neither the model nor the editor is told one."""
+		page = self._page(f"{_PREFIX}-nosens", "No Sensitivity")
+		self.assertNotIn("sensitivity", read_wiki(slug=page.name))
+		self.assertNotIn("sensitivity", wiki_mod.get_wiki_page(page.name))
+
 	def test_read_wiki_drops_targets_the_caller_cannot_read(self):
 		"""Curated links are bare slugs written once and never re-checked, so
 		echoing them raw would disclose a page whose scope narrowed since the

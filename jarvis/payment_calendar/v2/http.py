@@ -1,4 +1,4 @@
-"""Set download headers for Payment Calendar v2 exports."""
+"""Set response headers for Payment Calendar v2 exports."""
 
 import re
 from contextlib import suppress
@@ -17,6 +17,11 @@ def mark_csv(slug):
 	frappe.local.pcal_v2_csv = slug
 
 
+def mark_export_refusal(cause):
+	# Keep the error body compatible with the v2 contract.
+	frappe.local.pcal_v2_export_cause = cause
+
+
 def after_request(response=None, request=None):
 	if response is None:
 		return
@@ -28,6 +33,8 @@ def after_request(response=None, request=None):
 			response.headers["Content-Type"] = "text/csv; charset=utf-8"
 		elif request is not None and _is_export_request(request):
 			response.headers["Cache-Control"] = "no-store"
+			if cause := getattr(frappe.local, "pcal_v2_export_cause", None):
+				response.headers["X-Payment-Calendar-Export-Cause"] = cause
 	except Exception as exc:
 		with suppress(Exception):
 			frappe.logger("payment_calendar").warning("pcal2_headers_failed class=%s", type(exc).__name__)

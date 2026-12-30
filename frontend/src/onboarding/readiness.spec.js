@@ -24,6 +24,8 @@ const {
 	landingStep,
 	isLlmApplying,
 	isLlmApplyStuck,
+	llmApplyStuckState,
+	applyStuckMessage,
 	isContainerUnavailable,
 	needsNetworkCheck,
 	hasNetworkIntent,
@@ -195,6 +197,31 @@ describe("llm_apply_stuck (jarvis#825)", () => {
 		forgetReady();
 		verdict({ ready: false, reason: "llm_applying" });
 		expect(await isLlmApplyStuck()).toBe(false);
+	});
+
+	it("names why it is stuck from the server's token, and keeps today's sentence without one", async () => {
+		verdict({ ready: false, reason: "llm_apply_stuck", apply_state: "unreachable" });
+		expect(await llmApplyStuckState()).toBe("unreachable");
+		expect(applyStuckMessage("unreachable", true)).toBe(
+			"Your ERP could not send the AI change: the connection failed. Select Retry. If it fails again, report the problem to support."
+		);
+		expect(applyStuckMessage("unreachable", false)).toBe(
+			"Your ERP could not send the AI change: the connection failed. Ask your workspace admin to retry the change."
+		);
+		// An older server, a token this client does not know, or another reason.
+		forgetReady();
+		verdict({ ready: false, reason: "llm_apply_stuck" });
+		expect(await llmApplyStuckState()).toBe("");
+		forgetReady();
+		verdict({ ready: false, reason: "llm_applying", apply_state: "pending" });
+		expect(await llmApplyStuckState()).toBe("");
+		for (const unknown of ["", "later", "constructor", undefined])
+			expect(applyStuckMessage(unknown, true)).toBe(
+				"It looks like the last change to your AI setup got stuck. Retry to finish it."
+			);
+		expect(applyStuckMessage("later", false)).toBe(
+			"It looks like the last change to your AI setup got stuck. Ask your administrator to retry it."
+		);
 	});
 
 	it("does NOT trip the full-screen onboarding gate", async () => {
@@ -551,7 +578,7 @@ describe("replaced-site banner", () => {
 	});
 
 	it("still explains itself without a destination", () => {
-		expect(replacedBanner({ replaced: true }).message).toContain("another site");
+		expect(replacedBanner({ replaced: true }).message).toContain("another ERP");
 	});
 
 	it("stays silent when nothing moved", () => {
@@ -903,25 +930,13 @@ describe("ChatView subscription-expired wiring", () => {
 
 	it("renders a Reconnect button on the failed-message card for admins only", () => {
 		const i = at("errorInfo(m).action === 'reconnect'");
-		const open = chatSrc.lastIndexOf("<button", i);
-		const close = chatSrc.indexOf("</button>", i);
-		expect(open).not.toBe(-1);
-		expect(close).toBeGreaterThan(i);
-		const button = chatSrc.slice(open, close);
-		expect(button).toContain("canConnectModel");
-		expect(button).toContain("errorInfo(m).actionLabel");
-		expect(button).toContain("goReconnectSubscription(errorInfo(m).upstream)");
-	});
-
-	it("shares one CSS class between Retry and Reconnect instead of copying inline styles", () => {
-		const i = at("errorInfo(m).action === 'reconnect'");
-		const button = chatSrc.slice(
-			chatSrc.lastIndexOf("<button", i),
-			chatSrc.indexOf("</button>", i)
+		const card = chatSrc.slice(
+			chatSrc.lastIndexOf("<TurnErrorCard", i),
+			chatSrc.indexOf("/>", i)
 		);
-		expect(button).toContain('class="jv-retry"');
-		expect(button).not.toContain(":style");
-		expect(button).not.toContain("var(--red)");
+		expect(card).toContain("canConnectModel");
+		expect(card).toContain('"errorInfo(m).actionLabel"');
+		expect(card).toContain("goReconnectSubscription(errorInfo(m).upstream)");
 	});
 
 	it("tells the error classifier whether the viewer is an admin and which upstreams exist", () => {

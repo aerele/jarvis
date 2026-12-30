@@ -33,6 +33,7 @@
 					<KeyboardShortcut combo="Mod+K" />
 				</template>
 			</SidebarLink>
+			<NoticeBell :is-collapsed="collapsed" />
 		</nav>
 
 		<!-- 3. nav links -->
@@ -366,6 +367,7 @@ import { getMySettings, setSidebarOrder } from "@/api";
 import { reconcileOrder, moveOrderItem } from "@/lib/sidebarOrder";
 import UserMenu from "./UserMenu.vue";
 import SidebarLink from "./SidebarLink.vue";
+import NoticeBell from "./NoticeBell.vue";
 import ConversationRow from "./ConversationRow.vue";
 import SharedConversationRow from "./SharedConversationRow.vue";
 import { __ } from "@/lib/i18n";
@@ -500,9 +502,12 @@ function badgeLabel(link) {
 	const n = badgeCount(link);
 	return n > 9 ? "9+" : String(n);
 }
-// A badged Skills link opens straight on the Review tab, where the work is.
+// A badged Skills link opens straight on the tab whose queue has items (the store
+// picks it: Behavioural learning, Skill sharing or Wiki sharing).
 function linkTo(link) {
-	return link.badge === "review" && badgeCount(link) ? { ...link.to, hash: "#review" } : link.to;
+	return link.badge === "review" && badgeCount(link) && store.reviewHash
+		? { ...link.to, hash: store.reviewHash }
+		: link.to;
 }
 // Reactive, drag-reorderable order (persisted per user in Jarvis User Settings).
 const navLinks = ref([...TOP_DEFS]);

@@ -56,7 +56,6 @@ import { heroBox, sceneBoxes } from "../lib/holidayBoxes";
 import { heroRoomPx } from "../lib/holidayRoom";
 import { hasScene } from "../lib/holidayScenes";
 import { resolveTheme, sizeChanged, stageEligible } from "../lib/holidayStageRules";
-import { installBannerVisible } from "../lib/installBanner";
 import { theme } from "../lib/theme";
 import { createHolidayScene } from "../lib/useHolidayScene";
 
@@ -77,7 +76,7 @@ const hostH = ref(0);
 // top: it would be drawn over the banner. The ordinary welcome already shows the day, so with a
 // banner up the stage is left out rather than started below it. (Over-wide on purpose: the
 // update banner also yields to the hold, which ends the scene anyway.)
-const bannerShown = () => installBannerVisible.value || showAnnouncement.value || showBanner.value;
+const bannerShown = () => showAnnouncement.value || showBanner.value;
 
 // Decided once, when the screen opens: a maintenance hold or a banner that starts later ends a
 // scene (see the watches below) but never turns one on.

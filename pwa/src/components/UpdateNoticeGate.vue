@@ -22,13 +22,13 @@ onBeforeUnmount(() => clearInterval(timer));
 
 			<span v-if="notice.version" class="jv-nu-badge">Version {{ notice.version }}</span>
 
-			<h1 class="jv-nu-title">A new {{ agentName }} update is available</h1>
+			<h1 class="jv-nu-title">A {{ agentName }} update is required</h1>
 
 			<p v-if="notice.message" class="jv-nu-msg">{{ notice.message }}</p>
 
 			<p class="jv-nu-block">
-				Chat with {{ agentName }} is paused for this workspace until it's updated. Please
-				ask your administrator to update.
+				Chat is paused until {{ agentName }} is updated to the new version. Ask your
+				workspace admin to update it.
 			</p>
 
 			<button class="jv-nu-btn" :disabled="checking" @click="recheck">

@@ -132,7 +132,7 @@ test("a restore never overwrites a live canvas, an ?edit target or a promotion",
 	// re-checked AFTER the get_canvas round trip, not just before it
 	assert.equal((onCanvas.match(new RegExp(guard.source, "g")) || []).length, 2);
 	// a failed replay is silent; only a live frame's failure is surfaced
-	assert.match(onCanvas, /else toast\.error\(errHtml\(e\)\);/);
+	assert.match(onCanvas, /else toast\.error\(errHtml\(e, "[^"]+"\)\);/);
 });
 
 test("an unreadable artifact is retried never, not on every transcript load", () => {
@@ -281,7 +281,7 @@ test("the pane follows the sticky conversation slot when the page repoints it", 
 test("the dashboard pane renders the ask card instead of deleting the block", () => {
 	for (const [label, src] of [["dashboards", paneSrc]]) {
 		assert.match(src, /import AskCard from "@\/components\/chat\/AskCard\.vue";/, label);
-		assert.match(src, /import \{ parseAsk \} from "@\/lib\/chatAsk";/, label);
+		assert.match(src, /import \{[^}]*\bparseAsk\b[^}]*\} from "@\/lib\/chatAsk";/, label);
 		assert.match(src, /<AskCard\n\t+v-if="askFor === m\.name && activeAsk"/, label);
 		assert.match(src, /:key="m\.name"/, label);
 		assert.match(src, /@submit="sendText"/, label);

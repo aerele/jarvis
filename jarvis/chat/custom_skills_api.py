@@ -80,7 +80,10 @@ def _require_skill_owner(doc, action: str = "modify") -> None:
 		return
 	if "System Manager" in frappe.get_roles(me):
 		return
-	frappe.throw(_("You can only {0} your own skills.").format(action), frappe.PermissionError)
+	frappe.throw(
+		_("This skill belongs to someone else. Only the skill owner can {0} it.").format(action),
+		frappe.PermissionError,
+	)
 
 
 def _require_skill_editor(doc, action: str = "edit") -> str:
@@ -446,7 +449,10 @@ def get_custom_skill(name: str) -> dict:
 	is_owner = doc.owner == me
 	reviewer = not is_owner and skills_admin.is_shared(doc) and is_skill_reviewer(me)
 	if not (is_owner or reviewer or frappe.db.exists(SHARE, {"parent": doc.name, "user": me})):
-		frappe.throw(_("You don't have access to this skill."), frappe.PermissionError)
+		frappe.throw(
+			_("You do not have access to this skill. Ask its owner or an admin."),
+			frappe.PermissionError,
+		)
 	reviewer_edits = reviewer and not skills_admin.is_learned(doc)
 	can_edit = is_owner or reviewer_edits
 	# ``scope`` / ``target_role`` / ``managed_by_learning`` let the SPA gate the
@@ -514,7 +520,9 @@ def _skill_row(name: str) -> frappe._dict:
 	]
 	row = frappe.db.get_value(SKILL, {"name": name}, fields, as_dict=True)
 	if not row:
-		frappe.throw(_("This skill was deleted."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This skill was deleted. Go back to the list and pick another."), frappe.DoesNotExistError
+		)
 	return row
 
 
@@ -969,22 +977,29 @@ def request_skill_promotion(
 	me = frappe.session.user
 	doc = frappe.get_doc(SKILL, name)
 	if doc.owner != me and me != "Administrator":
-		frappe.throw(_("You can only promote your own skills."), frappe.PermissionError)
+		frappe.throw(
+			_("This skill belongs to someone else. Only the skill owner can promote it."),
+			frappe.PermissionError,
+		)
 	if doc.get("managed_by_learning"):
-		frappe.throw(_("Learned skills are managed by the learning board, not promotion."))
+		frappe.throw(
+			_("This promotion is not allowed because learned skills are managed on the learning board.")
+		)
 
 	from_scope = (doc.scope or "Org").strip() or "Org"
 	if from_scope == "Personal":
 		from_scope = "User"
 	to_scope = (to_scope or "").strip()
 	if to_scope not in ("Role", "Org"):
-		frappe.throw(_("Promotion target must be Role or Org."))
+		frappe.throw(
+			_("This promotion is not allowed because the target audience is wrong. Choose Role or Org.")
+		)
 	# #800: Jarvis's own roles are refused up front, before any lookup or row lock below.
 	roles = _normalize_promotion_roles(target_roles, target_role)
 	if to_scope == "Role":
 		refuse_jarvis_app_roles(roles)
 	if _SCOPE_RANK.get(to_scope, 0) <= _SCOPE_RANK.get(from_scope, 0):
-		frappe.throw(_("Promotion can only widen a skill's scope."))
+		frappe.throw(_("This promotion is not allowed because it would not share the skill more widely."))
 	# D2: a held skill is not promoted. A locking read of the source row, which an
 	# admin's hold also takes, so a hold either committed before it or waits for this.
 	_refuse_held(doc.name, for_update=True)
@@ -995,11 +1010,15 @@ def request_skill_promotion(
 	# server-side gate the old single-role path lacked).
 	if to_scope == "Role":
 		if not roles:
-			frappe.throw(_("Promoting to Role scope needs a target role."))
+			frappe.throw(_("This promotion is not allowed because no target role was chosen. Choose a role."))
 		allowed = set(promotable_target_roles().get("roles") or [])
 		bad = [r for r in roles if r not in allowed]
 		if bad:
-			frappe.throw(_("You cannot promote to these role(s): {0}.").format(", ".join(bad)))
+			frappe.throw(
+				_("This promotion is not allowed because you cannot share with these roles: {0}.").format(
+					", ".join(bad)
+				)
+			)
 		target_role = roles[0]
 	else:
 		roles = []
@@ -1118,7 +1137,7 @@ def decide_skill_promotion(
 	req = frappe.get_doc(PROMO, request_name)
 	if reviewer == (req.owner or "") and reviewer != "Administrator":
 		frappe.throw(
-			_("You cannot decide your own promotion request; another reviewer must approve or reject it."),
+			_("You cannot decide your own promotion request. Ask another reviewer to approve or reject it."),
 			frappe.PermissionError,
 		)
 	status = frappe.db.get_value(PROMO, request_name, "status", for_update=True)
@@ -1353,7 +1372,11 @@ def _materialize_promotion(req, roles=None) -> dict:
 			if existing_scope == "Personal":
 				existing_scope = "User"
 			if _SCOPE_RANK.get(req.to_scope, 0) <= _SCOPE_RANK.get(existing_scope, 0):
-				frappe.throw(_("This skill is already shared at {0} scope or wider.").format(existing_scope))
+				frappe.throw(
+					_(
+						"This promotion is not allowed because the skill is already shared at {0} scope or wider."
+					).format(existing_scope)
+				)
 			shared.skill_name = req.skill_name
 			shared.scope = req.to_scope
 			shared.target_role = target_role

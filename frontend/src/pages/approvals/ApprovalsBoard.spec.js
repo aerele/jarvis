@@ -125,6 +125,7 @@ function detailStub(kind, cls) {
 }
 vi.mock("./PendingActionDetail.vue", detailStub("held", "held-detail"));
 vi.mock("./PendingChatDetail.vue", detailStub("chat", "chat-detail"));
+vi.mock("./WhatsappDraftDetail.vue", detailStub("whatsapp", "whatsapp-detail"));
 vi.mock("./SheetDetail.vue", detailStub("sheet", "sheet-detail"));
 vi.mock("./IntakeReviewDetail.vue", () => ({
 	default: {
@@ -501,6 +502,20 @@ describe("ApprovalsBoard one inbox", () => {
 		expect(route.query).toEqual({ held: "PA-2" });
 	});
 
+	it("opens a WhatsApp draft in its own detail and links it like a held row", async () => {
+		state.lane.push({
+			...state.lane.find((r) => r.kind === "chat"),
+			name: "PA-W",
+			kind: "whatsapp_draft",
+			conversation_title: "WhatsApp: invoice ABC",
+		});
+		const w = await board();
+		await actionRow(w, "WhatsApp: invoice ABC").trigger("click");
+		expect(pane(w).find(".whatsapp-detail .who").text()).toBe("whatsapp PA-W");
+		expect(pane(w).text()).toContain("WhatsApp draft");
+		expect(route.query).toEqual({ held: "PA-W" });
+	});
+
 	it("deciding a chat card drops it, refreshes the badge and selects the next row", async () => {
 		const w = await board();
 		await actionRow(w, "Quarter close").trigger("click");
@@ -693,7 +708,7 @@ describe("ApprovalsBoard one inbox", () => {
 		await button(pane(w), "Approve").trigger("click");
 		await flushPromises();
 		expect(toast.warning).toHaveBeenCalledWith(
-			"Decision saved. The source file is unavailable. Select a source file, then send a new message to continue."
+			"Your decision was saved, but the source file is gone. Upload it again if needed, then send a new message."
 		);
 		expect(toast.success).not.toHaveBeenCalled();
 		expect(refreshApprovalsCount).toHaveBeenCalled();
@@ -711,7 +726,7 @@ describe("ApprovalsBoard one inbox", () => {
 		await button(pane(w), "Ignore").trigger("click");
 		await flushPromises();
 		expect(toast.warning).toHaveBeenCalledWith(
-			"Decision saved. The source file is unavailable. Select a source file, then send a new message to continue."
+			"Your decision was saved, but the source file is gone. Upload it again if needed, then send a new message."
 		);
 		expect(toast.success).not.toHaveBeenCalled();
 		expect(refreshApprovalsCount).toHaveBeenCalled();
@@ -815,6 +830,39 @@ describe("ApprovalsBoard one inbox", () => {
 		const w = await board({ wiki: "AR-404" });
 		expect(pane(w).text()).toContain("This wiki note isn't waiting for your review.");
 		expect(button(pane(w), "Approve")).toBeFalsy();
+	});
+
+	it("a linked wiki note that could not be loaded says so, and Try again opens it", async () => {
+		api.listWikiWriteProposals.mockImplementation(async (p) => {
+			if (p.name) throw new Error("down");
+			return { rows: state.wiki, total: state.wikiTotal };
+		});
+		const w = await board({ wiki: "AR-404" });
+		expect(pane(w).text()).not.toContain("isn't waiting for your review");
+		expect(pane(w).find('[role="alert"]').exists()).toBe(true);
+		api.listWikiWriteProposals.mockImplementation(async (p) => ({
+			rows: p.name ? [wikiRow({ name: p.name })] : state.wiki,
+			total: 2,
+		}));
+		await button(pane(w), "Try again").trigger("click");
+		await flushPromises();
+		expect(pane(w).text()).toContain("dropped by asha@example.com");
+	});
+
+	it("a wiki link opened on a loaded board waits for its note before judging it", async () => {
+		const w = await board();
+		let answer;
+		api.listWikiWriteProposals.mockImplementation((p) =>
+			p.name
+				? new Promise((resolve) => (answer = resolve))
+				: Promise.resolve({ rows: state.wiki, total: 2 })
+		);
+		route.query = { wiki: "AR-LATE" };
+		await flushPromises();
+		expect(pane(w).text()).not.toContain("isn't waiting for your review");
+		answer({ rows: [wikiRow({ name: "AR-LATE" })] });
+		await flushPromises();
+		expect(pane(w).text()).toContain("dropped by asha@example.com");
 	});
 
 	it("a ?held= chat card the rows place late still opens as a chat card", async () => {

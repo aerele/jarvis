@@ -32,12 +32,12 @@ describe("subscription-expired rule", () => {
 		);
 	});
 
-	it("reads the real prod string as an expired OpenAI sign-in", () => {
+	it("reads the real prod string as an expired ChatGPT sign-in", () => {
 		const info = turnErrorInfo(PROD);
 		expect(info.code).toBe("subscription-expired");
-		expect(info.headline).toBe("OpenAI sign-in expired");
+		expect(info.headline).toBe("ChatGPT sign-in expired");
 		expect(info.action).toBe("reconnect");
-		expect(info.actionLabel).toBe("Reconnect OpenAI");
+		expect(info.actionLabel).toBe("Reconnect ChatGPT");
 		expect(info.upstream).toBe("openai");
 		expect(info.retryable).toBe(false);
 		expect(info.headline).not.toContain("{provider}");
@@ -49,16 +49,16 @@ describe("subscription-expired rule", () => {
 		expect(info.upstream).toBe("openai");
 	});
 
-	it("reads a Claude Code 401 as Anthropic", () => {
+	it("reads a Claude Code 401 as Claude", () => {
 		const info = turnErrorInfo(CLAUDE_LOGIN);
 		expect(info.code).toBe("subscription-expired");
-		expect(info.headline).toBe("Anthropic sign-in expired");
+		expect(info.headline).toBe("Claude sign-in expired");
 	});
 
 	it("reads a kimi invalid_grant that names providers=kimi", () => {
 		const info = turnErrorInfo(KIMI);
 		expect(info.code).toBe("subscription-expired");
-		expect(info.headline).toBe("Kimi (Moonshot) sign-in expired");
+		expect(info.headline).toBe("Kimi sign-in expired");
 	});
 
 	it("keeps a plain 401 from an api-key provider as authentication", () => {
@@ -69,9 +69,9 @@ describe("subscription-expired rule", () => {
 		expect(info.action).toBeUndefined();
 	});
 
-	it("keeps an MCP-shaped invalid_grant with no upstream named as authentication", () => {
+	it("reads an MCP connector's invalid_grant as the connector's sign-in, not the model's", () => {
 		expect(turnErrorInfo("MCP connector google_drive failed: invalid_grant").code).toBe(
-			"authentication"
+			"connector-auth"
 		);
 		expect(turnErrorInfo("OAuth token has expired").code).toBe("authentication");
 	});
@@ -118,14 +118,12 @@ describe("subscriptionUpstreams option (workspace has no row for that upstream)"
 describe("hints by audience and provider fallback", () => {
 	it("an admin is sent to AI models, a member to their admin", () => {
 		expect(turnErrorInfo(PROD, "", { admin: true }).hint).toBe(
-			"Reconnect it in AI models, then send again."
+			"Reconnect ChatGPT, then try again."
 		);
 		expect(turnErrorInfo(PROD, "", { admin: false }).hint).toBe(
-			"Ask your workspace admin to reconnect it, then send again."
+			"Ask your workspace admin to reconnect ChatGPT."
 		);
-		expect(turnErrorInfo(PROD).hint).toBe(
-			"Ask your workspace admin to reconnect it, then send again."
-		);
+		expect(turnErrorInfo(PROD).hint).toBe("Ask your workspace admin to reconnect ChatGPT.");
 	});
 
 	it("falls back to the message's provider when the text names no upstream", () => {
@@ -181,7 +179,7 @@ describe("expired model upgrade of a generic failure", () => {
 		expect(info.upstream).toBe("openai");
 		expect(info.action).toBe("reconnect");
 		expect(info.headline).toBe(turnErrorInfo(PROD).headline);
-		expect(info.hint).toBe("Reconnect it in AI models, then send again.");
+		expect(info.hint).toBe("Reconnect ChatGPT, then try again.");
 	});
 
 	it("gives a member the ask-your-admin copy and no reconnect hint", () => {

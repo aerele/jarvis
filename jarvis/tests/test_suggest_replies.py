@@ -302,3 +302,80 @@ class TestWiring(FrappeTestCase):
 		)
 		toggle = next(f for f in conf["fields"] if f["fieldname"] == sr.SETTING)
 		self.assertEqual((toggle["fieldtype"], toggle["default"]), ("Check", "1"))
+
+
+class TestBeforeMigrate(FrappeTestCase):
+	"""Guard for code served before ``migrate`` adds ``suggested_replies``. Production saw
+	1054 "Unknown column 'suggested_replies'" from get_conversation on eight sites, for
+	hours, so no conversation opened. The column is hidden from the code here the way the
+	database hides it: every query that names it runs against a column that does not exist,
+	and the table's column list leaves it out."""
+
+	def setUp(self):
+		super().setUp()
+		frappe.set_user("Administrator")
+		self.conversation = frappe.get_doc({"doctype": "Jarvis Conversation", "title": "pre-migrate"})
+		self.conversation.insert(ignore_permissions=True)
+		reply = frappe.get_doc(
+			{
+				"doctype": sr.MSG,
+				"conversation": self.conversation.name,
+				"seq": 1,
+				"role": "assistant",
+				"content": "Done.",
+			}
+		)
+		reply.flags.jarvis_server_write = True
+		reply.insert(ignore_permissions=True)
+		self.reply = reply.name
+
+	def tearDown(self):
+		frappe.db.rollback()
+		super().tearDown()
+
+	def _unmigrated(self):
+		real_sql = frappe.db.sql
+		real_columns = frappe.db.get_table_columns
+
+		def sql(query, *args, **kwargs):
+			if isinstance(query, str):
+				query = query.replace("suggested_replies", "suggested_replies_not_migrated")
+			return real_sql(query, *args, **kwargs)
+
+		def columns(doctype):
+			return [c for c in real_columns(doctype) if c != "suggested_replies"]
+
+		return (
+			patch.object(frappe.db, "sql", side_effect=sql),
+			patch.object(frappe.db, "get_table_columns", side_effect=columns),
+		)
+
+	def test_history_still_loads(self):
+		from jarvis.chat.api import _conversation_history
+
+		hide_sql, hide_columns = self._unmigrated()
+		with hide_sql, hide_columns:
+			for limit in (0, 20):
+				messages = _conversation_history(self.conversation, limit=limit)["messages"]
+				self.assertEqual([m["name"] for m in messages], [self.reply])
+				self.assertIsNone(messages[0].get("suggested_replies"))
+
+	def test_the_job_skips_before_the_model_call(self):
+		hide_sql, hide_columns = self._unmigrated()
+		with (
+			hide_sql,
+			hide_columns,
+			patch.object(sr, "enabled", return_value=True),
+			patch.object(sr, "_generate_via_gateway") as model_call,
+			patch("frappe.log_error") as log_err,
+			patch("frappe.logger") as logger,
+		):
+			self.assertEqual(
+				sr.skip_reason(self.conversation.name, self.reply, "Administrator"), "migrate_pending"
+			)
+			sr.job(self.conversation.name, self.reply, "Administrator")
+		model_call.assert_not_called()
+		log_err.assert_not_called()
+		# The skip is not silent: it leaves a warning naming the fix.
+		warned = " ".join(str(c) for c in logger.return_value.warning.call_args_list)
+		self.assertIn("run bench migrate", warned)

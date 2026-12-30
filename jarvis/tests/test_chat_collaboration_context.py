@@ -1,6 +1,7 @@
 """Only completed, deliberately shared records may seed an actor's fresh session."""
 
 import json
+import unittest
 
 import frappe
 
@@ -60,15 +61,6 @@ class TestCollaborationContext(CollaborationCase):
 		insert_message(first, {"role": "assistant", "content": "SETTLED_VISIBLE_REPLY"})
 		current = self.turn("b" * 32, "next request", state="queued")
 		self.assertIn("SETTLED_VISIBLE_REPLY", self.history(current))
-
-	def test_idempotency_fingerprint_preserves_meaningful_attachment_order(self):
-		from jarvis.chat.collaboration_context import request_fingerprint
-
-		attachments = [{"file_url": "/private/files/first.png"}, {"file_url": "/private/files/second.png"}]
-		self.assertNotEqual(
-			request_fingerprint("Compare these images", attachments),
-			request_fingerprint("Compare these images", list(reversed(attachments))),
-		)
 
 	def test_hidden_rows_and_tokens_do_not_enter_shared_context(self):
 		from jarvis.chat.collaboration_bindings import insert_message
@@ -163,6 +155,17 @@ class TestCollaborationContext(CollaborationCase):
 		frappe.db.set_value(c.SHARE, current.share, {"access_mode": "View", "access_revision": 3})
 		with self.assertRaises(frappe.PermissionError):
 			self.history(current)
+
+
+class TestCollaborationRequestLimits(unittest.TestCase):
+	def test_idempotency_fingerprint_preserves_meaningful_attachment_order(self):
+		from jarvis.chat.collaboration_context import request_fingerprint
+
+		attachments = [{"file_url": "/private/files/first.png"}, {"file_url": "/private/files/second.png"}]
+		self.assertNotEqual(
+			request_fingerprint("Compare these images", attachments),
+			request_fingerprint("Compare these images", list(reversed(attachments))),
+		)
 
 	def test_current_request_is_bounded_by_utf8_bytes_and_not_truncated(self):
 		from jarvis.chat.collaboration_context import validate_request

@@ -1,5 +1,4 @@
-// Document Intake wrappers (File Box "Intake" view). These endpoints live in their own
-// module, like approvals.js and paymentCalendar.js; the page imports "@/api/intake".
+// API wrappers for the File Box "Intake" view.
 import { call } from "frappe-ui";
 
 // {rows, total, has_more, start, page_length}. `scope` is "mine" or "all" (managers).

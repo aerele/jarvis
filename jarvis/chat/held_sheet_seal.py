@@ -28,6 +28,7 @@ from jarvis.chat.pending_actions._store import (
 	rowcount,
 	seal_sheet,
 )
+from jarvis.notifications import trigger as notices
 
 PA = "Jarvis Pending Action"
 TURN = "Jarvis Chat Turn"
@@ -101,7 +102,9 @@ def seal_turn(conversation: str, turn: str | None, *, legacy: bool = False) -> s
 
 def after_turn(conversation: str, run_id: str | None = None, *, legacy: bool = False) -> None:
 	"""``seal_turn`` for turn ends that bypass settlement (the errored paths, the
-	pump-off completion and recovery). Best-effort: logged, never raised."""
+	pump-off completion and recovery). Best-effort: logged, never raised. The end of a
+	turn in a WhatsApp chat needs the same places."""
+	_end_whatsapp_turn(conversation, run_id)
 	try:
 		seal_turn(conversation, run_id, legacy=legacy)
 	except Exception:
@@ -113,6 +116,17 @@ def after_turn(conversation: str, run_id: str | None = None, *, legacy: bool = F
 		frappe.db.commit()
 
 
+def _end_whatsapp_turn(conversation: str, run_id: str | None = None) -> None:
+	from jarvis.whatsapp.assistant import chat, turn_end
+
+	try:
+		turn_end.on_turn_end(conversation, run_id)
+	except Exception:
+		frappe.db.rollback()
+		chat.log("whatsapp assistant: turn end failed")
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- keep the log
+
+
 def seal_if_stale(conversation: str, sheet):
 	"""A write that finds a collecting sheet an OLDER turn opened seals it first: a
 	new turn never appends to it. Holds the conversation lock again on return. The
@@ -122,6 +136,7 @@ def seal_if_stale(conversation: str, sheet):
 	if sheet.collecting_turn == held_sheets.live_turn(conversation):
 		return sheet
 	_seal_locked(sheet)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- its notify read opened a snapshot; lock on a fresh one
 	lock_conversation(conversation)
 	return held_sheets.live_sheet(conversation)
 
@@ -145,6 +160,7 @@ def _seal_locked(sheet) -> str | None:
 	line = counts_line(sheet.sheet_counts, sheet.question_count)
 	title = held_writes._clean_title(f"{sheet.summary} ({line})" if line else sheet.summary)
 	held_writes._notify(sheet.owner_user, sheet.conversation, title, sheet.name)
+	notices.action_changed(sheet.name)
 	return sheet.name
 
 

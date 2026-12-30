@@ -62,7 +62,7 @@ class TestRunbook(TestCase):
 				self.assertIn(f"| `{kind}` |", self.runbook)
 		self.assertIn("`reason=internal_error`", self.runbook)
 		self.assertIn("`jarvis.payment_calendar.<op>`", self.runbook)
-		revert = self.runbook.split("### Revert R1b", 1)[1]
+		revert = self.runbook.split("### Revert the v2 index release", 1)[1]
 		self.assertIn('bench --site "$SITE" clear-cache', revert)
 		self.assertIn("bench restart", revert)
 
@@ -135,17 +135,20 @@ class TestRunbook(TestCase):
 		revert = " ".join(self._go_live_section("Revert SWITCH").split())
 		for detail in (
 			"`pcal_v2_jobs_disabled`",
-			"`API_ENABLED` and `TRIGGERS_ENABLED` to `False`",
-			"`payment_calendar_chat_handoff`",
-			"`accounts = []`",
+			"Keep the v2 preparation and v1 removal releases deployed",
+			"Set `API_ENABLED` and `TRIGGERS_ENABLED` to `False`",
+			"The site has no Payment Calendar after the revert",
+			"turn off the chat hand-off",
+			"`PAYMENT_CALENDAR_HANDOFF_ON` to `False` in `jarvis/chat/turn_handler.py`",
+			"v2 API returns `forbidden`",
 			'bench --site "$SITE" migrate',
 			"7 Scheduled Job Type rows",
 			"returns `stopped`",
 			"48 h after the revert",
 			'bench --site "$SITE" execute jarvis.payment_calendar.v2.export_job.janitor',
 			"`test_jarvis`",
-			"`RV-dev`",
-			"Migrate back to the SWITCH tree",
+			"develop revert tree",
+			"Migrate back to the v2 launch tree",
 		):
 			with self.subTest(detail=detail):
 				self.assertIn(detail, revert)

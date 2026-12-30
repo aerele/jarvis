@@ -23,10 +23,12 @@ from frappe.utils import get_datetime, now_datetime
 
 from jarvis.payment_calendar.open_index import (
 	book_month,
+	build_summary,
 	change_sources,
 	delta,
 	jobs,
 	metrics,
+	open_selector,
 	rebuild,
 	reconcile,
 	state,
@@ -37,6 +39,7 @@ from jarvis.payment_calendar.open_index import lock as lock_mod
 from jarvis.payment_calendar.open_index.constants import (
 	DEADLOCK_RETRIES,
 	DOCTYPE_BOOK_MONTH,
+	DOCTYPE_CANDIDATE,
 	DOCTYPE_OPEN_DAY,
 	DOCTYPE_OPEN_ITEM,
 	DOCTYPE_OUTLIER,
@@ -44,6 +47,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	OVERLAP,
 )
 from jarvis.payment_calendar.open_index.lock import WriterBusy, writer_lock
+from jarvis.payment_calendar.v2 import switches
 from jarvis.tests import payment_calendar_acceptance_support as acceptance
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
@@ -57,6 +61,7 @@ DAY = f"tab{DOCTYPE_OPEN_DAY}"
 OUTLIER = f"tab{DOCTYPE_OUTLIER}"
 STATE = f"tab{DOCTYPE_STATE}"
 BOOK = f"tab{DOCTYPE_BOOK_MONTH}"
+CANDIDATE = f"tab{DOCTYPE_CANDIDATE}"
 PLE = "Payment Ledger Entry"
 SI, PI = "Sales Invoice", "Purchase Invoice"
 SOURCES = ("ple", "invoice", "unreconcile", "ral")
@@ -64,7 +69,7 @@ SOURCES = ("ple", "invoice", "unreconcile", "ral")
 
 def _wipe(company: str) -> None:
 	frappe.db.rollback()
-	for table in (ITEM, DAY, OUTLIER, BOOK):
+	for table in (ITEM, DAY, OUTLIER, BOOK, CANDIDATE):
 		frappe.db.sql(f"DELETE FROM `{table}` WHERE company = %s", (company,))  # nosemgrep
 	frappe.db.sql(f"DELETE FROM `{STATE}` WHERE name = %s", (company,))  # nosemgrep
 	frappe.db.commit()
@@ -846,6 +851,83 @@ class TestReplay(DeltaBase):
 		with self.assertRaises(lock_mod.LockLost):
 			self.run_delta(target=BUILDING + 1)
 
+	def shadow_replay(self, **select):
+		"""A replay with a `miss` row for a fresh invoice, under the given `select` block of the checkpoint."""
+		checkpoint = {"phase": "replay", "select": {"mode": "shadow", "done": True, **select}}
+		self.building_state(rebuild_checkpoint=checkpoint)
+		invoice = self.invoice()
+		open_selector.record_missing(self.company, BUILDING, [(SI, invoice.name)])
+		frappe.db.commit()
+		return invoice
+
+	def counts(self) -> dict:
+		return open_selector.miss_counts(self.company, BUILDING)
+
+	def test_replay_marks_the_rebuilt_miss_late(self) -> None:
+		invoice = self.shadow_replay()
+		self.run_delta(target=BUILDING)
+		self.assertTrue(self.item_rows(invoice.name, BUILDING))
+		self.assertEqual(self.counts(), {"miss": 0, "late": 1, "deferred": 0})
+
+	def test_replay_marks_nothing_when_the_selector_is_off(self) -> None:
+		for select in ({"effective": "off"}, {"mode": "off"}):
+			with self.subTest(select=select):
+				_wipe(self.company)
+				state.create(self.company)
+				invoice = self.shadow_replay(**select)
+				self.run_delta(target=BUILDING)
+				self.assertTrue(self.item_rows(invoice.name, BUILDING))
+				self.assertEqual(self.counts(), {"miss": 1, "late": 0, "deferred": 0})
+
+	def test_marking_error_never_fails_the_replay(self) -> None:
+		invoice = self.shadow_replay()
+		name = invoice.name
+		with (
+			patch.object(open_selector, "mark_replayed", side_effect=ValueError(f"cannot mark {name}")),
+			patch.object(frappe, "logger") as logger,
+		):
+			outcome = self.run_delta(target=BUILDING)
+		self.assertEqual(outcome.status, "done")
+		self.assertTrue(self.item_rows(invoice.name, BUILDING))
+		logged = " ".join(str(call) for call in logger.mock_calls)
+		self.assertIn("ValueError", logged)
+		self.assertNotIn(name, logged)
+		self.assertEqual(self.counts(), {"miss": 1, "late": 0, "deferred": 0})
+
+	def test_marking_error_is_alerted_and_kept_for_the_verdict(self) -> None:
+		"""M2: the failed marks are no silent warning: an alert (class and errno), and `select.mark_error` in the checkpoint."""
+		invoice = self.shadow_replay()
+		with patch.object(
+			open_selector,
+			"mark_replayed",
+			side_effect=frappe.db.ProgrammingError(1146, f"no table {invoice.name}"),
+		):
+			self.run_delta(target=BUILDING)
+		alerts = [
+			call.args for call in self.queue_alert.call_args_list if call.args[0] == "open_selector_failed"
+		]
+		self.assertEqual(len(alerts), 1)
+		self.assertIn("mark failed class=ProgrammingError errno=1146 phase=mark", alerts[0][2])
+		self.assertNotIn(invoice.name, alerts[0][2])
+		self.assertEqual(self.state().rebuild_checkpoint["select"]["mark_error"], "ProgrammingError")
+		self.assertEqual(
+			build_summary.verdict(self.state().rebuild_checkpoint, self.counts()["miss"]), "failed"
+		)  # the miss row that was not marked `late` is no proof of a miss
+
+	def test_marking_timeout_propagates(self) -> None:
+		self.shadow_replay()
+		with (
+			patch.object(open_selector, "mark_replayed", side_effect=TimeoutError),
+			self.assertRaises(TimeoutError),
+		):
+			self.run_delta(target=BUILDING)
+
+	def test_normal_delta_marks_nothing(self) -> None:
+		invoice = self.shadow_replay()
+		self.run_delta()
+		self.assertTrue(self.item_rows(invoice.name, BUILD))
+		self.assertEqual(self.counts(), {"miss": 1, "late": 0, "deferred": 0})
+
 
 class TestEmptySide(DeltaBase):
 	def empty_payable(self) -> None:
@@ -1014,6 +1096,12 @@ class TestDeadRebuild(DeltaBase):
 class TestBigParty(DeltaBase):
 	"""PERF-M2: a cancelled voucher's party above the cap is left to the reconcile job."""
 
+	def run_in_maintenance(self) -> delta.DeltaOutcome:
+		"""The run itself, not the job entry: the entry is gated and maintenance is the gate."""
+		_fresh()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			return delta.run_delta(self.company)
+
 	def cancelled_party(self):
 		party = self.party()
 		invoice = self.invoice(party)
@@ -1024,7 +1112,7 @@ class TestBigParty(DeltaBase):
 		return invoice
 
 	def test_large_party_is_deferred_not_reconciled(self) -> None:
-		self.cancelled_party()
+		invoice = self.cancelled_party()
 		with (
 			patch.object(delta, "SOURCE3_PARTY_ROWS", 0),
 			patch.object(reconcile, "reconcile_parties", wraps=reconcile.reconcile_parties) as spy,
@@ -1032,9 +1120,48 @@ class TestBigParty(DeltaBase):
 			outcome = self.run_delta()
 		spy.assert_not_called()
 		self.assertEqual((outcome.status, outcome.deferred), ("done", 1))
+		self.assertEqual(outcome.deferred_parties, (("Customer", invoice.customer),))
 		calls = self.enqueued(".job_entries.job_reconcile")
 		self.assertEqual(len(calls), 1)
 		self.assertFalse(calls[0].kwargs["full"])
+
+	def test_deferred_parties_leave_the_reconcile_due_in_maintenance(self) -> None:
+		"""In maintenance `_after_run` queues nothing: the run marks the reconcile as due in its own commit."""
+		self.cancelled_party()
+		stamp = now_datetime().replace(microsecond=0)
+		self.set_state(last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		self.assertEqual(state.reconcile_due(self.state(), now_datetime()), "none")
+		with patch.object(delta, "SOURCE3_PARTY_ROWS", 0):
+			outcome = self.run_in_maintenance()
+		self.assertEqual(outcome.deferred, 1)
+		self.assertEqual(self.enqueued(".job_entries.job_reconcile"), [])  # nothing queued
+		row = self.state()
+		self.assertIsNone(row.last_reconcile_at)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "partial")
+
+	def test_deferred_parties_keep_last_reconcile_at_when_maintenance_is_off(self) -> None:
+		"""Outside maintenance the reconcile is queued: a NULL mark would blank the overview ("preparing")."""
+		self.cancelled_party()
+		stamp = now_datetime().replace(microsecond=0)
+		self.set_state(last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		with patch.object(delta, "SOURCE3_PARTY_ROWS", 0):
+			outcome = self.run_delta()
+		self.assertEqual(outcome.deferred, 1)
+		self.assertEqual(len(self.enqueued(".job_entries.job_reconcile")), 1)
+		row = self.state()
+		self.assertEqual(row.last_reconcile_at, stamp)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
+
+	def test_no_deferred_party_keeps_last_reconcile_at(self) -> None:
+		self.cancelled_party()
+		stamp = now_datetime().replace(microsecond=0)
+		self.set_state(last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		outcome = self.run_in_maintenance()
+		self.assertEqual(outcome.deferred, 0)
+		self.assertEqual(outcome.deferred_parties, ())
+		row = self.state()
+		self.assertEqual(row.last_reconcile_at, stamp)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
 
 	def test_small_party_is_reconciled_in_the_slice(self) -> None:
 		invoice = self.cancelled_party()
@@ -1111,3 +1238,104 @@ def _join(pid: int, read_fd: int) -> dict:
 	if status != 0 or not data:
 		raise RuntimeError(f"the child failed (wait status {status})")
 	return json.loads(data)
+
+
+class TestMaintenance(DeltaBase):
+	"""Maintenance mode is a spent budget: a run ends after its commit and a plain run queues nothing."""
+
+	def run_in_maintenance(self, **kwargs) -> delta.DeltaOutcome:
+		"""The run itself, not the job entry: the entry is gated and maintenance is the gate."""
+		_fresh()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			return delta.run_delta(self.company, **kwargs)
+
+	def test_delta_over_budget_in_maintenance(self) -> None:
+		for _ in range(3):
+			self.invoice()
+		with patch.object(delta, "PAGE_LIMIT", 1):  # work is left; the time budget is not spent
+			outcome = self.run_in_maintenance()
+		self.assertEqual((outcome.status, outcome.slices), ("continue", 1))
+		self.assertIsNotNone(self.state().ple_cursor)  # the slice committed; the work is not lost
+		self.assertEqual(self.enqueue.call_args_list, [])
+
+	def test_off_runs_to_the_end_with_the_same_data(self) -> None:
+		for _ in range(3):
+			self.invoice()
+		with patch.object(delta, "PAGE_LIMIT", 1):
+			_fresh()
+			outcome = delta.run_delta(self.company)
+		self.assertEqual(outcome.status, "done")
+		self.assertGreater(outcome.slices, 1)
+
+	def test_plain_delta_after_run_skipped_in_maintenance(self) -> None:
+		for status, page_limit in (("continue", 1), ("done", delta.PAGE_LIMIT)):
+			with self.subTest(status=status):
+				self.invoice()
+				self.invoice()
+				with (
+					patch.object(delta, "PAGE_LIMIT", page_limit),
+					patch.object(rebuild, "resume_if_dead") as resume,
+					patch.object(delta, "_late_change", return_value=True) as late,
+					patch.object(delta.jobs, "enqueue_reconcile") as reconcile_job,
+					patch.object(delta.jobs, "enqueue_delta") as delta_job,
+				):
+					outcome = self.run_in_maintenance()
+				self.assertEqual(outcome.status, status)
+				for spy in (resume, late, reconcile_job, delta_job):
+					spy.assert_not_called()
+		self.assertEqual(self.enqueue.call_args_list, [])
+
+	def test_plain_delta_after_run_skipped_for_deferred_parties_in_maintenance(self) -> None:
+		with (
+			patch.object(delta, "_with_own_lock", return_value=delta.DeltaOutcome("continue", deferred=1)),
+			patch.object(delta.jobs, "enqueue_reconcile") as reconcile_job,
+			patch.object(delta.jobs, "enqueue_delta") as delta_job,
+		):
+			self.run_in_maintenance()
+		reconcile_job.assert_not_called()
+		delta_job.assert_not_called()
+
+	def test_maintenance_stops_do_not_count_as_continuations(self) -> None:
+		for _ in range(4):
+			self.invoice()
+		with patch.object(delta, "PAGE_LIMIT", 1):
+			for _ in range(3):
+				self.assertEqual(self.run_in_maintenance().status, "continue")
+		self.assertNotIn("delta_over_budget", [call.args[0] for call in self.queue_alert.call_args_list])
+		self.assertEqual(self.state().ple_cursor["conts"], 0)
+
+	def test_busy_lock_queues_no_retry_in_maintenance(self) -> None:
+		with (
+			patch.object(delta, "writer_lock", side_effect=WriterBusy("held")),
+			patch.object(delta.jobs, "enqueue_delta") as delta_job,
+		):
+			self.assertEqual(self.run_in_maintenance().status, "busy")
+		delta_job.assert_not_called()
+
+	def test_maintenance_stop_metrics_line_has_reason(self) -> None:
+		for _ in range(3):
+			self.invoice()
+		line = MagicMock()
+		with (
+			patch.object(delta, "PAGE_LIMIT", 1),
+			patch.object(metrics, "metrics_line", line),
+		):
+			outcome = self.run_in_maintenance()
+		self.assertEqual(outcome.status, "continue")
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "delta")
+		self.assertEqual(fields["reason"], "maintenance")
+
+	def test_deadline_stop_metrics_line_has_no_maintenance_reason(self) -> None:
+		for _ in range(3):
+			self.invoice()
+		line = MagicMock()
+		with (
+			patch.object(delta, "DELTA_SLICE_S", 0),
+			patch.object(delta, "PAGE_LIMIT", 1),
+			patch.object(metrics, "metrics_line", line),
+		):
+			_fresh()
+			outcome = delta.run_delta(self.company)
+		self.assertEqual(outcome.status, "continue")
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "delta")
+		self.assertNotIn("reason", fields)

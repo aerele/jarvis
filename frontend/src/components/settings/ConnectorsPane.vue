@@ -17,7 +17,7 @@
 		     as "you have no connectors" instead of "we couldn't load them". -->
 		<div v-if="loadError" class="flex flex-col items-center gap-3 py-12 text-center">
 			<FeatherIcon name="alert-triangle" class="size-8 text-ink-gray-4" />
-			<span class="text-base text-ink-gray-6">Could not load connectors.</span>
+			<span class="text-base text-ink-gray-6">{{ loadError }}</span>
 			<Button
 				variant="subtle"
 				label="Retry"
@@ -33,10 +33,11 @@
 
 		<ConnectorDirectory
 			v-else-if="activeTab === 'browse'"
-			:catalog="catalog"
+			:catalog="directoryCatalog"
 			:installed-rows="[...shared, ...mine]"
 			@add="openAddDialog"
 			@add-custom="openAddCustomDialog"
+			@open-settings="(section) => store.openSettings(section)"
 		/>
 
 		<div v-else class="flex flex-col gap-7">
@@ -192,7 +193,7 @@ import ConnectorDirectory from "@/components/settings/ConnectorDirectory.vue";
 import ConnectorRow from "@/components/settings/ConnectorRow.vue";
 import { deleteConnector, listConnectors, testConnector, updateConnector } from "@/api";
 import { brand } from "@/branding";
-import { errHtml } from "@/lib/errors";
+import { errHtml, errMessage } from "@/lib/errors";
 import { useShellStore } from "@/stores/shell";
 
 const store = useShellStore();
@@ -200,7 +201,7 @@ const isAdmin = !!window.is_system_manager || !!window.is_jarvis_admin;
 
 const loading = ref(false);
 const loaded = ref(false);
-const loadError = ref(false);
+const loadError = ref("");
 const shared = ref([]);
 const mine = ref([]);
 // The site-wide OAuth callback address (jarvis.chat.connectors_api.oauth_redirect_uri) -
@@ -211,6 +212,20 @@ const redirectUri = ref("");
 // The connector preset catalog (jarvis/connectors/catalog.py) - drives
 // ConnectorDirectory's grid and AddConnectorDialog's per-preset copy.
 const catalog = ref([]);
+// WhatsApp is set up in its own Settings section (number, templates), not as a
+// connector, so its card only opens that section. Admins only, like the section.
+// Meta's own WhatsApp app stays out of the grid: it would be a second WhatsApp.
+const WHATSAPP_CARD = {
+	name: "WhatsApp",
+	key: "whatsapp",
+	category: "communication",
+	description: "Invoices, payment reminders and message templates",
+	settings_section: "whatsapp",
+};
+const directoryCatalog = computed(() => {
+	const apps = catalog.value.filter((entry) => entry.key !== "whatsapp_business");
+	return isAdmin ? [...apps, WHATSAPP_CARD] : apps;
+});
 // Two independent per-row flags — a Test press only ever sets testingRow, a
 // Switch flip only ever sets togglingRow, so neither control's spinner reads
 // the other action's state.
@@ -236,7 +251,7 @@ const filteredMine = computed(() => filterAndSortRows(mine.value));
 async function load({ silent = false } = {}) {
 	if (!silent) {
 		loading.value = true;
-		loadError.value = false;
+		loadError.value = "";
 	}
 	try {
 		const res = await listConnectors();
@@ -246,7 +261,7 @@ async function load({ silent = false } = {}) {
 		catalog.value = res.catalog || [];
 		loaded.value = true;
 	} catch (e) {
-		if (!silent) loadError.value = true;
+		if (!silent) loadError.value = errMessage(e, "Connectors did not load.");
 	} finally {
 		if (!silent) loading.value = false;
 	}
@@ -285,10 +300,30 @@ function onTabChange(tab) {
 	if (tab === "browse") load({ silent: true });
 }
 function openAddDialog(preset) {
+	const scope = isAdmin ? browseScope.value : "Personal";
+	// One row per app and scope (the server refuses a second): open the one already
+	// there, such as a Personal row with saved app details that never signed in.
+	const existing =
+		preset !== "Custom URL" &&
+		((scope === "Personal" ? mine.value : shared.value).find((row) => row.preset === preset) ||
+			installedSharedSignIn(preset));
+	if (existing) {
+		openEdit(existing);
+		return;
+	}
 	editingRow.value = null;
 	addPreset.value = preset;
-	addScope.value = isAdmin ? browseScope.value : "Personal";
+	addScope.value = scope;
 	addOpen.value = true;
+}
+// A plain user with no row of their own signs in on the Shared row an admin
+// installed (its app registered), rather than starting a Personal row that needs
+// their own app. An admin picks Shared or Mine on purpose, so this is not for them.
+function installedSharedSignIn(preset) {
+	if (isAdmin) return null;
+	return shared.value.find(
+		(row) => row.preset === preset && row.auth_method === "OAuth" && !row.needs_static_client
+	);
 }
 function openAddCustomDialog() {
 	openAddDialog("Custom URL");
@@ -321,16 +356,28 @@ async function test(row) {
 		const res = await testConnector(row.name);
 		row.last_test_status = res && res.ok ? "Passed" : "Failed";
 		row.last_test_at = new Date().toISOString();
+		// The provider revoked the sign-in and the server dropped it: show the row
+		// as not connected, as after Disconnect.
+		if (res && res.signed_out) {
+			row.oauth_connected = false;
+			row.signin_missing_scopes = false;
+		}
+		if (res && "signin_missing_scopes" in res) {
+			row.signin_missing_scopes = !!res.signin_missing_scopes;
+		}
 		if (res && res.ok) {
 			const n = (res.tools || []).length;
 			toast.success(`Connected, ${n} ${n === 1 ? "action" : "actions"} found`);
 		} else {
 			toast.error(
-				errHtml({ message: (res && res.error && res.error.message) || "" }, "Test failed.")
+				errHtml(
+					{ message: (res && res.error && res.error.message) || "" },
+					"The connector did not pass the test. Check its address, then test again."
+				)
 			);
 		}
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The connector was not tested."));
 	} finally {
 		testingRow.value = "";
 	}
@@ -345,7 +392,7 @@ async function toggleEnabled(row, value) {
 		toast.success(value ? "Connector enabled" : "Connector disabled");
 	} catch (e) {
 		row.enabled = prev;
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The connector was not updated."));
 	} finally {
 		togglingRow.value = "";
 	}
@@ -362,7 +409,7 @@ function confirmDelete(row) {
 				toast.success("Connector deleted");
 				load();
 			} catch (e) {
-				toast.error(errHtml(e));
+				toast.error(errHtml(e, "The connector was not deleted."));
 			}
 		},
 	});
@@ -402,7 +449,7 @@ onMounted(async () => {
 	applySettingsIntent();
 	if (!oauthReturn) return;
 	if (oauthReturn.error) {
-		toast.error("Sign-in didn't complete. Try again.");
+		toast.error("Connector sign-in did not finish. Open the connector and sign in again.");
 		return;
 	}
 	const row = [...shared.value, ...mine.value].find((r) => r.name === oauthReturn.name);

@@ -46,7 +46,7 @@ from jarvis.payment_calendar.v2 import (
 	states,
 	updating,
 )
-from jarvis.payment_calendar.v2.args import _canonical_json
+from jarvis.payment_calendar.v2.args import Args, _canonical_json
 from jarvis.payment_calendar.v2.money import dec
 
 _OPS = ("get_overview", "get_calendar", "get_list")
@@ -59,6 +59,7 @@ _CACHED_ERRORS = {
 	"ledger_scope": errors.LedgerScoped,
 	"side_forbidden": errors.SideForbidden,
 	"hidden_by_mask": errors.HiddenByMask,
+	"party_sort_masked": errors.PartySortMasked,
 	"invalid_request": errors.InvalidRequest,
 }
 _READ_FIELDS = (
@@ -112,12 +113,17 @@ def fingerprint(user, company, gate) -> str:
 		for side, fields in sorted(gate.masked.items())
 	)
 	return _fingerprint(
-		user, company, tuple(sorted(gate.status.items())), mask_ids, tuple(sorted(gate.voucher_doctypes))
+		user,
+		company,
+		tuple(sorted(gate.status.items())),
+		mask_ids,
+		tuple(sorted(gate.voucher_doctypes)),
+		tuple(sorted(gate.ledger_types)),
 	)
 
 
 @frappe.request_cache
-def _fingerprint(user, company, sides, masked, voucher_doctypes):
+def _fingerprint(user, company, sides, masked, voucher_doctypes, ledger_types):
 	return access.fingerprint_hash(
 		{
 			"format": constants.RESTRICTED_FORMAT,
@@ -126,6 +132,7 @@ def _fingerprint(user, company, sides, masked, voucher_doctypes):
 			"sides": sides,
 			"masked": masked,
 			"voucher_doctypes": voucher_doctypes,
+			"ledger_types": ledger_types,
 			"policy": _permission_data(user, voucher_doctypes),
 			"settings": formats.settings_fp(company),
 		}
@@ -155,6 +162,12 @@ def run(user, company, op, args, key):
 	previous = frappe.session.user
 	timeout = None
 	try:
+		try:
+			args = jobs.from_job_value(Args, args)
+		except (TypeError, ValueError) as exc:
+			jobs.read_job_failed(company, "restricted", failure, exc)
+			frappe.logger("payment_calendar").warning("pcal2_restricted_invalid_job_args")
+			return
 		today = getdate()
 		if not _valid_job_key(company, user, op, args, key, today):
 			return
@@ -168,7 +181,10 @@ def run(user, company, op, args, key):
 
 		def read():
 			gate = pcal_gate.entry(company)
+			fields.update(pcal_gate.ledger_metrics(gate))
 			version = snapshot.build_version(snapshot.stamp(company))
+			if gate.build_version != version:
+				raise errors.TemporarilyUnavailable
 			allowed, reasons = pcal_gate.unrestricted(company, version)
 			if not allowed:
 				fields["route_reasons"] = reasons
@@ -181,7 +197,12 @@ def run(user, company, op, args, key):
 				raise errors.TemporarilyUnavailable
 			try:
 				data, records = _build_result(gate, op, args, today, version)
-			except (errors.SideForbidden, errors.HiddenByMask, errors.InvalidRequest) as exc:
+			except (
+				errors.SideForbidden,
+				errors.HiddenByMask,
+				errors.PartySortMasked,
+				errors.InvalidRequest,
+			) as exc:
 				data, records = {"error": errors.envelope(exc)}, None
 			return {"stamp": stamp, **data}, records
 
@@ -268,15 +289,24 @@ def _sales_scope(user):
 		return SalesPersonScope(frozenset(), frozenset()), partial
 
 
-def visible_rows(company, side, rows, scope):
+def visible_rows(
+	company, side, rows, scope, *, voucher_doctypes, raise_on_failure=False, ledger_types=frozenset()
+):
 	"""Apply voucher, party and Sales Person gates to a company-scoped batch."""
-	visible, partial = _filter_visible(rows, "voucher_type", "voucher_no")
-	visible, party_partial = _filter_visible(visible, "party_type", "party")
+	voucher_types = pcal_gate.VOUCHER_READ_DOCTYPES.union(
+		voucher_doctypes, (row.get("voucher_type") for row in rows)
+	)
+	visible, partial = _filter_visible(
+		rows, "voucher_type", "voucher_no", raise_on_failure=raise_on_failure, ledger_types=ledger_types
+	)
+	visible, party_partial = _filter_visible(
+		visible, "party_type", "party", read_types=voucher_types, raise_on_failure=raise_on_failure
+	)
 	if side == "Receivable" and scope is not None:
 		try:
 			visible = _filter_sales(company, visible, scope)
 		except Exception as exc:
-			_, failed = pcal_gate._gate_failed(exc)
+			_, failed = pcal_gate._gate_failed(exc, raise_on_failure=raise_on_failure)
 			return [], failed
 	return visible, partial or party_partial
 
@@ -309,16 +339,17 @@ def _answer(gate, op, args, today, key):
 					if op == "get_list"
 					else result["data"]
 				)
-				if older:
-					job = _admit(gate, op, args, key, has_older=True)
-					if (op != "get_calendar" or data.get("month") is not None) and (
-						job is None or data["state"] == "ready"
-					):
-						data.update(state="refreshing", job=None)
-				return data
+				if data is not None:
+					if older:
+						job = _admit(gate, op, args, key, has_older=True)
+						if (op != "get_calendar" or data.get("month") is not None) and (
+							job is None or data["state"] == "ready"
+						):
+							data.update(state="refreshing", job=None)
+					return data
 
 	job = _admit(gate, op, args, key)
-	return _pending_payload(gate, op, args, today, job)
+	return _pending_payload(gate, op, args, today, job, stamp[0])
 
 
 def _admit(gate, op, args, key, *, has_older=False):
@@ -464,14 +495,24 @@ def _permission_data(user, voucher_doctypes):
 	}
 
 
-def _filter_visible(rows, type_field, name_field):
+def _filter_visible(
+	rows, type_field, name_field, *, raise_on_failure, read_types=None, ledger_types=frozenset()
+):
 	names_by_type = defaultdict(set)
 	for row in rows:
 		if row.get(type_field) and row.get(name_field):
 			names_by_type[row[type_field]].add(row[name_field])
 	partial = False
+	# Preserve the existing permission-call signature when there is no ledger exemption.
+	ledger_options = {"ledger_types": ledger_types} if ledger_types else {}
 	for doctype, names in names_by_type.items():
-		names_by_type[doctype], failed = pcal_gate.visible(doctype, names)
+		names_by_type[doctype], failed = pcal_gate.visible(
+			doctype,
+			names,
+			need_read=read_types is None or doctype in read_types,
+			raise_on_failure=raise_on_failure,
+			**ledger_options,
+		)
 		partial |= failed
 	return [row for row in rows if row.get(name_field) in names_by_type.get(row.get(type_field), ())], partial
 
@@ -549,11 +590,11 @@ def _company_currency(company):
 	return frappe.db.get_value("Company", company, "default_currency")
 
 
-def _pending_payload(gate, op, args, today, job):
+def _pending_payload(gate, op, args, today, job, build_version):
 	from jarvis.payment_calendar.v2.overview import read_access
 
 	head = payload.header(
-		gate.company, "calculating", access=read_access(gate), today=today, as_of=None, job=job
+		gate.company, "calculating", access=read_access(gate, build_version), today=today, as_of=None, job=job
 	)
 	currency = _company_currency(gate.company)
 	if op == "get_overview":
@@ -636,7 +677,7 @@ class _RestrictedRead:
 
 		self.gate = gate
 		self.snap = snap
-		self.access = read_access(gate)
+		self.access = read_access(gate, snap.build_version)
 		self.candidates = {}
 		self.now = now_datetime()
 		self.currency = _company_currency(gate.company)
@@ -652,7 +693,14 @@ class _RestrictedRead:
 		if failed:
 			self.access[side.lower()]["status"] = "partial"
 			return []
-		visible, partial = visible_rows(self.gate.company, side, rows, scope)
+		visible, partial = visible_rows(
+			self.gate.company,
+			side,
+			rows,
+			scope,
+			voucher_doctypes=self.gate.voucher_doctypes,
+			ledger_types=self.gate.ledger_types,
+		)
 		if partial:
 			self.access[side.lower()]["status"] = "partial"
 		return visible
@@ -791,11 +839,33 @@ class _RestrictedRead:
 				"retry_after_ms": constants.RETRY_AFTER_MS["queued"],
 			}
 			data = _pending_payload(
-				self.gate, "get_list", replace(args, page_size=constants.PAGE_SIZE), self.snap.today, job
+				self.gate,
+				"get_list",
+				replace(args, page_size=constants.PAGE_SIZE),
+				self.snap.today,
+				job,
+				self.snap.build_version,
 			)
 			return {"data": data}, None
 
-		entries, totals = _list_entries(self.list_rows(read), read.day_field, args.kind)
+		entries, totals, party_types = _list_entries(self.list_rows(read), read.day_field, args.kind)
+		hidden, candidates = payload._scope(
+			self.access[args.side], self.candidates, args.side, view=args.view
+		)
+		masks.refuse(args.kind, args.view, read.side, hidden, candidates)
+		doctypes = totals["voucher_types"]
+		sort, order = read.sort(hidden, doctypes)
+		if args.view != "posting" and (args.sort == "party" or sort == "party"):
+			masked = self.access[args.side]["masked"]
+			foreign = masks.masked_foreign_master(read.side, masked)
+			if foreign is not None:
+				if foreign in party_types:
+					if args.sort == "party":
+						raise errors.PartySortMasked
+					sort, order = read.sort(hidden, doctypes, lists._NON_PARTY_SORTS)
+				else:
+					hidden = masks.party_sort_hidden(hidden, masked, foreign)
+					sort, order = read.sort(hidden, doctypes)
 		counts = {}
 		if read.book:
 			counts[args.side] = totals["count"]
@@ -806,12 +876,6 @@ class _RestrictedRead:
 				if self.book_state(other).state != "calculating":
 					counts[other.side] = sum(1 for _ in self.list_rows(lists._ListRead(other, self.snap)))
 
-		hidden, candidates = payload._scope(
-			self.access[args.side], self.candidates, args.side, view=args.view
-		)
-		masks.refuse(args.kind, args.view, read.side, hidden, candidates)
-		doctypes = totals["voucher_types"]
-		sort, order = read.sort(hidden, doctypes)
 		compressed = len(entries) * constants.KEY_RECORD_BYTES > constants.KEY_LIST_MAX_BYTES
 		if compressed:
 			sort, order = read.sort(hidden, doctypes, ("date", "voucher"))
@@ -823,6 +887,7 @@ class _RestrictedRead:
 			"candidates": self.candidates,
 			"counts": counts,
 			"totals": totals,
+			"party_types": sorted(party_types),
 			"sort": sort,
 			"order": order,
 			"list_digest": sha256(records).hexdigest(),
@@ -1047,12 +1112,15 @@ class _ListEntry(NamedTuple):
 def _list_entries(rows, day_field, kind):
 	totals = dict.fromkeys(("net", "grand", "total", "open_company"), Decimal(0))
 	doctypes = set()
+	party_types = set()
 	entries = []
 	for row in rows:
 		for field in totals:
 			if row[field] is not None:
 				totals[field] += dec(row[field])
 		doctypes.add(row.voucher_type)
+		if row.party_type:
+			party_types.add(row.party_type)
 		entries.append(
 			_ListEntry(
 				key_records.row_key(row),
@@ -1064,11 +1132,12 @@ def _list_entries(rows, day_field, kind):
 		)
 	if kind == "adjustments":
 		totals.update(net=None, grand=None)
-	return entries, {
+	stored_totals = {
 		"count": len(entries),
 		**{field: str(value) if value is not None else None for field, value in totals.items()},
 		"voucher_types": sorted(doctypes),
 	}
+	return entries, stored_totals, party_types
 
 
 def _ordered_keys(entries, sort, order):
@@ -1109,6 +1178,22 @@ def _deliver_list(gate, args, today, key, raw, result, stamp, older):
 			raise errors.CursorStale
 		return {**result["data"], "page_size": args.page_size}
 
+	party_types = result.get("party_types")
+	if party_types is None:
+		return None
+
+	access = read_access(gate, stamp[0])
+	if args.view != "posting" and (args.sort == "party" or result["sort"] == "party"):
+		foreign = masks.masked_foreign_master(args.side.capitalize(), access[args.side]["masked"])
+		if foreign is not None:
+			# A delta can change the party types in the filtered list.
+			if older:
+				return None
+			if foreign in party_types:
+				if args.sort == "party":
+					raise errors.PartySortMasked
+				return None
+
 	stored = result["totals"]
 	count = stored["count"]
 	size = args.page_size
@@ -1134,12 +1219,21 @@ def _deliver_list(gate, args, today, key, raw, result, stamp, older):
 			raise errors.TemporarilyUnavailable
 		rows = _find_page_rows(read, selected)
 		scope, failed = _sales_scope(gate.actor) if read.side == "Receivable" else (None, False)
-		rows, partial = visible_rows(gate.company, read.side, rows, scope) if not failed else ([], True)
+		if failed:
+			rows, partial = [], True
+		else:
+			rows, partial = visible_rows(
+				gate.company,
+				read.side,
+				rows,
+				scope,
+				voucher_doctypes=gate.voucher_doctypes,
+				ledger_types=gate.ledger_types,
+			)
 		partial |= len(rows) != len(selected)
 		open_state = snap.open_state
 
 	head = result["head"]
-	access = read_access(gate)
 	for side, entry in access.items():
 		if head["access"][side]["status"] == "partial":
 			entry["status"] = "partial"
