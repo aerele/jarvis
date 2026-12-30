@@ -461,12 +461,15 @@
 							{{ turnErrorHeadline }}
 						</div>
 						<div v-else-if="turnError" class="jvp-turn-err" role="alert">
+							<div
+								v-if="turnErrorDetails.card.side?.label"
+								class="jvp-turn-err-side"
+							>
+								{{ turnErrorDetails.card.side.label }}
+							</div>
 							<div class="jvp-turn-err-h">{{ turnErrorHeadline }}</div>
-							<div v-if="turnErrorDetails.models" class="jvp-turn-err-models">
-								<div v-for="(mod, mdi) in turnErrorDetails.models" :key="mdi">
-									<strong>{{ mod.model }}</strong> {{ mod.reason }}.
-									{{ mod.next }}
-								</div>
+							<div v-if="turnErrorDetails.card.reason" class="jvp-turn-err-hint">
+								{{ turnErrorDetails.card.reason }}
 							</div>
 							<div
 								v-if="turnErrorHint || turnErrorDetails.statusUrl"
@@ -483,9 +486,6 @@
 									<span aria-hidden="true">&#8599;</span></a
 								>
 							</div>
-							<pre v-if="turnErrorShowsRaw" class="jvp-turn-err-raw">{{
-								turnError
-							}}</pre>
 							<div
 								v-if="turnErrorDetails.retryable || reportOpen"
 								class="jvp-turn-err-acts"
@@ -833,7 +833,7 @@
 
 <script setup>
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
-import { turnErrorInfo, showsRawReason } from "../../turn_errors.mjs";
+import { turnErrorInfo } from "../../turn_errors.mjs";
 import { contextLabel } from "./desk_context.mjs";
 import { isDarkNow, watchTheme } from "./desk_theme.mjs";
 import { renderReply } from "./panel_markdown.mjs";
@@ -1021,14 +1021,12 @@ const turnErrorDetails = computed(() => {
 		provider: row?.provider,
 		// An admin is told the fix; a member, who can do it for them.
 		admin: canOnboard,
+		brand: brandName,
 	});
 });
 const turnErrorHeadline = computed(() => turnErrorDetails.value.headline);
 const turnErrorHint = computed(() => turnErrorDetails.value.hint);
 // The raw text shows only when it is the sole reason available.
-const turnErrorShowsRaw = computed(
-	() => !!(turnError.value || "").trim() && showsRawReason(turnErrorDetails.value)
-);
 // Report error: only where Aerele support is the one who can fix the failure, and only for a
 // user who can raise a ticket (boot flag jarvis_can_report_error, see jarvis/boot.py).
 const supportOn = !!window.frappe?.boot?.jarvis_can_report_error;
@@ -2919,6 +2917,11 @@ defineExpose({ load, startNewChat, convId });
 	color: var(--jv-text-2, inherit);
 	opacity: 0.85;
 }
+.jvp-turn-err-side {
+	font-size: 12px;
+	color: var(--jv-text-3, inherit);
+	opacity: 0.8;
+}
 .jvp-turn-err-muted {
 	margin: 6px 0;
 	font-size: 11.5px;
@@ -2935,23 +2938,6 @@ defineExpose({ load, startNewChat, convId });
 	cursor: pointer;
 	text-decoration: underline;
 	text-underline-offset: 2px;
-}
-.jvp-turn-err-models {
-	font-size: 11.5px;
-	line-height: 1.4;
-	color: var(--jv-text-2, inherit);
-	opacity: 0.85;
-}
-.jvp-turn-err-raw {
-	margin: 0;
-	max-height: 160px;
-	overflow: auto;
-	font-size: 11px;
-	line-height: 1.45;
-	white-space: pre-wrap;
-	word-break: break-word;
-	color: var(--jv-text-2, inherit);
-	opacity: 0.85;
 }
 .jvp-turn-err-acts {
 	display: flex;
