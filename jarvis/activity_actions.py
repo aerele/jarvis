@@ -455,6 +455,8 @@ CLASSIFICATION = {
 	"jarvis.chat.triggers_api.set_trigger_enabled": ("LOGGED", "name", "action", "Jarvis Trigger", 0),
 	"jarvis.chat.triggers_api.test_trigger_condition": ("SKIPPED", "read"),
 	"jarvis.chat.triggers_api.update_trigger": ("LOGGED", "name", "action", "Jarvis Trigger", 0),
+	"jarvis.notifications.api.list_notices": ("SKIPPED", "poll"),
+	"jarvis.notifications.api.mark_notices_read": ("SKIPPED", "ui_state"),
 	"jarvis.chat.user_settings_api.admin_get_user_usage_report": ("SKIPPED", "read"),
 	"jarvis.chat.user_settings_api.admin_list_user_usage": ("SKIPPED", "read"),
 	"jarvis.chat.user_settings_api.admin_reset_user_tokens": ("LOGGED", "user", "action", "User", 0),

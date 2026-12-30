@@ -156,6 +156,8 @@ app_include_js = [
 	# Captures uncaught JS on the Desk Jarvis surfaces and exposes
 	# window.jarvisReportError() for caught-and-shown errors (widget / onboarding).
 	"jarvis_error_reporter.bundle.js",
+	# Takes an answered Approval Board notice out of the desk's open bell (#3226).
+	"jarvis_notices.bundle.js",
 ]
 
 # Separate frappe-ui Vue SPA (apps/jarvis/frontend) served at /jarvis. The

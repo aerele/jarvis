@@ -17,7 +17,10 @@ _HOLD = "jarvis_notice_hold"
 
 
 def enabled() -> bool:
-	return bool(cint(frappe.conf.get("jarvis_approval_notices_enabled")))
+	"""On, unless the site config sets ``jarvis_approval_notices_enabled`` to 0. Off means
+	no approval bell at all: there is no older one to fall back to."""
+	value = frappe.conf.get("jarvis_approval_notices_enabled")
+	return value is None or bool(cint(value))
 
 
 def log(title: str, detail: str = "") -> None:
