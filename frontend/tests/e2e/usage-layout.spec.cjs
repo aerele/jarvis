@@ -147,7 +147,8 @@ for (const theme of ["light", "dark"]) {
           {
             provider: "anthropic",
             plan: "Max",
-            accountCountConfigured: 2,
+            accountKey: "anthropic:sub_1",
+            accountName: "accounts.and.finance@a-long-company-name.example.com",
             updatedAt,
             windows: {
               weekly: {
@@ -156,6 +157,15 @@ for (const theme of ["light", "dark"]) {
                 resets_at: new Date(Date.now() + 86400000).toISOString(),
               },
             },
+          },
+          {
+            provider: "openai",
+            accountKey: "openai:sub_2",
+            accountName: "second@example.com",
+            plan: null,
+            updatedAt: null,
+            windows: {},
+            signInExpired: true,
           },
         ],
         refreshing: false,
