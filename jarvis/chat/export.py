@@ -425,7 +425,7 @@ def _markdown(conversation, rows: list) -> str:
 			if row.get("streaming"):
 				parts.append("(" + _("in progress at export time") + ")")
 			if row.get("error"):
-				parts.append(_escape(headline_for(row["error"]) or _("Something went wrong")))
+				parts.append(_escape(headline_for(row["error"]) or _("The reply failed")))
 			if row.get("stopped"):
 				parts.append("(" + _("stopped") + ")")
 		canvas = _json(row.get("canvas"), [])

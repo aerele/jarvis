@@ -33,15 +33,57 @@ export function isInternalCrash(e) {
 	return e instanceof TypeError && INTERNAL_CRASH_MESSAGE.test((e && e.message) || "");
 }
 
-// The sentence shown when the error carries nothing specific. Exported so a
-// caller never has to spell it out to detect it: an earlier pass at #699 gave
-// each site a custom fallback by comparing errMessage()'s RESULT against this
-// literal, which put 6 fresh copies of the string into components - the exact
-// duplication #699 exists to remove, and one that would have failed silently
-// (falling back to the generic sentence) the day the wording changed. Pass the
-// custom sentence in as `fallback` instead.
-export const GENERIC_ERROR_MESSAGE =
-	"Something went wrong. Try again, and check back if it keeps happening.";
+// The sentence shown when there is no error object to read at all. Exported so a
+// caller never has to spell it out to detect it (#699): pass a custom sentence in
+// as `fallback` instead of comparing against this one.
+export const GENERIC_ERROR_MESSAGE = "The server failed and sent no reason. Try again.";
+
+// Why a request failed when the server sent no sentence of its own (#125): the
+// status says it. The caller's `fallback` says WHAT failed; this says WHY and what
+// to do, so no page ends on a bare "Could not save".
+const SERVER_UNREADABLE =
+	"The server sent a reply this page could not read. It is often restarting. Wait a minute, then try again.";
+const SERVER_BUSY = "The server is restarting or busy. Wait a minute, then try again.";
+const SERVER_CRASHED =
+	"The server crashed and sent no reason. Try again. If it fails again, report the problem.";
+const SERVER_REFUSED =
+	"The server refused the request and sent no reason. Reload the page, then try again. If it is refused again, ask your admin.";
+const REFUSAL_CLASS =
+	/Validation|Permission|DoesNotExist|Mandatory|Duplicate|LinkExists|Timestamp/;
+const STATUS_CAUSES = {
+	404: "The server did not find it. Reload the page, then try again.",
+	408: "The server took too long to answer. Try again.",
+	413: "The file or request is too large for the server.",
+	429: "Too many requests in a short time. Wait a minute, then try again.",
+	502: SERVER_BUSY,
+	503: SERVER_BUSY,
+	504: SERVER_BUSY,
+};
+// frappe-ui keeps the status on the response, not on the error it throws.
+function statusOf(e) {
+	return (e && (e.status || (e.response && e.response.status))) || 0;
+}
+export function statusCause(e) {
+	if (isInternalCrash(e)) return SERVER_UNREADABLE;
+	const status = statusOf(e);
+	if (STATUS_CAUSES[status]) return STATUS_CAUSES[status];
+	if (status >= 500) return SERVER_CRASHED;
+	// A 4xx, or a refusal class with the status lost, is the server saying no: not a crash.
+	if (status >= 400 || REFUSAL_CLASS.test((e && e.exc_type) || "")) return SERVER_REFUSED;
+	if (e && e.exc_type) return SERVER_CRASHED;
+	return "";
+}
+// Text an error carries that was never written for a customer: frappe-ui composes
+// `message` from the request URL, the exception class and the traceback head, and a
+// bare status phrase ("Internal Server Error") names nothing.
+const STATUS_PHRASE =
+	/^(internal server error|bad gateway|service unavailable|gateway time-?out|not found|forbidden|unauthorized|bad request|(payload|request entity) too large|too many requests)$/i;
+const INTERNAL_TEXT = /\n|\/api\/(method|resource)\/|^https?:\/\//;
+function ownMessage(e) {
+	const text = e && typeof e.message === "string" ? e.message.trim() : "";
+	return text && !INTERNAL_TEXT.test(text) && !STATUS_PHRASE.test(text) ? text : "";
+}
+const closed = (text) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
 // One sentence on every surface (desktop, dashboard, mobile, Desk widget).
 export const SESSION_EXPIRED_MESSAGE = SESSION_EXPIRED;
@@ -54,7 +96,8 @@ export const SESSION_EXPIRED_MESSAGE = SESSION_EXPIRED;
 export function isSessionExpired(e) {
 	if (!e) return false;
 	if (typeof document === "undefined") return false;
-	const authFailure = e.status === 401 || e.status === 403 || e.exc_type === "PermissionError";
+	const status = statusOf(e);
+	const authFailure = status === 401 || status === 403 || e.exc_type === "PermissionError";
 	return authFailure && !cookieUser();
 }
 
@@ -65,7 +108,8 @@ export function isSessionExpired(e) {
 // transport facts and only wants to quote the server when it actually spoke.
 export function serverSentMessage(e) {
 	const first = e && Array.isArray(e.messages) ? e.messages[0] : "";
-	return typeof first === "string" ? first : "";
+	// frappe-ui fills in "Internal Server Error" itself when the server sent nothing.
+	return typeof first === "string" && !STATUS_PHRASE.test(first.trim()) ? first : "";
 }
 
 // A request that never reached the server (offline, DNS, server down) rejects with the
@@ -90,16 +134,20 @@ export function errMessage(e, fallback = GENERIC_ERROR_MESSAGE) {
 	// "session expired" sentence sends the customer through a re-auth into the
 	// SAME 403 for a reason expiry never caused - a misdiagnosis loop that is
 	// arguably worse than the crash this file was written to fix.
-	const specific = !isInternalCrash(e) && e && ((e.messages && e.messages[0]) || e.message);
+	const crashed = isInternalCrash(e);
+	const specific = messageText((!crashed && (serverSentMessage(e) || ownMessage(e))) || "");
+	if (specific) return specific;
 	// Only once there is nothing specific to show does a 401/403 get named
 	// plainly, since an expired session / logged-out tab / permission change is
 	// still the single most likely cause of an error this formatter otherwise
 	// cannot explain. This outranks `fallback` deliberately: "sign in again" is
 	// an actionable remedy, a caller's "Could not save." is not.
-	if (!specific && e && (e.status === 401 || e.status === 403)) {
-		return SESSION_EXPIRED_MESSAGE;
-	}
-	return (typeof specific === "string" && messageText(specific)) || messageText(fallback);
+	const status = statusOf(e);
+	if (status === 401 || status === 403) return SESSION_EXPIRED_MESSAGE;
+	const what = messageText(fallback);
+	const why = statusCause(e);
+	if (!why) return what;
+	return what && what !== GENERIC_ERROR_MESSAGE ? `${closed(what)} ${why}` : why;
 }
 
 // Frappe HTML-escapes throw() messages before they reach the client, so a backend
@@ -168,6 +216,5 @@ export function errHtml(e, fallback) {
 // One implementation for desktop, Desk, and mobile; Python uses its rule data.
 export {
 	turnErrorInfo,
-	showsRawReason,
 	subscriptionUpstreamFromError,
 } from "../../../jarvis/public/js/turn_errors.mjs";

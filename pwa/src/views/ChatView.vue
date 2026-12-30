@@ -67,7 +67,7 @@ import {
 	stripAgentBlocks,
 	toolStatus,
 } from "../lib/blocks";
-import { spanBetween } from "../lib/time";
+import { settledFailureMs, spanBetween } from "../lib/time";
 import { proposedLabel } from "../lib/cardAge.js";
 import { sortPendingCards } from "../lib/sortPendingCards.js";
 import {
@@ -117,7 +117,8 @@ import DraftReceipt from "../components/DraftReceipt.vue";
 import DraftSheet from "../components/DraftSheet.vue";
 import DecisionSheet from "../components/DecisionSheet.vue";
 import FilePreviewSheet from "../components/FilePreviewSheet.vue";
-import { turnErrorInfo, showsRawReason } from "../../../jarvis/public/js/turn_errors.mjs";
+import { turnErrorInfo } from "../../../jarvis/public/js/turn_errors.mjs";
+import { failureLine } from "../lib/failureLine.js";
 import {
 	cancelCopy,
 	failureCopy,
@@ -774,6 +775,8 @@ function errorNote(m) {
 		provider: m.provider,
 		// An admin is told the fix; a member, who can do it for them.
 		admin: !!globalThis.window?.is_jarvis_admin,
+		brand: agentName,
+		failedAtMs: settledFailureMs(m.modified || m.creation),
 	});
 }
 
@@ -1915,8 +1918,8 @@ function onEvent(p) {
 			sendBusy.value = false;
 			live.value = null;
 			if (!ignored) {
-				const info = turnErrorInfo(p.error, p.code);
-				errorBanner.value = `${info.headline}. ${info.hint}`;
+				const info = turnErrorInfo(p.error, p.code, { brand: agentName });
+				errorBanner.value = failureLine(info);
 			}
 			if (p.message_id)
 				errorMeta.value = { ...errorMeta.value, [p.message_id]: p.code || "" };
@@ -2423,12 +2426,11 @@ onUnmounted(() => {
 						{{ it.err.headline }}
 					</div>
 					<div v-else-if="it.err" class="jv-msg-error">
-						<strong>{{ it.err.headline }}</strong>
-						<div v-if="it.err.models" class="jv-msg-error-models">
-							<div v-for="(mod, mdi) in it.err.models" :key="mdi">
-								<strong>{{ mod.model }}</strong> {{ mod.reason }}. {{ mod.next }}
-							</div>
+						<div v-if="it.err.card.side?.label" class="jv-msg-error-side">
+							{{ it.err.card.side.label }}
 						</div>
+						<strong>{{ it.err.headline }}</strong>
+						<p v-if="it.err.card.reason">{{ it.err.card.reason }}</p>
 						<p>
 							{{ it.err.hint }}
 							<a
@@ -2459,11 +2461,6 @@ onUnmounted(() => {
 						>
 							Report error
 						</button>
-						<pre
-							v-if="showsRawReason(it.err) && it.msg.error"
-							class="jv-msg-error-raw"
-							>{{ it.msg.error }}</pre
-						>
 					</div>
 					<MessageMedia
 						:items="it.msg.canvas"
@@ -2983,6 +2980,10 @@ onUnmounted(() => {
 .jv-msg-error p {
 	margin: 2px 0 0;
 }
+.jv-msg-error-side {
+	font-size: 12px;
+	color: var(--ink5);
+}
 .jv-err-link {
 	font: inherit;
 	color: inherit;
@@ -2992,15 +2993,6 @@ onUnmounted(() => {
 	cursor: pointer;
 	text-decoration: underline;
 	text-underline-offset: 2px;
-}
-.jv-msg-error-models {
-	margin: 4px 0 0;
-}
-.jv-msg-error-raw {
-	margin: 4px 0 0;
-	font: inherit;
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
 }
 .jv-recovering {
 	margin: 8px 0 0;
