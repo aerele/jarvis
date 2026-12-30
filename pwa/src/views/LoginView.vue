@@ -3,6 +3,13 @@ import { ref } from "vue";
 import BrandMark from "../components/BrandMark.vue";
 import { agentName } from "@/branding";
 import { call } from "frappe-ui";
+import {
+	OFFLINE_MESSAGE,
+	isNetworkFailure,
+	messageText,
+	serverSentMessage,
+	statusCause,
+} from "@shared/lib/errors.js";
 
 // The app's own sign-in, inside the PWA's scope.
 //
@@ -44,12 +51,23 @@ async function submit() {
 		// installed app never leaves itself.
 		window.location.href = "/jarvis-mobile";
 	} catch (e) {
-		// Frappe throws AuthenticationError (401) for bad credentials; anything
-		// else is worth showing verbatim rather than flattening to "login failed".
-		const msg = String(e?.message || e || "");
-		error.value = /auth|password|incorrect|invalid login/i.test(msg)
-			? "Those sign-in details aren't right."
-			: msg || "Couldn't sign in. Try again.";
+		// Frappe throws AuthenticationError for bad credentials. errMessage is not used:
+		// with no session yet it reads any 401 as an expired session.
+		const said = serverSentMessage(e);
+		// The class, or the old wording test for a reply that lost its class on the way.
+		const refused =
+			e?.exc_type === "AuthenticationError" ||
+			/auth|password|incorrect|invalid login/i.test(String(e?.message || ""));
+		if (refused) {
+			error.value =
+				"Your email or password was not accepted. Check both, then sign in again. If it still fails, ask your admin if the account is active.";
+		} else if (isNetworkFailure(e)) {
+			error.value = OFFLINE_MESSAGE;
+		} else if (said && said !== "Internal Server Error") {
+			error.value = messageText(said);
+		} else {
+			error.value = `Sign-in did not work. ${statusCause(e) || "Try again."}`;
+		}
 		busy.value = false;
 	}
 }

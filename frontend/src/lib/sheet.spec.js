@@ -657,7 +657,7 @@ describe("sheet helpers", () => {
 			"Some records or answers need attention. Nothing was applied."
 		);
 		expect(said("tampered")).toBe(
-			"This sheet failed an integrity check. Nothing was created."
+			"This sheet could not be checked, so it was refused. Nothing was created."
 		);
 		expect(said("weird", "Server words")).toBe("Server words");
 		expect(said("weird")).toBe("This sheet could not be applied.");

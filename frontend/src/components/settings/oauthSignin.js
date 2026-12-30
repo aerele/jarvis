@@ -79,7 +79,10 @@ export function signIn(target, { label, agentName, onTabClosed } = {}) {
 		// Belt and braces - nothing inside runSignIn should throw past its own
 		// try/catches, but an unhandled rejection here would otherwise leave
 		// the caller's promise pending forever.
-		resolveFn({ status: "error", message: errMessage(e, "Could not sign in.") });
+		resolveFn({
+			status: "error",
+			message: errMessage(e, "Connector sign-in did not finish."),
+		});
 	});
 
 	return promise;
@@ -94,7 +97,10 @@ async function runSignIn(target, w, resolve, onTabClosed, isSettled, setStopPoll
 			// The server's own sentence (e.messages), never frappe-ui's "<method>
 			// <ExceptionClass>" e.message line, which is what a failed create showed.
 			closeTab(w);
-			resolve({ status: "error", message: errMessage(e, "Could not sign in.") });
+			resolve({
+				status: "error",
+				message: errMessage(e, "Connector sign-in did not finish."),
+			});
 			return;
 		}
 	}
@@ -105,7 +111,7 @@ async function runSignIn(target, w, resolve, onTabClosed, isSettled, setStopPoll
 		res = await api.connectOauth(name);
 	} catch (e) {
 		closeTab(w);
-		resolve({ status: "error", message: errMessage(e, "Could not sign in.") });
+		resolve({ status: "error", message: errMessage(e, "Connector sign-in did not finish.") });
 		return;
 	}
 	if (isSettled()) return;
@@ -113,7 +119,8 @@ async function runSignIn(target, w, resolve, onTabClosed, isSettled, setStopPoll
 		closeTab(w);
 		resolve({
 			status: "error",
-			message: (res && res.error && res.error.message) || "Could not sign in.",
+			message:
+				(res && res.error && res.error.message) || "Connector sign-in did not finish.",
 		});
 		return;
 	}
@@ -187,7 +194,7 @@ async function checkSignInStatus(name, startedAt) {
 			done: true,
 			result: {
 				status: "error",
-				message: (s.error && s.error.message) || "Could not sign in.",
+				message: (s.error && s.error.message) || "Connector sign-in did not finish.",
 			},
 		};
 	}

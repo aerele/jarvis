@@ -73,5 +73,5 @@ export function nextRunCell({
 // judged from the macro's owner. The server refuses the save either way.
 export function cannotScheduleReason(user) {
 	if (user !== "Administrator") return "";
-	return "Scheduled macros cannot run as Administrator. Sign in as a named user to schedule a macro.";
+	return "Administrator is a built-in account that cannot run scheduled macros. Sign in as a named user to schedule this one.";
 }

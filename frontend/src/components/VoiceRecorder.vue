@@ -106,7 +106,14 @@ const clock = computed(() => {
 async function begin() {
 	await rec.start();
 	if (rec.state === "error") {
-		toast.error(escapeHtml(micErrorCopy(rec.error, "Couldn't start the microphone.")));
+		toast.error(
+			escapeHtml(
+				micErrorCopy(
+					rec.error,
+					"Recording did not start. Check that no other app is using the microphone, then try again."
+				)
+			)
+		);
 		return;
 	}
 	if (rec.state === "recording") phase.value = "recording";
@@ -133,7 +140,7 @@ async function transcribe(r) {
 		// note kind as Voice (Personalise composer); older handlers that take
 		// only (text) simply ignore it.
 		if (text) emit("transcript", text, r.durationS || 0);
-		else toast.error("Nothing was transcribed - try again closer to the microphone.");
+		else toast.error("No speech was heard. Move closer to the microphone, then record again.");
 	} catch (e) {
 		toast.error(escapeHtml(actionErrorCopy("Couldn't transcribe that recording", e)));
 	} finally {

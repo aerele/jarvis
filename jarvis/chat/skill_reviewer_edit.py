@@ -51,7 +51,10 @@ def require_editor(doc, action: str = "edit") -> str:
 	from jarvis.tools import _write_risk
 
 	if not is_skill_reviewer(me):
-		frappe.throw(_("You can only {0} your own skills.").format(action), frappe.PermissionError)
+		frappe.throw(
+			_("This skill belongs to someone else. Only the skill owner can {0} it.").format(action),
+			frappe.PermissionError,
+		)
 	# The reviewer set who also have Jarvis access (D8); share_custom_skill has no gate of its own.
 	require_jarvis_access()
 	refuse_in_tool_dispatch()
