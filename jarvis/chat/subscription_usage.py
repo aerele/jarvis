@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timezone
 from itertools import groupby
 
+from jarvis import subscription_health
 from jarvis.chat.provider_capabilities import canonical_provider
 from jarvis.chat.usage_limits_cache import (
 	cache_get,
@@ -69,6 +70,7 @@ def read_plan_usage(user: str, *, retry: bool = False) -> dict:
 					k: {**w, "remaining_pct": round(100 - w["used_pct"], 1)} for k, w in windows.items()
 				},
 				"updatedAt": iso_utc(row["read_at"]) if windows else None,
+				"signInExpired": account["expired"],
 			}
 		)
 	return out
@@ -77,6 +79,7 @@ def read_plan_usage(user: str, *, retry: bool = False) -> dict:
 def refresh_plan_usage() -> None:
 	"""Background job: ask for the limits and store the reading."""
 	settings, key = settings_and_key(READING)
+	old = cache_get(key) or {}
 	accounts, fresh, failed = [], {}, False
 	try:
 		accounts = _connected_accounts(settings)
@@ -87,8 +90,10 @@ def refresh_plan_usage() -> None:
 	except Exception:
 		failed = True  # also a saved sign-in that cannot be read
 		log_failure(READING, "Subscription plan limits could not be read")
+		# The key is of this connection, so the accounts of its last reading are still right.
+		accounts = old.get("accounts") or accounts
 
-	old = (cache_get(key) or {}).get("rows", {})
+	old_rows = old.get("rows", {})
 	now = time.time()
 	rows, due_at = {}, now + (FAILED_TTL_S if failed else CACHE_TTL_S)
 	for account in accounts:
@@ -96,11 +101,12 @@ def refresh_plan_usage() -> None:
 		live = _live_windows(row, now)
 		if live:
 			rows[account["key"]] = {**row, "windows": live, "read_at": now}
-		else:
-			failed = True
-			if account["key"] in old:  # what is left of the last good read
-				rows[account["key"]] = old[account["key"]]
-		if not live or len(live) < len(row["windows"]):
+		elif account["key"] in old_rows:  # what is left of the last good read
+			rows[account["key"]] = old_rows[account["key"]]
+		# Asking again soon does not help an expired sign-in: a new one starts a new reading.
+		unread = not live and not account["expired"]
+		failed = failed or unread
+		if unread or len(live) < len(row["windows"]):
 			due_at = min(due_at, now + FAILED_TTL_S)
 		# A window that resets is read again right away.
 		resets = [_timestamp(w["resets_at"]) for w in live.values() if w["resets_at"]]
@@ -129,16 +135,20 @@ def _direct_provider(settings) -> str | None:
 
 
 def _connected_accounts(settings) -> list[dict]:
-	"""``{"key", "provider", "name", "refs"}`` of each signed-in account. Decrypts the sign-ins,
-	so only the job calls it. An account connected again for another model has a second
-	``account_ref``: the provider's own account id and email tell that it is the same one."""
+	"""``{"key", "provider", "name", "refs", "expired"}`` of each connected account. Decrypts the
+	sign-ins, so only the job calls it. A ChatGPT account connected again for another model has a
+	second ``account_ref``: its account id and email tell that it is the same one. The other
+	providers give no account id, so there it is listed twice."""
 	from jarvis.jarvis.pool_serialize import _model_accounts, _safe_json_loads
 
+	health = subscription_health.current_health()
+	expired = {ref.lower() for ref, entry in health.items() if entry.get("state") == "expired"}
 	models = settings.get("models") or []
 	if not models:
 		provider = _direct_provider(settings)
 		name = settings.llm_oauth_account_email or ""
-		return [{"key": provider, "provider": provider, "name": name, "refs": []}] if provider else []
+		direct = {"key": provider, "provider": provider, "name": name, "refs": []}
+		return [{**direct, "expired": f"direct:{provider}" in expired}] if provider else []
 	found: dict[tuple, dict] = {}
 	for m in models:
 		if not m.enabled or m.credential_type != "subscription":
@@ -161,6 +171,8 @@ def _connected_accounts(settings) -> list[dict]:
 				},
 			)
 			row["refs"].append(ref)
+	for row in found.values():
+		row["expired"] = expired.issuperset(row["refs"])
 	return sorted(found.values(), key=lambda a: PLAN_LIMIT_PROVIDERS.index(a["provider"]))
 
 
@@ -181,7 +193,8 @@ def _match(accounts: list[dict], answer: dict[str, dict]) -> tuple[list[dict], d
 		if row and not row["accounts"] and len(of_provider) > 1:
 			# An agent before contract 1.75 reads one of them and does not say which.
 			name = f"1 of {len(of_provider)} accounts"
-			of_provider = [{"key": provider, "provider": provider, "name": name, "refs": []}]
+			one = {"key": provider, "provider": provider, "name": name, "refs": [], "expired": False}
+			of_provider = [one]
 		for account in of_provider:
 			shown.append(account)
 			by_ref = row["accounts"] if row else {}

@@ -3919,10 +3919,10 @@ def get_usage_dashboard(period: str = "30d", scope: str = "me") -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def get_subscription_usage(retry: bool = False) -> dict:
-	"""Plan limits (5-hour and weekly) of the workspace's Claude / ChatGPT subscriptions,
+	"""Plan limits (5-hour and weekly) of each chat subscription account of the workspace,
 	from the cache. ``refreshing`` is true while a job reads newer ones: ask again shortly.
 	``retry`` is the user's own Retry after a failure. Members get an empty list with
-	``authorized: False``: the plan belongs to the workspace, so only admins see it."""
+	``authorized: False``: the accounts belong to the workspace, so only admins see them."""
 	require_jarvis_access()
 	from jarvis.chat.subscription_usage import read_plan_usage
 

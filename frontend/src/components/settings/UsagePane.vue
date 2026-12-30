@@ -155,11 +155,12 @@
 				<UsagePlans
 					v-if="activeSection === 'subscription' && planLimits.length"
 					:limits="planLimits"
+					@sign-in="shell.openSettings('aimodels')"
 				/>
 				<UsageUnavailable
 					v-else-if="activeSection === 'subscription' && planLimitsState === 'failed'"
 					title="Plan limits are not available"
-					description="We could not read them from your provider just now."
+					description="We could not read them from your provider. Some plans do not share them."
 					data-testid="plan-limits-error"
 					@retry="loadPlanLimits({ retry: true })"
 				/>
@@ -620,13 +621,14 @@ function stripExpiredPlanWindows(providers, nowMs = Date.now()) {
 		}
 		out.push({ ...p, windows: validWindows });
 	}
-	// An account without limits is listed next to the others, never on its own.
-	return out.some(hasWindows) ? out : [];
+	// With nothing to say about any account, the pane shows one message with Retry instead.
+	return out.some(hasNews) ? out : [];
 }
 
-const hasWindows = (p) => Object.keys(p.windows).length > 0;
+// Its limits, or why it has none.
+const hasNews = (p) => Object.keys(p.windows).length > 0 || !!p.signInExpired;
 
-// Shown in place of the bars when a plan is connected but none of its accounts has any.
+// Shown in place of the list when a plan is connected but there is nothing to list.
 const planLimitsState = computed(() => {
 	const connected = (dashboard.value?.subscriptionProviders || []).some((p) =>
 		["anthropic", "openai", "moonshot", "xai"].includes(normalizeProviderKey(p))
@@ -709,7 +711,7 @@ async function loadPlanLimits({ clearExisting = false, isReread = false, retry =
 		const rows = stripExpiredPlanWindows(Array.isArray(res?.providers) ? res.providers : []);
 		const askAgain = !!res?.refreshing && planLimitsReread.again();
 		planLimits.value = askAgain
-			? withRowsOnScreen(rows.filter(hasWindows), planLimits.value, (p) => p.accountKey)
+			? withRowsOnScreen(rows.filter(hasNews), planLimits.value, (p) => p.accountKey)
 			: rows;
 		planLimitsSettled.value = !askAgain;
 		planLimitsConfigVersion = reqConfigVersion;

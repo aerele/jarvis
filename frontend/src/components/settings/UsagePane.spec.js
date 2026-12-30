@@ -2185,7 +2185,40 @@ describe("Limits of each subscription account", () => {
 		const [one, two, three] = texts(await mountAs({ isSM: true }));
 		expect(one).toMatch(/one@example\.com.*Limit reached/);
 		expect(two).toMatch(/two@example\.com.*93% remaining/);
-		expect(three).toMatch(/three@example\.com.*Limits are not available just now/);
+		expect(three).toMatch(/three@example\.com.*Limits are not available for this account/);
+	});
+
+	it("says a sign-in has expired, and opens AI models to sign in again", async () => {
+		shellStore.current.openSettings = vi.fn();
+		// Also when it is the only account: Retry would not help.
+		api.getSubscriptionUsage.mockResolvedValue({
+			providers: [{ ...account("one", null), signInExpired: true }],
+		});
+		const w = await mountAs({ isSM: true });
+		expect(texts(w)[0]).toContain("This sign-in has expired");
+		expect(texts(w)[0]).not.toContain("not available");
+		expect(w.find('[data-testid="plan-limits-error"]').exists()).toBe(false);
+		await w.get('[aria-label="Sign in again to OpenAI one@example.com"]').trigger("click");
+		expect(shellStore.current.openSettings).toHaveBeenCalledWith("aimodels");
+	});
+
+	it("keeps an account whose only limit has reset since it was read", async () => {
+		const two = account("two", 7);
+		two.windows.weekly.resets_at = "2020-01-01T00:00:00Z";
+		api.getSubscriptionUsage.mockResolvedValue({ providers: [account("one", 40), two] });
+		const rows = texts(await mountAs({ isSM: true }));
+		expect(rows).toHaveLength(2);
+		expect(rows[1]).toContain("Limits are not available for this account");
+	});
+
+	it("says once when all limits were read, if that was at one time", async () => {
+		api.getSubscriptionUsage.mockResolvedValue({
+			providers: [account("one", 40), account("two", 7), account("three", null)],
+		});
+		const w = await mountAs({ isSM: true });
+		const times = w.findAll('time[datetime="2026-12-29T10:00:00Z"]');
+		expect(times).toHaveLength(1);
+		expect(times[0].element.closest("li")).toBeNull();
 	});
 
 	it("offers Retry when no account could be read", async () => {
