@@ -1199,10 +1199,12 @@ def _pending_action_cards(messages: list, *, owner: str, conversation: str) -> s
 	A transcript row can outlive its Pending Action, its full close-fence map, or
 	the bounded migration cleanup. Treat the action table as authority: any known
 	durable token that is not a current chat ``Pending`` action for this owner and
-	conversation becomes a terminal no-action response. Return *all* durable
+	conversation becomes a terminal no-action response, except one the user approved
+	(``_is_approved``): it stays pending, without a card. Return *all* durable
 	tokens, including unsafe ones, so the legacy path cannot re-enable one.
 	"""
 	from jarvis.chat.agent_closure import PENDING_ACTION_FENCE_FIELD, pending_action_fences_ready
+	from jarvis.chat.live_draft import _card_of
 	from jarvis.chat.pending_confirm import _epoch, pending_action_is_safe_to_render
 
 	pending = [m for m in messages if m.get("tool_status") == "pending" and m.get("tool_call_id")]
@@ -1247,8 +1249,28 @@ def _pending_action_cards(messages: list, *, owner: str, conversation: str) -> s
 			message["created_at"] = _epoch(row.creation)
 			message["pending_card_safe"] = True
 			continue
+		if _is_approved(row, owner=owner, conversation=conversation):
+			# No Confirm, and not "cancelled" either: the user would send it a second time.
+			# A draft card says so, or an older typed draft would offer Create again.
+			if isinstance((_card_of(row.card) or {}).get("draft"), dict):
+				message["draft_card"] = True
+			message["pending_card"] = None
+			message["pending_card_safe"] = False
+			continue
 		_redact_unsafe_pending_card(message)
 	return set(cards)
+
+
+def _is_approved(row, *, owner: str, conversation: str) -> bool:
+	"""It runs, or it ran and its receipt is not written yet (settle replaces the row)."""
+	from jarvis.chat.pending_actions._store import APPROVED
+
+	return (
+		row.kind == "chat"
+		and row.status in APPROVED
+		and row.owner_user == owner
+		and row.conversation == conversation
+	)
 
 
 def _redact_unsafe_pending_card(row) -> None:
@@ -1290,7 +1312,8 @@ def _fence_legacy_pending_cards(
 
 
 def _stamp_draft_cards(rows: list) -> None:
-	"""``draft_card`` on tool rows: true only for a Pending row whose card carries a ``draft``.
+	"""``draft_card`` on tool rows: true only for a Pending row whose card carries a ``draft``,
+	or for one the user approved whose receipt is not written yet (``_pending_action_cards``).
 
 	With the draft cards feature on, every tool row gets the boolean. With the site flag off,
 	only a row that IS a pending draft card gets it (true: a draft card parked while the flag
@@ -1307,7 +1330,7 @@ def _stamp_draft_cards(rows: list) -> None:
 	for row in rows:
 		if row.get("role") != "tool":
 			continue
-		is_draft = draft_card.is_pending_draft_row(row)
+		is_draft = bool(row.get("draft_card")) or draft_card.is_pending_draft_row(row)
 		if on or is_draft:
 			row["draft_card"] = is_draft
 		if on:

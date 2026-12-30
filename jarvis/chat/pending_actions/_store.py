@@ -28,6 +28,8 @@ EXECUTED, FAILED, DISCARDED, CANCELLED, SUPERSEDED = (
 	"Superseded",
 )
 TERMINAL = (EXECUTED, FAILED, DISCARDED, CANCELLED, SUPERSEDED)
+# The user approved it: it runs, or it ran and its receipt may not be written yet.
+APPROVED = (EXECUTING, EXECUTED, FAILED)
 
 # Fixed bench text per reason code; the row never carries free text (§4.1).
 REASON_TEXT = {

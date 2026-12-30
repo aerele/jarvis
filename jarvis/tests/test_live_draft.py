@@ -793,6 +793,17 @@ class TestParkedToolDraft(PendingActionTestMixin, FrappeTestCase):
 		self.assertTrue(live_draft.has_pending_draft(conv))
 		self.assertFalse(live_draft.has_pending_draft(other))
 
+	def test_an_approved_card_keeps_the_typed_draft_away_until_its_receipt(self):
+		"""Its row is still pending while it runs. A typed draft that went live then could be
+		created a second time."""
+		conv = self.make_conv()
+		_insert(conv, 1, "assistant", _TODO)
+		token = self._park_row(conv, 2)
+		for status in ("Executing", "Executed", "Failed"):
+			with self.subTest(status):
+				self.set_col(token, status=status)
+				self.assertIsNone(live_draft.find(conv))
+
 	def test_a_decided_card_is_not_a_draft_card(self):
 		"""A confirmed or discarded card is no longer Pending, so its row must read
 		``draft_card`` false: otherwise the old typed draft could never be live again after a
