@@ -22,6 +22,7 @@ from frappe.query_builder import Order
 from jarvis._responses import err
 from jarvis.chat.pending_actions._store import filebox_migrated
 from jarvis.chat.safe_text import plain_line
+from jarvis.notifications import trigger as notices
 
 SKILL = "Jarvis Custom Skill"
 CONV = "Jarvis Conversation"
@@ -306,15 +307,17 @@ def _record(conversation: str, row) -> str | None:
 	conflict = not conv.filebox_skill_choice and bool(
 		pin and pin["creates"] and new["creates"] and new["creates"] != pin["creates"]
 	)
-	filed = _file_conflict(conversation, pin, new) if conflict else None
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before notify
-	# Off a sheet and still Pending (a stopped run dismisses it): on the board.
-	if (
-		filed
-		and not _link(conversation, filed[1])
-		and frappe.db.get_value(AR, filed[1], "status") == "Pending"
-	):
-		_notify(conv.owner, conversation, *filed)
+	# The question is committed before it joins a sheet: notify only its final shape.
+	with notices.hold():
+		filed = _file_conflict(conversation, pin, new) if conflict else None
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before notify
+		# Off a sheet and still Pending (a stopped run dismisses it): on the board.
+		if (
+			filed
+			and not _link(conversation, filed[1])
+			and frappe.db.get_value(AR, filed[1], "status") == "Pending"
+		):
+			_notify(conv.owner, conversation, *filed)
 	if conflict:
 		return _CONFLICT_NOTE.format(new=_safe(new["creates"], 140), pin=_safe(pin["creates"], 140))
 	return None

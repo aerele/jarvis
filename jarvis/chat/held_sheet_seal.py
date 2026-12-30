@@ -28,6 +28,7 @@ from jarvis.chat.pending_actions._store import (
 	rowcount,
 	seal_sheet,
 )
+from jarvis.notifications import trigger as notices
 
 PA = "Jarvis Pending Action"
 TURN = "Jarvis Chat Turn"
@@ -158,6 +159,7 @@ def _seal_locked(sheet) -> str | None:
 	line = counts_line(sheet.sheet_counts, sheet.question_count)
 	title = held_writes._clean_title(f"{sheet.summary} ({line})" if line else sheet.summary)
 	held_writes._notify(sheet.owner_user, sheet.conversation, title, sheet.name)
+	notices.action_changed(sheet.name)
 	return sheet.name
 
 

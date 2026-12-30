@@ -13,6 +13,7 @@ from frappe.utils import cint, get_datetime
 from jarvis.chat import txn
 from jarvis.chat.api import _get_owned_conversation
 from jarvis.chat.personalise_api import _single_bool
+from jarvis.notifications import trigger as notices
 from jarvis.permissions import (
 	JARVIS_ACCESS_ROLES,
 	require_jarvis_access,
@@ -163,6 +164,8 @@ def _after_change(
 ) -> None:
 	actor = frappe.session.user
 	_invalidate_change(conversation)
+	for user in removed:
+		notices.user_changed(user)
 
 	def committed():
 		from jarvis.chat.events import publish_to_user
