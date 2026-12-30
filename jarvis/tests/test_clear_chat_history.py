@@ -13,6 +13,7 @@ site-wide admission shard or anyone's real history.
 
 from __future__ import annotations
 
+import os
 import threading
 from unittest.mock import patch
 
@@ -451,6 +452,99 @@ class TestWhichChatsAreKept(_ChatsTestCase):
 			frappe.set_user("Administrator")
 			_cleanup_conversations(BYSTANDER)
 			frappe.set_user(TEST_USER)
+
+
+class TestUploadsGoWithTheirChat(_ChatsTestCase):
+	"""A file sent in a chat is deleted with the chat. The upload itself is attached to
+	nothing, so the send attaches the sender's own upload to the chat, and deleting a chat
+	deletes the Files attached to it."""
+
+	def _upload(self, content: str | None = None):
+		"""What ``/api/method/upload_file`` leaves behind for the session user: a private
+		File attached to nothing."""
+		content = content or f"passport scan {frappe.generate_hash(length=12)}"
+		doc = frappe.get_doc(
+			{"doctype": "File", "file_name": "scan.txt", "is_private": 1, "content": content}
+		).insert()
+		frappe.db.commit()
+		self.addCleanup(self._drop_file, doc.name)
+		return doc
+
+	@staticmethod
+	def _drop_file(name) -> None:
+		frappe.delete_doc("File", name, ignore_permissions=True, force=True, ignore_missing=True)
+		frappe.db.commit()
+
+	def _send(self, conv, *attachments) -> None:
+		with patch.object(chat_api, "_dispatch_turn", side_effect=lambda *a, **k: None):
+			sent = chat_api.send_message(
+				conversation=conv, message="see the attached", attachments=frappe.as_json(attachments)
+			)
+		self.assertTrue(sent["ok"], sent)
+		# The reply is over: a chat that is waiting for one is kept.
+		frappe.db.set_value(TURN, {"conversation": conv}, "state", "done", update_modified=False)
+		frappe.db.commit()
+
+	def _attached_to(self, file) -> tuple:
+		return frappe.db.get_value("File", file, ["attached_to_doctype", "attached_to_name"])
+
+	def test_an_upload_is_deleted_from_the_site_with_its_chat(self):
+		# The browser names the File; the Desk panel and the phone app send its url only.
+		for client, names_the_file in (("browser", True), ("desk panel", False)):
+			with self.subTest(client=client):
+				upload = self._upload()
+				on_disk = upload.get_full_path()
+				conv = self._mk_conv()
+				attachment = {"file_url": upload.file_url, "file_name": upload.file_name}
+				if names_the_file:
+					attachment["file_id"] = upload.name
+				self._send(conv, attachment)
+				self.assertEqual(self._attached_to(upload.name), (CONV, conv))
+				self.assertEqual(chat_api.clear_chat_history(), _result(deleted=1))
+				self.assertFalse(frappe.db.exists("File", upload.name))
+				self.assertFalse(os.path.exists(on_disk), "the bytes are still on the site")
+
+	def test_a_file_that_is_not_the_senders_bare_upload_stays_where_it_is(self):
+		frappe.set_user("Administrator")
+		ensure_user(BYSTANDER)
+		frappe.set_user(BYSTANDER)
+		theirs = self._upload()
+		frappe.set_user(TEST_USER)
+		on_a_record = self._upload()
+		frappe.db.set_value(
+			"File", on_a_record.name, {"attached_to_doctype": "User", "attached_to_name": TEST_USER}
+		)
+		frappe.db.commit()
+		conv = self._mk_conv()
+		self._send(
+			conv,
+			{"file_id": theirs.name, "file_url": theirs.file_url},
+			{"file_url": theirs.file_url},
+			{"file_id": on_a_record.name, "file_url": on_a_record.file_url},
+			{"file_url": on_a_record.file_url},
+		)
+		self.assertEqual(self._attached_to(theirs.name), (None, None))
+		self.assertEqual(self._attached_to(on_a_record.name), ("User", TEST_USER))
+		self.assertEqual(chat_api.clear_chat_history(), _result(deleted=1))
+		self.assertTrue(frappe.db.exists("File", theirs.name))
+		self.assertTrue(frappe.db.exists("File", on_a_record.name))
+
+	def test_by_url_the_newest_of_two_identical_uploads_is_the_one_taken(self):
+		content = f"the same scan twice {frappe.generate_hash(length=12)}"
+		earlier, sent = self._upload(content), self._upload(content)
+		self.assertEqual(earlier.file_url, sent.file_url)
+		frappe.db.set_value(
+			"File",
+			earlier.name,
+			"creation",
+			frappe.utils.add_to_date(None, minutes=-5),
+			update_modified=False,
+		)
+		frappe.db.commit()
+		conv = self._mk_conv()
+		self._send(conv, {"file_url": sent.file_url})
+		self.assertEqual(self._attached_to(sent.name), (CONV, conv))
+		self.assertEqual(self._attached_to(earlier.name), (None, None))
 
 
 class TestCycleCountHistoryRetention(_ChatsTestCase):

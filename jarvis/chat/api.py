@@ -113,6 +113,46 @@ def _att_canvas_item(att: dict) -> dict:
 	}
 
 
+def _keep_uploads_with_chat(conversation: str, owner: str, atts: list[dict]) -> None:
+	"""Attach the chat owner's own bare uploads to the chat, so that deleting the chat
+	deletes them: ``frappe.delete_doc`` removes the Files attached to a record, and a File
+	attached to nothing outlives every chat that showed it.
+
+	Only a private File the owner uploaded and that is attached to nothing is taken
+	(``filebox._refuse_foreign_attachment``'s rule): a File on a note or another record
+	stays where it is. Attaching gives nobody new access: besides the File's owner, core
+	asks the chat for read, and ``has_conversation_permission`` gives that to its owner only.
+
+	The Desk panel and the phone app send no ``file_id``. Their File is found by
+	``file_url``, newest bare one first: an identical re-upload shares the url, and the
+	upload that preceded this send is the newest."""
+	ids = {a["file_id"] for a in atts if a.get("file_id") and isinstance(a["file_id"], str)}
+	urls = {a["file_url"] for a in atts if not a.get("file_id") and isinstance(a["file_url"], str)}
+	bare = {"owner": owner, "is_private": 1, "is_folder": 0, "attached_to_name": ["is", "not set"]}
+	names: set[str] = set()
+	# get_all, both reads: the filter already limits them to the chat owner's own Files,
+	# and a row that a list permission rule hid would stay bare and outlive the chat.
+	if ids:
+		names.update(frappe.get_all("File", filters={**bare, "name": ["in", sorted(ids)]}, pluck="name"))
+	if urls:
+		newest: dict[str, str] = {}
+		for row in frappe.get_all(
+			"File",
+			filters={**bare, "file_url": ["in", sorted(urls)]},
+			fields=["name", "file_url"],
+			order_by="creation desc",
+		):
+			newest.setdefault(row.file_url, row.name)
+		names.update(newest.values())
+	for name in sorted(names):
+		frappe.db.set_value(
+			"File",
+			name,
+			{"attached_to_doctype": CONV, "attached_to_name": conversation},
+			update_modified=False,
+		)
+
+
 # Wall-clock budget for the RQ worker that runs one agent turn.
 #
 # Covers worst case end-to-end: pair (<=90s admin round-trip) +
@@ -2986,6 +3026,9 @@ def send_message(
 	if _delegated:
 		msg_doc.flags.ignore_permissions = True
 	msg_doc.insert()
+	if atts:
+		# Same transaction as the message: a send that rolls back leaves the upload bare.
+		_keep_uploads_with_chat(conversation, conv_doc.owner, atts)
 
 	# session_key creation moved to the worker (turn_handler.handle_chat_send)
 	# so the browser-awaited POST never pays a WS connect + handshake. The
