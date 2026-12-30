@@ -33,6 +33,7 @@ def validate_can_send(user: str, model: str | None = None) -> tuple[bool, str | 
 	# A restored copy of another site never reaches the tenant's agent: refuse before
 	# anything is persisted or enqueued (else the worker retries a connect that cannot succeed).
 	if _site_is_copy():
+		_note_copy_refusal(user)
 		return False, "site_is_copy"
 	# Aggregate all-time cap is the OUTER gate — checked first (fleet spec §7).
 	if _over_total_limit(user):
@@ -68,6 +69,22 @@ def _site_is_copy() -> bool:
 		return bool(site_pin.status()["blocked"])
 	except Exception:
 		return False
+
+
+def _note_copy_refusal(user: str) -> None:
+	"""One activity row per user per day: this check refuses the send before the connect
+	that logs the block (``site_pin.assert_not_copy``) can run. Never raises."""
+	try:
+		from jarvis._cache_latch import claim_once
+		from jarvis.chat import site_pin
+
+		latch = f"jarvis:site_copy_refused:{user}"
+		if claim_once(latch, 24 * 3600) and not site_pin.log_refusal(
+			"Message refused: this site is a copy", "site_is_copy", actor=user
+		):
+			frappe.cache().delete_value(latch)  # nothing was written: the next message tries again
+	except Exception:
+		frappe.logger("jarvis.policy").warning("could not log a site-copy refusal", exc_info=True)
 
 
 def _release_update_required() -> bool:
