@@ -34,6 +34,7 @@ MAX_ATTEMPTS = 5
 RETRY_EVERY_S = 50  # a little less than the minute between two runs of the cron
 _MAX_ROWS = 200
 _TEXT_ONLY = "Jarvis can only read text messages from WhatsApp for now. Send it again as text."
+_NO_EDITS = "Jarvis does not read changes to a WhatsApp message. Send the change as a new message."
 
 
 def queue_waiting() -> None:
@@ -144,17 +145,16 @@ def _asked_at(request: list, wanted: list[str]):
 def _handle(number: str, user: str, request: list) -> None:
 	texts = [r for r in request if r.message_type == "text"]
 	others = [r for r in request if r.message_type != "text"]
-	if frappe.cache().get_value(_rest_key(request)):
+	if frappe.cache().get_value(_rest_key(request), expires=True):
 		return  # it failed a moment ago, and only other people's messages brought us here
 	if _over_limit(user):
-		_ignore(request)
-		return _tell_over_limit(user)
+		return _refuse_over_limit(number, user, request)
 	conversation, reason = _start(user, texts, _open_chat(number, user, texts))
 	if conversation:
 		if others:
 			_text_only(conversation, others)
 	elif reason:
-		_retry_or_give_up(user, request, reason)
+		_retry_or_give_up(number, user, request, reason)
 
 
 def _open_chat(number: str, user: str, rows: list) -> str | None:
@@ -254,7 +254,7 @@ def _settled(number: str) -> bool:
 
 def _since(number: str) -> float:
 	"""When the first look at this sender's messages was. Set until they are settled."""
-	since = frappe.cache().get_value(_since_key(number))
+	since = frappe.cache().get_value(_since_key(number), expires=True)
 	if not since:
 		since = time.time()
 		frappe.cache().set_value(_since_key(number), since, expires_in_sec=2 * MAX_WAIT_S)
@@ -267,7 +267,7 @@ def _since_key(number: str) -> str:
 
 def _unsettled() -> list[str]:
 	"""Not everyone with New messages: one without a request can stay New for 15 minutes."""
-	return [n for n in _waiting_senders() if frappe.cache().get_value(_since_key(n))]
+	return [n for n in _waiting_senders() if frappe.cache().get_value(_since_key(n), expires=True)]
 
 
 def _left_s(number: str) -> float:
@@ -366,7 +366,12 @@ def _recent_chat(number: str, user: str, minutes: int) -> str | None:
 def _text_only(conversation: str, rows: list) -> None:
 	_ignore(rows)
 	owner = frappe.db.get_value(chat.CONV, conversation, "owner")
-	if owner:
+	if not owner:
+		return
+	edits = [r for r in rows if r.message_type == "edit"]
+	if edits:
+		chat.notify(owner, "WhatsApp message not read", _NO_EDITS, conversation)
+	if len(edits) < len(rows):
 		chat.notify(owner, "WhatsApp message not read", _TEXT_ONLY, conversation)
 
 
@@ -391,11 +396,15 @@ def _over_limit(user: str) -> bool:
 	return started >= MAX_REQUESTS_PER_HOUR
 
 
-def _tell_over_limit(user: str) -> None:
+def _refuse_over_limit(number: str, user: str, request: list) -> None:
+	from jarvis.whatsapp.assistant import notices
+
 	key = f"jarvis:whatsapp:assistant_limit:{user}"
-	if frappe.cache().get_value(key):
-		return
+	if frappe.cache().get_value(key, expires=True):
+		return _ignore(request)
 	frappe.cache().set_value(key, 1, expires_in_sec=3600)
+	notices.over_limit(number, user, request)
+	_ignore(request)
 	chat.notify(
 		user,
 		"Too many WhatsApp requests",
@@ -408,14 +417,17 @@ def _rest_key(request: list) -> str:
 	return f"jarvis:whatsapp:assistant_rest:{request[0].name}"
 
 
-def _retry_or_give_up(user: str, request: list, reason: str) -> None:
+def _retry_or_give_up(number: str, user: str, request: list, reason: str) -> None:
 	"""The messages stay New, so the next minute tries again, a few times. Not sooner: every
 	message to the site looks at all who wait, and a busy minute would use up the tries."""
+	from jarvis.whatsapp.assistant import notices
+
 	key = f"jarvis:whatsapp:assistant_attempts:{request[0].name}"
-	attempts = cint(frappe.cache().get_value(key)) + 1
+	attempts = cint(frappe.cache().get_value(key, expires=True)) + 1
 	if attempts < MAX_ATTEMPTS:
 		frappe.cache().set_value(key, attempts, expires_in_sec=86400)
 		frappe.cache().set_value(_rest_key(request), 1, expires_in_sec=RETRY_EVERY_S)
 		return
+	notices.not_started(number, user, request)
 	_ignore(request)
 	chat.notify(user, "WhatsApp request not started", f"{reason} Nothing was saved or sent. Send it again.")

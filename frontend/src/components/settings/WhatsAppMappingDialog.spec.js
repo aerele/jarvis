@@ -35,10 +35,12 @@ vi.mock("frappe-ui", () => ({
 
 import WhatsAppMappingDialog from "@/components/settings/WhatsAppMappingDialog.vue";
 
+const INVOICE = ["", "Invoice", "Reminder", "Receipt"];
 const FACTS = [
-	{ value: "customer", label: "Customer name" },
-	{ value: "invoice", label: "Invoice number" },
-	{ value: "amount", label: "Amount due" },
+	{ value: "customer", label: "Customer name", purposes: [...INVOICE, "Quotation"] },
+	{ value: "invoice", label: "Invoice number", purposes: INVOICE },
+	{ value: "amount", label: "Amount due", purposes: INVOICE },
+	{ value: "number", label: "Document number", purposes: ["Quotation"] },
 ];
 const template = (over = {}) => ({
 	key: "dunning:en",
@@ -66,7 +68,7 @@ describe("WhatsAppMappingDialog", () => {
 		const wrapper = mountWith(template());
 		expect(select(wrapper, "Value for {{1}}").element.value).toBe("customer");
 		expect(select(wrapper, "Value for {{2}}").element.value).toBe("invoice");
-		expect(select(wrapper, "Offer it first for").element.value).toBe("Reminder");
+		expect(select(wrapper, "Use it for").element.value).toBe("Reminder");
 		expect(wrapper.text()).toContain("Example: INV-1");
 	});
 
@@ -75,7 +77,7 @@ describe("WhatsAppMappingDialog", () => {
 		api.whatsappSetTemplateMapping.mockResolvedValue({ templates: saved });
 		const wrapper = mountWith(template());
 		await select(wrapper, "Value for {{2}}").setValue("amount");
-		await select(wrapper, "Offer it first for").setValue("Invoice");
+		await select(wrapper, "Use it for").setValue("Invoice");
 		await wrapper.find('button[data-label="Save"]').trigger("click");
 		await flushPromises();
 		expect(api.whatsappSetTemplateMapping).toHaveBeenCalledWith({
@@ -94,5 +96,19 @@ describe("WhatsAppMappingDialog", () => {
 		await select(wrapper, "Value for {{1}}").setValue("customer");
 		await select(wrapper, "Value for {{2}}").setValue("invoice");
 		expect(wrapper.find('button[data-label="Save"]').attributes("disabled")).toBeUndefined();
+	});
+
+	it("offers only what the chosen document has, and asks again for a value it lacks", async () => {
+		const wrapper = mountWith(template());
+		await select(wrapper, "Use it for").setValue("Quotation");
+		const second = select(wrapper, "Value for {{2}}");
+		expect(second.findAll("option").map((o) => o.element.value)).toEqual([
+			"",
+			"customer",
+			"number",
+		]);
+		expect(select(wrapper, "Value for {{1}}").element.value).toBe("customer");
+		expect(second.element.value).toBe("");
+		expect(wrapper.find('button[data-label="Save"]').attributes("disabled")).toBeDefined();
 	});
 });

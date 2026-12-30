@@ -1225,6 +1225,7 @@ def _whatsapp_card(call: dict, resolved: dict | None = None) -> dict:
 		}
 	return {
 		"kind": "whatsapp",
+		"own": bool(resolved.get("own")),
 		"doctype": fmt(resolved["doctype"]),
 		"name": fmt(resolved["name"]),
 		"to": fmt(f"+{resolved['to']}"),

@@ -70,8 +70,7 @@ def deliver(message: str, source: str | None) -> None:
 
 
 def card_line(name: str) -> str:
-	summary = frappe.db.get_value(reply.PA, name, "summary") or ""
-	return _WAITS.format(card.one_line(summary) or "a change")
+	return _WAITS.format(card.waiting_line(name) or "a change")
 
 
 def for_phone(content: str) -> str:
