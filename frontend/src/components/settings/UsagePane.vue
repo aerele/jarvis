@@ -155,11 +155,12 @@
 				<UsagePlans
 					v-if="activeSection === 'subscription' && planLimits.length"
 					:limits="planLimits"
+					@sign-in="shell.openSettings('aimodels')"
 				/>
 				<UsageUnavailable
 					v-else-if="activeSection === 'subscription' && planLimitsState === 'failed'"
 					title="Plan limits are not available"
-					description="We could not read them from your provider just now."
+					description="We could not read them from your provider. Some plans do not share them."
 					data-testid="plan-limits-error"
 					@retry="loadPlanLimits({ retry: true })"
 				/>
@@ -618,15 +619,19 @@ function stripExpiredPlanWindows(providers, nowMs = Date.now()) {
 				validWindows[k] = w;
 			}
 		}
-		if (Object.keys(validWindows).length > 0) out.push({ ...p, windows: validWindows });
+		out.push({ ...p, windows: validWindows });
 	}
-	return out;
+	// With nothing to say about any account, the pane shows one message with Retry instead.
+	return out.some(hasNews) ? out : [];
 }
 
-// Shown in place of the bars when a Claude or ChatGPT plan is connected but has none.
+// Its limits, or why it has none.
+const hasNews = (p) => Object.keys(p.windows).length > 0 || !!p.signInExpired;
+
+// Shown in place of the list when a plan is connected but there is nothing to list.
 const planLimitsState = computed(() => {
 	const connected = (dashboard.value?.subscriptionProviders || []).some((p) =>
-		["anthropic", "openai"].includes(normalizeProviderKey(p))
+		["anthropic", "openai", "moonshot", "xai"].includes(normalizeProviderKey(p))
 	);
 	if (planLimits.value.length || !connected) return "";
 	return planLimitsSettled.value ? "failed" : "checking";
@@ -706,7 +711,7 @@ async function loadPlanLimits({ clearExisting = false, isReread = false, retry =
 		const rows = stripExpiredPlanWindows(Array.isArray(res?.providers) ? res.providers : []);
 		const askAgain = !!res?.refreshing && planLimitsReread.again();
 		planLimits.value = askAgain
-			? withRowsOnScreen(rows, planLimits.value, (p) => p.provider)
+			? withRowsOnScreen(rows.filter(hasNews), planLimits.value, (p) => p.accountKey)
 			: rows;
 		planLimitsSettled.value = !askAgain;
 		planLimitsConfigVersion = reqConfigVersion;

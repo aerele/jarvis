@@ -2350,15 +2350,17 @@ def post_llm_auth_status() -> dict:
 
 
 def post_subscription_usage() -> dict:
-	"""Plan limits of the tenant's Claude and ChatGPT subscriptions: how much of the
-	5-hour and weekly windows is used, and when each resets.
+	"""Plan limits of each chat subscription account of the tenant (Claude, ChatGPT, Kimi,
+	Grok): how much of the 5-hour and weekly windows is used, and when each resets.
 	Chain: fleet-agent ``GET /subscription-usage`` -> admin
 	``api.tenant.subscription_usage`` -> here.
 
-	The fleet agent reads the sign-in it already holds in the container and asks the
+	The fleet agent reads the sign-ins it already holds in the container and asks each
 	provider itself. No token crosses this boundary: the answer is only
-	``{"providers": [{"provider", "plan", "windows": {"five_hour", "weekly"}}]}``
-	with each window ``{"used_pct", "resets_at"}``.
+	``{"providers": [{"provider", "plan", "windows": {"five_hour", "weekly"},
+	"accounts": [{"account_ref", "plan", "windows"}]}]}`` with each window
+	``{"used_pct", "resets_at"}``. An account that could not be read is left out, and an agent
+	before contract 1.75 sends no ``accounts``.
 
 	Raises AdminAuthError / AdminUnreachableError / AdminValidationError."""
 	return _post(path=_m("api.tenant.subscription_usage"), body={}, timeout_s=20)
