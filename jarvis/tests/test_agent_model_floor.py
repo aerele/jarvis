@@ -1239,7 +1239,7 @@ class TestLaunchAndRunModel(AgentModelDBBase):
 			self._launch(self._fleet_error("apply_in_progress"))
 		row = self._state()
 		self.assertEqual((row.state, row.note or "", row.fleet_unresolved), ("chosen", "", 0))
-		self.assertIn("Try again", self._run().error)
+		self.assertIn("then start it again", self._run().error)
 
 	def test_model_used_and_below_min(self):
 		# Pinned runs (model_source "choice"): only they are floor-checked (COR-3).
@@ -1296,8 +1296,8 @@ class TestLaunchAndRunModel(AgentModelDBBase):
 		):
 			agents_api.run_agent_now(self.inst)
 		self.assertEqual(ctx.exception.token, "apply_in_progress")
-		self.assertIn("Try again", str(ctx.exception))
-		self.assertIn("Try again", self._run().error)
+		self.assertIn("then start it again", str(ctx.exception))
+		self.assertIn("then start it again", self._run().error)
 		self.assertEqual(self._state().state, "chosen")
 		# Every other token keeps today's flag-off handling.
 		self.assertIsNone(agent_models.run_error_token(Exception("502: delegate_blocked: no")))
@@ -1396,7 +1396,7 @@ class TestScheduledModelRefusals(AgentModelDBBase):
 			before = frappe.utils.now_datetime()
 			runs, notices, next_run = self._dispatch("apply_in_progress")
 			self.assertEqual(len(runs), 1, flag)  # the launch's own run, nothing recorded on top
-			self.assertIn("Try again", runs[0].error)
+			self.assertIn("then start it again", runs[0].error)
 			self.assertEqual(notices, 0, flag)
 			# One retry, within the hour and never later than the next natural slot (the
 			# sweep runs every five minutes, so handing the slot back still due would

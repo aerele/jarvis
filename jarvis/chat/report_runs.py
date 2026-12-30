@@ -41,7 +41,9 @@ def chat_report_runs(conversation: str) -> dict:
 	report_name, filters, status: preparing|ready|failed, ready_at}]}``. Owner-only."""
 	me = frappe.session.user
 	if frappe.db.get_value(CONV, conversation, "owner") != me:
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"This chat belongs to another user. Ask its owner to share it with you.", frappe.PermissionError
+		)
 	m = frappe.qb.DocType(MSG)
 	return {"items": _with_state(_open_runs(_run_rows(m.conversation == conversation)), me)}
 

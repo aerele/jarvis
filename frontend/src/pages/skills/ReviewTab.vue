@@ -768,7 +768,10 @@ async function decidePromo(p, approve, note) {
 		if (r && r.ok === false) {
 			// stale / already-decided (TOCTOU-safe server re-read): also refresh so
 			// the stale card leaves the Pending list immediately, not just toast.
-			toast.error(r.reason || "Could not decide this promotion.");
+			toast.error(
+				r.reason ||
+					"This promotion was not decided. Check the reloaded list, then try again."
+			);
 			fetchPromotions("reset");
 			emit("changed");
 			return false;
@@ -906,7 +909,10 @@ async function decideSkillPromo(p, approve, note, ackProjection = null, approved
 		if (r && r.ok === false) {
 			// stale / already-decided request (TOCTOU-safe server re-read): also
 			// refresh so the stale card leaves the Pending list immediately.
-			toast.error(r.reason || "Could not decide this promotion.");
+			toast.error(
+				r.reason ||
+					"This promotion was not decided. Check the reloaded list, then try again."
+			);
 			fetchSkillPromotions("reset");
 			emit("changed");
 			return false;

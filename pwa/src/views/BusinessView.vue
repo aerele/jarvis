@@ -5,6 +5,7 @@ import * as api from "../api";
 import { relativeTime } from "../lib/time";
 import { statusAfterDelete } from "../lib/businessNotes";
 import { agentName } from "@/branding";
+import { errorText } from "../lib/errorText.js";
 
 // Business: what the agent knows about how YOUR company works. Notes captured
 // here are processed daily into learned defaults and the org wiki, so the agent
@@ -31,7 +32,7 @@ async function load() {
 		status.value = st;
 		notes.value = page?.rows || [];
 	} catch (e) {
-		error.value = e?.message || "Couldn't load your notes.";
+		error.value = errorText(e, "Your notes did not load.");
 	} finally {
 		loaded.value = true;
 	}
@@ -47,7 +48,7 @@ async function save() {
 		draft.value = "";
 		await load();
 	} catch (e) {
-		error.value = e?.message || "Couldn't save that note.";
+		error.value = errorText(e, "Could not save that note.");
 	} finally {
 		saving.value = false;
 	}
@@ -65,7 +66,7 @@ async function remove(name) {
 		status.value = statusAfterDelete(status.value);
 		refreshStatus();
 	} catch (e) {
-		error.value = e?.message || "Couldn't delete that note. Try again.";
+		error.value = errorText(e, "Could not delete that note.");
 	} finally {
 		const left = new Set(deleting.value);
 		left.delete(name);

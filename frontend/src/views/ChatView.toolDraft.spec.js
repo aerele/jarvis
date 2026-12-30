@@ -85,8 +85,8 @@ describe("the pending block routes on the card", () => {
 	// Updated for the `:token="pa.token"` prop added to <PendingCard> so "Use it" on a
 	// pattern suggestion dismisses only its own card (jarvis.chat.actions_api: "Use it"
 	// dismissing every pending card, not just the one the suggestion belongs to).
-	const LEGACY_CARD_SHA256 = "b8b5aa1351cc1097993494cd6f4764296e7b21049029d3397fbf18f86d8ddcb6";
-	const LEGACY_CARD_LENGTH = 4022;
+	const LEGACY_CARD_SHA256 = "0ca1130cca8c3336ed90e3d02b7328bcc9844df51e25d6efec122f73dccdcc7c";
+	const LEGACY_CARD_LENGTH = 4072;
 	it("the legacy card's inner markup is exactly what it was before drafts", () => {
 		const open = '<div v-else class="jv-action jv-pending">';
 		const inner = LEGACY_BRANCH.slice(open.length, LEGACY_BRANCH.lastIndexOf("</template>"));

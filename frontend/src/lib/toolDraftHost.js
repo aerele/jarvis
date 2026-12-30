@@ -158,7 +158,7 @@ export async function withBusyKind(pa, kind, run, where = BUSY_ON_ITEM) {
 
 // Shown inside a typed edit panel that a server draft card has overtaken.
 export const DRAFT_STALE_TEXT =
-	"This draft changed while you were editing. Your edits were not saved.";
+	"This draft changed while you were editing, so your edits were not saved. Close this panel, reopen the draft, and make your edits again.";
 
 // The typed edit panel's "stale" flag. A panel is stale once a tool draft item is parked
 // while it is open, and stays stale until it closes (the card that retired the typed draft

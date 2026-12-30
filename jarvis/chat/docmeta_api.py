@@ -94,7 +94,10 @@ def _get_gated(doctype: str, name: str, write: bool = False):
 		"DocShare", {"share_doctype": doctype, "share_name": name, "user": me, "read": 1}
 	):
 		return doc
-	frappe.throw(_("Not permitted"), frappe.PermissionError)
+	frappe.throw(
+		_("You do not have access to this record. Ask its owner or an admin."),
+		frappe.PermissionError,
+	)
 
 
 def _user_info(users: list[str]) -> dict[str, dict]:
@@ -343,7 +346,7 @@ def _comment_gated(comment: str):
 	moderation right on review questions)."""
 	doc = frappe.get_doc("Comment", comment)
 	if doc.reference_doctype not in ALLOWED_DOCTYPES:
-		frappe.throw(_("Not permitted"), frappe.PermissionError)
+		frappe.throw(_("Comments are not available on this kind of record."), frappe.PermissionError)
 	if doc.reference_doctype == "Jarvis Approval Request":
 		approval = frappe.get_doc(doc.reference_doctype, doc.reference_name)
 		if approval_reviewers.is_chat(approval):
@@ -352,9 +355,14 @@ def _comment_gated(comment: str):
 				doc.owner != frappe.session.user
 				and approval_reviewers.requester(approval) != frappe.session.user
 			):
-				frappe.throw(_("Not permitted"), frappe.PermissionError)
+				frappe.throw(
+					_("Only the author of this comment or the requester can change it."),
+					frappe.PermissionError,
+				)
 	if doc.owner != frappe.session.user and "System Manager" not in frappe.get_roles():
-		frappe.throw(_("Not permitted"), frappe.PermissionError)
+		frappe.throw(
+			_("Only the author of this comment or a System Manager can change it."), frappe.PermissionError
+		)
 	return doc
 
 

@@ -387,7 +387,7 @@ function inboundBanner(inbound, ctx) {
 		return {
 			type: "warning",
 			title: "Your setup changed during the test",
-			text: "Test again to confirm the connection.",
+			text: "The result is not reliable. Run the test again.",
 		};
 	}
 	const status = inbound && inbound.status;
@@ -395,24 +395,24 @@ function inboundBanner(inbound, ctx) {
 	if (status === "Unreachable" || UNREACHABLE.has(reason)) {
 		return {
 			type: "warning",
-			title: "We couldn’t reach your public address",
-			text: `Check the inbound rule: allow TCP ${ctx.inboundPort} from ${ctx.hostIp} to ${ctx.publicHost}. New rules can take a few minutes to apply.`,
+			title: "Jarvis could not reach your ERP",
+			text: `A firewall may be blocking the test. Allow TCP ${ctx.inboundPort} from ${ctx.hostIp} to ${ctx.publicHost}. New rules can take a few minutes to apply. Then run the test again.`,
 		};
 	}
 	if (reason === "tls") {
 		return {
 			type: "error",
-			title: "Your address needs a valid HTTPS certificate",
-			text: "Use a certificate from a trusted provider for this domain or public IP. Self-signed certificates aren’t supported yet.",
+			title: "Your web address is not trusted",
+			text: "Jarvis does not trust its HTTPS certificate. Use a certificate from a trusted provider for this domain or public IP. Self-signed certificates aren’t supported yet. Then run the test again.",
 		};
 	}
 	if (reason === "wrong_site") {
 		return {
 			type: "error",
-			title: "Your address reached a different site",
-			text: `Your gateway sends this address to another server or site. Set the Host header on your gateway to ${
+			title: "Your address reached another system",
+			text: `The address answered, but not from your ERP. Set the Host header on your gateway to ${
 				ctx.siteName || "your site name"
-			}, then test again.`,
+			}, then run the test again.`,
 		};
 	}
 	if (reason === "bad_answer" || reason === "redirect") {
@@ -420,21 +420,21 @@ function inboundBanner(inbound, ctx) {
 		// gateway answered, but not with this site's answer).
 		return {
 			type: "error",
-			title: "Your address reached a different site",
-			text: "Your gateway sends this address to another server or site. Check where it forwards requests, then test again.",
+			title: "Your address reached another system",
+			text: "The address answered, but not from your ERP. Check where your gateway forwards requests, then run the test again.",
 		};
 	}
 	if (reason === "blocked_address") {
 		return {
 			type: "error",
-			title: "This is a private address",
-			text: "This address points to a private network from the Jarvis server. Use a public address that reaches your gateway from the internet, then test again.",
+			title: "That is a private address",
+			text: "The address points inside a private network, so Jarvis cannot reach it. Use a public address that reaches your gateway from the internet, then run the test again.",
 		};
 	}
 	return {
 		type: "error",
-		title: "Contact support",
-		text: "We can’t test the connection from your Jarvis server yet. Please contact support.",
+		title: "The connection test cannot run",
+		text: "We can’t test the connection from your Jarvis server yet. Report this problem to support.",
 	};
 }
 
@@ -444,20 +444,20 @@ function outboundBanner(outbound, ctx) {
 		return {
 			type: "error",
 			title: "Your ERPNext can’t verify the Jarvis server",
-			text: `Something between your ERPNext and ${ctx.hostIp} is changing HTTPS traffic. Let ${ctx.hostIp} through without inspection, then test again.`,
+			text: `Your ERPNext could not verify the certificate from ${ctx.hostIp}. Something between them may be inspecting HTTPS traffic. Let ${ctx.hostIp} through without inspection, then test again.`,
 		};
 	}
 	if (outbound && outbound.reason === "bad_target") {
 		return {
 			type: "error",
-			title: "Contact support",
-			text: "We can’t run the connection test right now. Please contact support.",
+			title: "Saved address cannot be used",
+			text: "Jarvis cannot use the address saved for this connection. Report this problem to support.",
 		};
 	}
 	return {
 		type: "warning",
-		title: "Your ERPNext can’t reach the Jarvis server",
-		text: `Check the outbound rule: allow TCP ${ctx.outboundPort} from your ERPNext server to ${ctx.hostIp}.`,
+		title: "Your ERP cannot reach Jarvis",
+		text: `Your network may be blocking messages from your ERP. Allow outgoing TCP ${ctx.outboundPort} from your ERPNext server to ${ctx.hostIp}, then run the test again.`,
 	};
 }
 
@@ -517,8 +517,8 @@ export function describeServerTest({
 // No mockup card: the hold carries no address (a tenant host admin has no public address for).
 const NO_HOST_BANNER = {
 	type: "error",
-	title: "Contact support",
-	text: "We couldn’t get the address of your Jarvis server. Please contact support.",
+	title: "Server address is missing",
+	text: "Jarvis did not receive the address of your server. Reload the page. If it stays missing, report this problem to support.",
 };
 
 /** The "hold ended" card: admin set aside a different server than the one the rules named. */
@@ -527,7 +527,7 @@ export function holdEndedBanner({ oldIp, newIp }) {
 	const fresh = newIp ? `a new server for you: ${newIp}` : "a new server for you";
 	return {
 		type: "warning",
-		title: "Your server hold has ended",
+		title: "Your test address changed",
 		text: `${held}We’ve set aside ${fresh}. Update both rules, then test again.`,
 	};
 }
@@ -535,7 +535,7 @@ export function holdEndedBanner({ oldIp, newIp }) {
 // No mockup card: admin had no host to hold (PRIVATE_HOLD_UNAVAILABLE) or the call failed.
 export const HOLD_UNAVAILABLE = {
 	title: "We couldn’t set aside a server right now",
-	text: "Nothing has been charged. Try again in a few minutes, or contact support.",
+	text: "Nothing has been charged. No test server could be reserved. Try again in a few minutes, or contact support.",
 };
 
 // ---- refusals and the admin check (bench answers are DATA with HTTP 200) --------------------

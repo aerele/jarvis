@@ -123,13 +123,15 @@ class JarvisConnector(NotRenamable, Document):
 			return
 		if self.is_new():
 			frappe.throw(
-				_("Only a System Manager or Jarvis Admin may create a Shared connector."),
+				_(
+					"Only admins can share connectors. Ask your workspace admin to create this shared connector."
+				),
 				frappe.PermissionError,
 			)
 		previous_scope = frappe.db.get_value("Jarvis Connector", self.name, "scope")
 		if previous_scope != "Shared":
 			frappe.throw(
-				_("Only a System Manager or Jarvis Admin may share a connector tenant-wide."),
+				_("Only admins can share connectors. Ask your workspace admin to share this connector."),
 				frappe.PermissionError,
 			)
 
