@@ -18,7 +18,7 @@ from jarvis.tests.whatsapp._assistant_helpers import (
 	admin,
 	draft_args,
 )
-from jarvis.whatsapp import install, own_pdf
+from jarvis.whatsapp import api, install, own_pdf
 from jarvis.whatsapp.assistant import buttons, turn_end
 
 STRANGER = "919812345678"
@@ -132,9 +132,18 @@ class TestAsk(OwnPdfCase):
 		self.assertEqual(self.card(), [])
 
 	def test_never_pay_a_record_that_is_no_document_or_one_they_may_not_print(self):
-		for doctype in ("Leave Encashment", "Job Offer", "Full and Final Statement"):  # known without HRMS
+		for doctype in (
+			"Leave Encashment",
+			"Job Offer",
+			"Employee Promotion",
+			"Full and Final Statement",
+		):  # known without HRMS
 			with self.subTest(doctype), self.assertRaises(InvalidArgumentError):
 				own_pdf._check_document(doctype, "X")
+		meta = frappe._dict(fields=[frappe._dict(fieldname="revised_ctc")], is_submittable=1)
+		with patch.object(own_pdf.privacy.frappe, "get_meta", return_value=meta):
+			self.assertTrue(own_pdf.privacy.shows_pay("Sales Invoice"))  # a site's own salary field
+		self.assertFalse(own_pdf.privacy.shows_pay("Sales Invoice"))
 		customer = frappe.db.get_value("Sales Invoice", self.invoice, "customer")
 		self.assertFalse(self.ask(doctype="Customer", name=customer).get("ok"))
 		with patch("jarvis.whatsapp.own_pdf.frappe.has_permission", side_effect=frappe.PermissionError):
@@ -154,6 +163,7 @@ class TestSend(OwnPdfCase):
 			self.confirm(name)
 		self.assertEqual(call.call_count, 1)
 		self.assertEqual(call.call_args.args[0], "send_document")
+		self.assertEqual(api._history("Sales Invoice", self.invoice), [])  # the customer got nothing
 		body = call.call_args.kwargs
 		self.assertEqual((body["to"], body["document_filename"]), (NUMBER, f"{self.invoice}.pdf"))
 		row = frappe.get_all(
@@ -236,7 +246,7 @@ class TestToTheCustomer(OwnPdfCase):
 		(row,) = self.card()
 		self.assertIsNone(buttons.offer(row.name))
 		heard = self.heard()
-		self.assertIn(f"send Sales Invoice {self.invoice} to the customer on WhatsApp", heard)
+		self.assertIn(f"send Sales Invoice {self.invoice} on WhatsApp", heard)
 		self.assertIn("approval in Jarvis", heard)
 		self.assertNotIn("send_whatsapp", heard)
 		self.assertNotIn(CONTACT_NUMBER[2:], heard)

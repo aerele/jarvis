@@ -27,7 +27,9 @@ PAY_FIELDS = {
 	"Job Applicant": frozenset({"lower_range", "upper_range"}),
 	"Job Requisition": frozenset({"expected_compensation"}),
 	"Leave Encashment": frozenset({"encashment_amount", "paid_amount"}),
+	"Employee Promotion": frozenset({"current_ctc", "revised_ctc"}),
 }
+_CTC = re.compile(r"(?:^|_)ctc(?:_|$)")
 _NO_VALUE = frozenset({"Check", "Link", "Dynamic Link", "Select", "Table", "Table MultiSelect", "Button"})
 # Account.account_number is a ledger code, so a bare "account_number" is not one of these.
 _FIELD = re.compile(
@@ -95,7 +97,10 @@ def is_pay(doctype: str) -> bool:
 
 def shows_pay(doctype: str) -> bool:
 	"""Whether a whole document shows pay: a pay document, or one with pay in some fields."""
-	return is_pay(doctype) or doctype in PAY_FIELDS
+	if is_pay(doctype) or doctype in PAY_FIELDS:
+		return True
+	# A site's own document or field too.
+	return any(_CTC.search(df.fieldname or "") for df in frappe.get_meta(doctype).fields)
 
 
 def hidden_fields(meta) -> set[str]:

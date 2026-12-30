@@ -230,7 +230,8 @@ def _history(doctype: str, name: str) -> list[dict]:
 	# log has no roles of its own for the users who send invoices.
 	return frappe.get_all(
 		MESSAGE_DT,
-		filters={"reference_doctype": doctype, "reference_name": name},
+		# Only sends to the party: a PDF to oneself and the assistant's replies have no template.
+		filters={"reference_doctype": doctype, "reference_name": name, "template": ("is", "set")},
 		fields=["name", "to_number", "template", "status", "status_at", "error_message", "creation"],
 		order_by="creation desc",
 		limit=10,
