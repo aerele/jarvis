@@ -219,8 +219,15 @@ def _apply_page(page: dict) -> int:
 	# The cursor and the page's changes must be saved before admin is told to drop the events.
 	with committed():
 		frappe.db.set_single_value(SETTINGS_DT, "cursor", after)
+	_tell_missed(items)
 	client.ack_events(after)
 	return len(items)
+
+
+def _tell_missed(items: list) -> None:
+	from jarvis.whatsapp.assistant import notices
+
+	notices.missed(items)
 
 
 def _is_unknown_template(item) -> bool:
@@ -331,16 +338,16 @@ def _mapping_update(key: str, row: dict) -> dict:
 	"""A saved mapping survives every sync. A template never mapped (NULL fills) gets the
 	guess. One whose text no longer has the same number of {{n}} gets new fills, and keeps
 	the purpose the user chose."""
-	stored = frappe.db.get_value(TEMPLATE_DT, key, "fills")
+	use_for, stored = frappe.db.get_value(TEMPLATE_DT, key, ["use_for", "fills"])
 	if stored is None:
 		return _guessed(row)
 	if mapping.is_ready(mapping.stored_fills(stored), row.get("components") or []):
 		return {}
-	return {"fills": _guessed(row)["fills"]}
+	return {"fills": _guessed(row, use_for or "")["fills"]}
 
 
-def _guessed(row: dict) -> dict:
-	guess = mapping.guess(row["name"], row.get("components") or [])
+def _guessed(row: dict, use_for: str | None = None) -> dict:
+	guess = mapping.guess(row["name"], row.get("components") or [], use_for)
 	return {"use_for": guess["use_for"], "fills": json.dumps(guess["fills"])}
 
 

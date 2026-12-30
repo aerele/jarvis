@@ -2,8 +2,8 @@
 
 Wording is transactional on purpose. A promotional phrase makes Meta reclassify a Utility
 template as Marketing, which costs the customer several times more. `fills` names the
-invoice fact that goes into each {{n}} and `use_for` the invoice state it suits, so a preset
-is mapped exactly when it syncs (see mapping.py).
+fact that goes into each {{n}} and `use_for` what it is for, so a preset is mapped exactly
+when it syncs (see mapping.py). Only facts that every document has: a blank one refuses the send.
 """
 
 PRESETS = (
@@ -37,6 +37,56 @@ PRESETS = (
 		"body": "Hello {{1}}, we have received your payment of {{2}} against invoice {{3}} on {{4}}. Thank you.",
 		"body_examples": ["Acme Traders", "INR 1,000.00", "INV-0001", "15 Jan 2027"],
 		"fills": ("customer", "paid", "invoice", "today"),
+	},
+	{
+		"name": "quotation_pdf_utility",
+		"use_for": "Quotation",
+		"label": "Quotation with PDF",
+		"category": "UTILITY",
+		"header_type": "DOCUMENT",
+		"body": "Hello {{1}}, the quotation {{2}} that you asked for, dated {{3}}, is attached. The total is {{4}}. Thank you.",
+		"body_examples": ["Acme Traders", "SAL-QTN-0001", "15 Jan 2027", "INR 1,000.00"],
+		"fills": ("customer", "number", "date", "total"),
+	},
+	{
+		"name": "sales_order_pdf_utility",
+		"use_for": "Sales Order",
+		"label": "Order confirmation with PDF",
+		"category": "UTILITY",
+		"header_type": "DOCUMENT",
+		"body": "Hello {{1}}, we have your order {{2}}, dated {{3}}. The total is {{4}}. The details are attached. Thank you.",
+		"body_examples": ["Acme Traders", "SAL-ORD-0001", "15 Jan 2027", "INR 1,000.00"],
+		"fills": ("customer", "number", "date", "total"),
+	},
+	{
+		"name": "delivery_note_pdf_utility",
+		"use_for": "Delivery Note",
+		"label": "Delivery note with PDF",
+		"category": "UTILITY",
+		"header_type": "DOCUMENT",
+		"body": "Hello {{1}}, the delivery note {{2}}, dated {{3}}, for your order is attached. Thank you.",
+		"body_examples": ["Acme Traders", "MAT-DN-0001", "15 Jan 2027"],
+		"fills": ("customer", "number", "date"),
+	},
+	{
+		"name": "credit_note_pdf_utility",
+		"use_for": "Credit Note",
+		"label": "Credit note with PDF",
+		"category": "UTILITY",
+		"header_type": "DOCUMENT",
+		"body": "Hello {{1}}, your credit note {{2}}, dated {{3}}, is attached. The credited amount is {{4}}. Thank you.",
+		"body_examples": ["Acme Traders", "CN-0001", "15 Jan 2027", "INR 1,000.00"],
+		"fills": ("customer", "number", "date", "total"),
+	},
+	{
+		"name": "purchase_order_pdf_utility",
+		"use_for": "Purchase Order",
+		"label": "Purchase order with PDF",
+		"category": "UTILITY",
+		"header_type": "DOCUMENT",
+		"body": "Hello {{1}}, our purchase order {{2}}, dated {{3}}, is attached. The total is {{4}}. Please confirm that you received it.",
+		"body_examples": ["Acme Traders", "PUR-ORD-0001", "15 Jan 2027", "INR 1,000.00"],
+		"fills": ("supplier", "number", "date", "total"),
 	},
 )
 

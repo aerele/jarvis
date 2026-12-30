@@ -61,6 +61,11 @@ def send_template(**body) -> dict:
 	return _call("send_template", **body)
 
 
+def send_document(**body) -> dict:
+	"""A PDF without a template, to a listed person. Same 24 hours as ``send_text``."""
+	return _call("send_document", **body)
+
+
 def set_allowed_senders(numbers: list[str]) -> dict:
 	"""Replace the whole list of numbers whose messages admin may keep for this site."""
 	# A manager waits for this call. When it does not answer in time, the cron sends the list again.

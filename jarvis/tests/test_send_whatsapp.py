@@ -21,7 +21,7 @@ from jarvis.exceptions import (
 )
 from jarvis.tests._conv_helpers import CONV, _make_conv
 from jarvis.tools import send_whatsapp as tool
-from jarvis.whatsapp import facts, install
+from jarvis.whatsapp import documents, facts, install
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 TEMPLATE_DT = "Jarvis WhatsApp Template"
@@ -153,7 +153,7 @@ class _Fixture(FrappeTestCase):
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- parking and sending commit their rows
 
 	def _values(self, name: str = INVOICE) -> list[str]:
-		return facts.values(facts.load("Sales Invoice", name), FILLS)
+		return facts.values(documents.load("Sales Invoice", name), FILLS)
 
 	def _park(self, args: dict):
 		"""Park a call from chat; return (result, the args the card froze, the preview)."""
@@ -326,9 +326,9 @@ class TestAccess(_Fixture):
 		with self.assertRaises(frappe.PermissionError):
 			tool.resolve_send("Sales Invoice", INVOICE)
 
-	def test_a_credit_note_is_refused(self):
+	def test_a_credit_note_never_takes_an_invoice_template(self):
 		credit_note = _invoice(self.customer, contact=self.contact, is_return=1, name="ACC-SINV-WA-TOOL-RET")
-		with self.assertRaisesRegex(InvalidArgumentError, "Credit notes"):
+		with self.assertRaisesRegex(InvalidArgumentError, "for a Credit Note"):
 			tool.resolve_send("Sales Invoice", credit_note)
 
 

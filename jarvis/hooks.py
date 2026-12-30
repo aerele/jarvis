@@ -138,11 +138,15 @@ def get_oauth_client_secret(provider: str) -> str:
 # Brand styling for the Desk shell (loaded on every desk page).
 app_include_css = ["/assets/jarvis/css/jarvis-brand.css"]
 
-# Desk "Send on WhatsApp" button on invoices and payment requests. The script reads the boot
+# Desk "Send on WhatsApp" button, on whatsapp.documents.DOCTYPES. The script reads the boot
 # flag first, so a site without WhatsApp makes no extra request when a form opens.
 doctype_js = {
 	"Sales Invoice": "public/js/whatsapp_send.js",
 	"Payment Request": "public/js/whatsapp_send.js",
+	"Quotation": "public/js/whatsapp_send.js",
+	"Sales Order": "public/js/whatsapp_send.js",
+	"Delivery Note": "public/js/whatsapp_send.js",
+	"Purchase Order": "public/js/whatsapp_send.js",
 }
 app_include_js = [
 	"jarvis_immersive.bundle.js",
@@ -752,6 +756,10 @@ doc_events["User"] = {
 		"jarvis.whatsapp.senders.on_user_trash",
 		"jarvis.notifications.events.on_user_change",
 	],
+}
+
+doc_events["Contact"] = {
+	"validate": "jarvis.whatsapp.consent.guard_contact",
 }
 
 doc_events["Jarvis Approval Request"] = {

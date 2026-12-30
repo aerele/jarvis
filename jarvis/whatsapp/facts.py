@@ -1,51 +1,9 @@
-"""The values an invoice or payment request offers a template: one per fact in mapping.FACTS."""
+"""The values a document offers a template, one per fact in mapping.FACTS, and who gets it."""
 
 import frappe
-from frappe import _
 from frappe.utils import fmt_money, formatdate, today
 
-from jarvis.whatsapp import install, numbers
-
-DOCTYPES = ("Sales Invoice", "Payment Request")
-_SALES = "Sales Invoice"
-# The columns facts() and contact_for() read, so a send never loads the whole document.
-_FIELDS = {
-	"Sales Invoice": (
-		"customer",
-		"customer_name",
-		"outstanding_amount",
-		"grand_total",
-		"currency",
-		"due_date",
-		"posting_date",
-		"company",
-		"contact_person",
-		"contact_mobile",
-	),
-	"Payment Request": (
-		"party_type",
-		"party",
-		"party_name",
-		"reference_doctype",
-		"reference_name",
-		"grand_total",
-		"currency",
-		"transaction_date",
-		"company",
-		"phone_number",
-	),
-}
-
-
-def load(doctype: str, name: str) -> frappe._dict:
-	"""The document's fields that a send needs, with `doctype` set, as facts() expects."""
-	meta = frappe.get_meta(doctype)
-	fields = [f for f in _FIELDS[doctype] if meta.has_field(f)]
-	row = frappe.db.get_value(doctype, name, ["name", *fields], as_dict=True)
-	if not row:
-		frappe.throw(_("{0} {1} not found").format(doctype, name), frappe.DoesNotExistError)
-	return frappe._dict({f: None for f in _FIELDS[doctype]}, **row, doctype=doctype)
-
+from jarvis.whatsapp import documents, install, numbers
 
 _SETTINGS = "Jarvis WhatsApp Settings"
 
@@ -57,20 +15,45 @@ def values(doc, fills: list[str]) -> list[str]:
 
 
 def facts(doc) -> dict:
-	sales = doc.doctype == _SALES
-	amount = doc.outstanding_amount if sales else doc.grand_total
+	shared = {
+		"total": _money(doc.grand_total, doc),
+		"today": _date(today()),
+		"company": doc.get("company") or "",
+	}
+	billing = documents.kind(doc) in (documents.SALES_INVOICE, documents.PAYMENT_REQUEST)
+	return shared | (_invoice_facts(doc) if billing else _document_facts(doc))
+
+
+def _invoice_facts(doc) -> dict:
+	sales = doc.doctype == documents.SALES_INVOICE
 	paid = (doc.grand_total or 0) - (doc.outstanding_amount or 0) if sales else doc.grand_total
 	return {
 		"customer": (doc.customer_name or doc.customer) if sales else (doc.party_name or doc.party or ""),
 		"invoice": doc.name if sales else (doc.reference_name or doc.name),
-		"amount": fmt_money(amount, currency=doc.currency),
-		"total": fmt_money(doc.grand_total, currency=doc.currency),
-		"paid": fmt_money(paid, currency=doc.currency),
+		"amount": _money(doc.outstanding_amount if sales else doc.grand_total, doc),
+		"paid": _money(paid, doc),
 		"due": _date(doc.due_date if sales else doc.transaction_date),
 		"invoice_date": _date(doc.posting_date if sales else doc.transaction_date),
-		"today": _date(today()),
-		"company": doc.get("company") or "",
 	}
+
+
+def _document_facts(doc) -> dict:
+	spec = documents.SPECS[doc.doctype]
+	name = doc.get(spec.party_name) or doc.get(spec.party) or ""
+	return {
+		"supplier" if spec.party_type == "Supplier" else "customer": name,
+		"number": doc.name,
+		# A credit note's total is negative; its message says how much is credited.
+		"total": _money(abs(doc.grand_total or 0), doc),
+		"date": _date(doc.get(spec.date)),
+		"valid_until": _date(doc.get(spec.valid_until)),
+		"delivery_date": _date(doc.get(spec.delivery_date)),
+		"against": doc.get("return_against") or "",
+	}
+
+
+def _money(amount, doc) -> str:
+	return fmt_money(amount, currency=doc.currency)
 
 
 def _date(value) -> str:
@@ -81,7 +64,7 @@ def contact_for(doc, to: str = "") -> dict:
 	"""The Contact this document is addressed to, its mobile number, and its opt-in.
 
 	With `to`, the Contact is the one that owns that number: the document's own
-	Contact, else one linked to the customer. Opt-in always follows the number, so
+	Contact, else one linked to its party (customer, supplier or lead). Opt-in always follows the number, so
 	a number no Contact owns counts as not opted in.
 
 	Without `to`: the mobile of the document's own Contact (its contact, else the
@@ -95,7 +78,7 @@ def contact_for(doc, to: str = "") -> dict:
 	number that opt-in covers ("" when none), for the Desk dialog to compare against.
 	"""
 	own = _contact_name(doc)
-	book = _Recipients(own, _customer(doc))
+	book = _Recipients(own, *documents.party(doc))
 	typed = doc.get("contact_mobile") or doc.get("phone_number") or ""
 	if to:
 		return book.owner_of(to)
@@ -118,12 +101,12 @@ def contact_for(doc, to: str = "") -> dict:
 
 
 class _Recipients:
-	"""The document's own Contact and the customer's Contacts, read once: their numbers and
+	"""The document's own Contact and its party's Contacts, read once: their numbers and
 	opt-in, and the site's default country code for comparing numbers."""
 
-	def __init__(self, own: str, customer: str):
+	def __init__(self, own: str, party_type: str, party: str):
 		self.code = frappe.db.get_single_value(_SETTINGS, "default_country_code") or ""
-		self.linked = _linked_names(customer)
+		self.linked = _linked_names(party_type, party)
 		names = list(dict.fromkeys(([own] if own else []) + self.linked))
 		self.own = own
 		self.rows = _contact_rows(names)
@@ -180,15 +163,15 @@ def _can_read_contacts() -> bool:
 	return bool(frappe.has_permission("Contact", "read"))
 
 
-def _linked_names(customer: str) -> list[str]:
-	"""Contacts linked to the customer that the user may read, oldest first so the order
+def _linked_names(party_type: str, party: str) -> list[str]:
+	"""Contacts linked to the party that the user may read, oldest first so the order
 	is stable."""
-	if not customer or not _can_read_contacts():
+	if not party or not _can_read_contacts():
 		return []
 	names = frappe.get_list(
 		"Dynamic Link",
 		parent_doctype="Contact",
-		filters={"parenttype": "Contact", "link_doctype": "Customer", "link_name": customer},
+		filters={"parenttype": "Contact", "link_doctype": party_type, "link_name": party},
 		pluck="parent",
 		order_by="creation asc",
 	)
@@ -228,32 +211,17 @@ def _contact_numbers(rows: dict[str, dict]) -> dict[str, list[str]]:
 	return {name: [n for n in listed if n] for name, listed in found.items()}
 
 
-def _customer(doc) -> str:
-	if doc.doctype == _SALES:
-		return doc.get("customer") or ""
-	if doc.get("reference_doctype") == _SALES and doc.get("reference_name"):
-		customer = frappe.db.get_value(_SALES, doc.reference_name, "customer")
-		if customer:
-			return customer
-	return doc.get("party") if doc.get("party_type") == "Customer" else ""
-
-
 def _contact_name(doc) -> str:
-	"""Sales Invoice: its contact, else the customer's primary contact.
-	Payment Request: the contact of the invoice it asks payment for, else the customer's."""
-	if doc.doctype == _SALES:
-		return doc.get("contact_person") or _primary_contact(doc.get("customer"))
-	if doc.get("reference_doctype") == _SALES and doc.get("reference_name"):
-		invoice = frappe.db.get_value(
-			_SALES, doc.reference_name, ["contact_person", "customer"], as_dict=True
-		)
-		name = invoice and (invoice.contact_person or _primary_contact(invoice.customer))
-		if name:
-			return name
-	if doc.get("party_type") == "Customer":
-		return _primary_contact(doc.get("party"))
-	return ""
+	"""The document's own contact, else its party's primary contact. A Payment Request has
+	none of its own: the contact of the invoice it asks payment for comes first."""
+	own = doc.get("contact_person")
+	if not own and doc.get("reference_doctype") == documents.SALES_INVOICE and doc.get("reference_name"):
+		own = frappe.db.get_value(documents.SALES_INVOICE, doc.reference_name, "contact_person")
+	return own or _primary_contact(*documents.party(doc))
 
 
-def _primary_contact(customer) -> str:
-	return (frappe.db.get_value("Customer", customer, "customer_primary_contact") or "") if customer else ""
+def _primary_contact(party_type: str, party: str) -> str:
+	field = {"Customer": "customer_primary_contact", "Supplier": "supplier_primary_contact"}.get(party_type)
+	if not field or not frappe.get_meta(party_type).has_field(field):
+		return ""
+	return frappe.db.get_value(party_type, party, field) or ""

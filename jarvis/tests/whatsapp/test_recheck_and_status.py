@@ -95,9 +95,9 @@ class TestSettleQueued(FrappeTestCase):
 		self._settle(return_value={"state": "Pending"})
 		self.assertEqual(_status(name), "Unconfirmed")
 
-	def _lost_answer(self, minutes_old: int) -> str:
+	def _lost_answer(self, minutes_old: int, key: str = reply.JOB_KEYS[0]) -> str:
 		"""An answer whose job never started: the job would have stamped ``modified``."""
-		name = _queued(minutes_old, reply.ANSWER_KEY)
+		name = _queued(minutes_old, key)
 		created = frappe.db.get_value(MESSAGE_DT, name, "creation")
 		frappe.db.set_value(MESSAGE_DT, name, "modified", created, update_modified=False)
 		return name
@@ -111,8 +111,8 @@ class TestSettleQueued(FrappeTestCase):
 		told.assert_called_once_with(old)
 
 	def test_answers_that_wait_for_their_job_do_not_keep_others_from_the_recheck(self):
-		for _ in range(3):
-			self._lost_answer(8)
+		for key in (*reply.JOB_KEYS, *reply.JOB_KEYS):  # answers and notices
+			self._lost_answer(8, key)
 		name = _queued(minutes_old=5)
 		with patch.object(recheck, "_BATCH", 2):
 			self._settle(return_value={"state": "Sent", "wamid": "wamid.LATE"})
