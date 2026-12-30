@@ -281,7 +281,7 @@ test("the pane follows the sticky conversation slot when the page repoints it", 
 test("the dashboard pane renders the ask card instead of deleting the block", () => {
 	for (const [label, src] of [["dashboards", paneSrc]]) {
 		assert.match(src, /import AskCard from "@\/components\/chat\/AskCard\.vue";/, label);
-		assert.match(src, /import \{ parseAsk \} from "@\/lib\/chatAsk";/, label);
+		assert.match(src, /import \{[^}]*\bparseAsk\b[^}]*\} from "@\/lib\/chatAsk";/, label);
 		assert.match(src, /<AskCard\n\t+v-if="askFor === m\.name && activeAsk"/, label);
 		assert.match(src, /:key="m\.name"/, label);
 		assert.match(src, /@submit="sendText"/, label);
