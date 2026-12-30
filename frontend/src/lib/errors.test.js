@@ -28,6 +28,9 @@ test("falls back to a generic sentence for a falsy error", () => {
 	assert.equal(errMessage(undefined), GENERIC_ERROR_MESSAGE);
 });
 
+const UNREADABLE =
+	"The server sent a reply this page could not read. It is often restarting. Wait a minute, then try again.";
+
 // #696: frappe-ui's call() can itself crash mid-parse (error.exc_type read with
 // no guard after a failed JSON.parse) and throw a raw TypeError instead of the
 // Frappe-shaped Error it normally builds. That TypeError's .message is an
@@ -38,17 +41,17 @@ test("never echoes a raw TypeError's message (the exact #696 crash, current V8 w
 	const msg = errMessage(e);
 	assert.notEqual(msg, e.message);
 	assert.doesNotMatch(msg, /exc_type/);
-	assert.equal(msg, GENERIC_ERROR_MESSAGE);
+	assert.equal(msg, UNREADABLE);
 });
 
 test("never echoes a raw TypeError's message (pre-2021 V8 wording)", () => {
 	const e = new TypeError("Cannot read property 'exc_type' of undefined");
-	assert.equal(errMessage(e), GENERIC_ERROR_MESSAGE);
+	assert.equal(errMessage(e), UNREADABLE);
 });
 
 test("also catches the null-target form of the same crash", () => {
 	const e = new TypeError("Cannot read properties of null (reading 'exc_type')");
-	assert.equal(errMessage(e), GENERIC_ERROR_MESSAGE);
+	assert.equal(errMessage(e), UNREADABLE);
 });
 
 // Round-4 review F2: a blanket `instanceof TypeError` (or Reference/SyntaxError)
@@ -116,12 +119,76 @@ test("a 401 with no usable message gets the same session-expired sentence", () =
 	assert.equal(errMessage({ status: 401 }), "Your session has expired. Please sign in again.");
 });
 
-test("a non-auth status keeps its own message", () => {
-	assert.equal(
-		errMessage({ status: 500, message: "Internal Server Error" }),
-		"Internal Server Error"
-	);
-});
+// #125: with no sentence from the server, the status names the cause. frappe-ui's own
+// `message` (request URL + exception class) and a bare status phrase are never shown.
+const BUSY = "The server is restarting or busy. Wait a minute, then try again.";
+const CRASHED =
+	"The server crashed and sent no reason. Try again. If it fails again, report the problem.";
+const FRAPPE_UI_MESSAGE = "/api/method/jarvis.api.routines.save ValidationError";
+for (const [name, e, fallback, expected] of [
+	[
+		"a bare status phrase",
+		{ status: 500, message: "Internal Server Error" },
+		undefined,
+		CRASHED,
+	],
+	[
+		"frappe-ui's composed message",
+		{ message: FRAPPE_UI_MESSAGE, exc_type: "ValidationError", messages: [] },
+		"Could not save the routine",
+		"Could not save the routine. The server refused the request and sent no reason. Reload the page, then try again. If it is refused again, ask your admin.",
+	],
+	[
+		"a crash class with the status lost",
+		{ message: FRAPPE_UI_MESSAGE, exc_type: "KeyError", messages: [] },
+		"Could not save the routine.",
+		`Could not save the routine. ${CRASHED}`,
+	],
+	[
+		"a status kept on the response",
+		{ message: FRAPPE_UI_MESSAGE, response: { status: 503 }, messages: [] },
+		"Could not load your routines.",
+		`Could not load your routines. ${BUSY}`,
+	],
+	[
+		"a too-large upload",
+		{ status: 413, message: "Request Entity Too Large" },
+		"Could not upload the file.",
+		"Could not upload the file. The file or request is too large for the server.",
+	],
+	[
+		"an unreadable reply",
+		new TypeError("Cannot read properties of undefined (reading 'exc_type')"),
+		"Could not save.",
+		`Could not save. ${UNREADABLE}`,
+	],
+	[
+		"the server's own sentence",
+		{ status: 500, message: FRAPPE_UI_MESSAGE, messages: ["Routine name is taken."] },
+		"Could not save the routine.",
+		"Routine name is taken.",
+	],
+	[
+		"frappe-ui's own placeholder sentence",
+		{
+			message: FRAPPE_UI_MESSAGE,
+			messages: ["Internal Server Error"],
+			response: { status: 500 },
+		},
+		"Could not save the routine.",
+		`Could not save the routine. ${CRASHED}`,
+	],
+	[
+		"a caller's own Error",
+		new Error("Pick a file first."),
+		"Could not upload.",
+		"Pick a file first.",
+	],
+]) {
+	test(`errMessage names the cause for ${name}`, () => {
+		assert.equal(errMessage(e, fallback), expected);
+	});
+}
 
 // -----------------------------------------------------------------------
 // turnErrorInfo (#702): the counterpart to errMessage() above, for a chat
@@ -130,9 +197,9 @@ test("a non-auth status keeps its own message", () => {
 
 // The exact wire text from #702: the agent's own generic wording for a
 // mid-run failure that was actually a device-pairing file caught mid-
-// rewrite, nothing to do with the network. Must land on "gateway" (retry),
-// not "unreachable" (we never lost the connection) and not "internal" (the
-// old behavior - a dead-end headline with no next step).
+// rewrite. It reads as the connection card (tracker #125: a retry, side
+// Network), not "unreachable" (we never lost the connection) and not
+// "internal" (the old behavior - a dead-end headline with no next step).
 test("#702: the observed string classifies as gateway, not unreachable or internal", () => {
 	const info = turnErrorInfo("LLM request failed: network connection error.");
 	assert.equal(info.code, "gateway");
@@ -233,12 +300,12 @@ test("turnErrorInfo is total: null, undefined, a number and an object never thro
 });
 
 // An unrecognized wire code (e.g. a future server-side taxonomy value this
-// build does not know yet) must degrade to an actionable generic message.
-test("an unrecognized explicit code falls back to the generic headline", () => {
+// build does not know yet) must degrade to an actionable message, never the crash copy.
+test("an unrecognized explicit code falls back to the no-cause card", () => {
 	const info = turnErrorInfo("does not matter", "some-future-code-v2");
 	assert.equal(info.code, "some-future-code-v2");
-	assert.equal(info.headline, "Jarvis hit an unexpected error");
-	assert.match(info.hint, /support/);
+	assert.equal(info.headline, "The reply stopped with this message");
+	assert.match(info.hint, /report/);
 });
 
 // The backend runs these same fixtures to catch Python/JavaScript regex drift.
@@ -258,7 +325,7 @@ for (const { error, code } of cases) {
 
 test("permission failure has an actionable remedy, no immediate retry or provider link", () => {
 	const info = turnErrorInfo(cases[0].error, "gateway", { provider: "openai" });
-	assert.match(info.hint, /administrator/);
+	assert.match(info.hint, /report/i);
 	assert.equal(info.retryable, false);
 	assert.equal(info.statusUrl, "");
 });
@@ -317,7 +384,7 @@ test("unknown errors do not invent a transient cause or trust an external URL", 
 
 test("prototype property names are not valid error codes", () => {
 	for (const code of ["__proto__", "constructor", "toString"]) {
-		assert.equal(turnErrorInfo("failure", code).headline, "Jarvis hit an unexpected error");
+		assert.equal(turnErrorInfo("failure", code).headline, "Jarvis stopped the reply early");
 	}
 });
 
@@ -365,12 +432,12 @@ test("every catalog provider has an explicit status-link expectation", () => {
 
 test("provider status links preserve timeout and connection guidance", () => {
 	const timeout = turnErrorInfo("deadline exceeded", "", { provider: "anthropic" });
-	assert.equal(timeout.headline, "Claude did not respond in time");
+	assert.equal(timeout.headline, "Claude did not answer in time");
 	assert.match(timeout.hint, /smaller parts/);
 	assert.equal(timeout.statusUrl, "https://status.claude.com/");
 	const connection = turnErrorInfo("ECONNRESET", "", { provider: "openai" });
-	assert.equal(connection.headline, "Jarvis could not connect to OpenAI / ChatGPT");
-	assert.match(connection.hint, /administrator/);
+	assert.equal(connection.headline, "Connection to OpenAI dropped");
+	assert.match(connection.hint, /try again/i);
 	assert.doesNotMatch(`${timeout.hint} ${connection.hint}`, /is down|outage|our side|hiccup/i);
 });
 
@@ -432,7 +499,7 @@ test("an archived session reads as a reconnect with Retry", () => {
 		const info = turnErrorInfo(text);
 		assert.equal(info.code, "session-archived", text);
 		assert.equal(info.retryable, true, text);
-		assert.equal(info.headline, "This chat needs to reconnect");
+		assert.equal(info.headline, "This chat lost its connection");
 	}
 	// A different INVALID_REQUEST stays a rejected request without Retry.
 	const other = turnErrorInfo("chat.send rejected: INVALID_REQUEST: message is required");
@@ -456,8 +523,8 @@ test("a tombstoned session reads as a dead chat with no Retry", () => {
 		const info = turnErrorInfo(text);
 		assert.equal(info.code, "session-ended", text);
 		assert.equal(info.retryable, false, text);
-		assert.equal(info.headline, "This chat can't continue");
-		assert.equal(info.hint, "Start a new chat to keep going.");
+		assert.equal(info.headline, "This chat cannot continue");
+		assert.equal(info.hint, "Start a new chat.");
 	}
 });
 
@@ -504,12 +571,13 @@ test("an empty reply on a model with an expired sign-in reads as that sign-in", 
 
 test("a known provider rewrites the availability copy but keeps the rule's retry", () => {
 	const info = turnErrorInfo("OpenAI 503 Service Unavailable");
-	assert.equal(info.headline, "OpenAI / ChatGPT could not complete this request");
+	assert.equal(info.headline, "OpenAI is having problems");
 	assert.doesNotMatch(info.hint, /below/);
 	assert.equal(info.retryable, true);
 	assert.equal(
 		turnErrorInfo("503 Service Unavailable").headline,
-		"The service could not complete this request"
+		// No provider named: the card does not guess whose side failed.
+		"No answer came back"
 	);
 });
 
