@@ -32,7 +32,12 @@ const STATUS = {
 	done: { label: "Done", tone: "is-done" },
 	error: { label: "Failed", tone: "is-failed" },
 };
-const statusOf = (r) => STATUS[r.status] || { label: r.status || "Pending" };
+// A draft exists but the run did not finish (server `run_failed`, #2788): never green.
+const RUN_FAILED = { label: "Drafted, run failed", tone: "is-warn" };
+const statusOf = (r) =>
+	r.status === "draft_created" && r.run_failed
+		? RUN_FAILED
+		: STATUS[r.status] || { label: r.status || "Pending" };
 
 async function load() {
 	try {
