@@ -1,0 +1,135 @@
+{
+  "doctype": "DocType",
+  "name": "Jarvis WhatsApp Inbound",
+  "module": "Jarvis",
+  "custom": 0,
+  "engine": "InnoDB",
+  "autoname": "hash",
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "field_order": [
+    "wamid",
+    "from_number",
+    "whatsapp_user",
+    "user",
+    "received_at",
+    "message_type",
+    "text",
+    "forwarded",
+    "reply_to",
+    "state",
+    "conversation",
+    "request_message"
+  ],
+  "fields": [
+    {
+      "fieldname": "wamid",
+      "fieldtype": "Data",
+      "label": "WAMID",
+      "length": 255,
+      "reqd": 1,
+      "unique": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "from_number",
+      "fieldtype": "Data",
+      "label": "From",
+      "reqd": 1,
+      "in_list_view": 1,
+      "search_index": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "whatsapp_user",
+      "fieldtype": "Link",
+      "label": "WhatsApp User",
+      "options": "Jarvis WhatsApp User",
+      "read_only": 1
+    },
+    {
+      "fieldname": "user",
+      "fieldtype": "Link",
+      "label": "User",
+      "options": "User",
+      "reqd": 1,
+      "in_list_view": 1,
+      "search_index": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "received_at",
+      "fieldtype": "Datetime",
+      "label": "Received At",
+      "in_list_view": 1,
+      "search_index": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "message_type",
+      "fieldtype": "Data",
+      "label": "Message Type",
+      "read_only": 1
+    },
+    {
+      "fieldname": "text",
+      "fieldtype": "Long Text",
+      "label": "Text",
+      "read_only": 1
+    },
+    {
+      "fieldname": "forwarded",
+      "fieldtype": "Check",
+      "label": "Forwarded",
+      "default": "0",
+      "read_only": 1
+    },
+    {
+      "fieldname": "reply_to",
+      "fieldtype": "Data",
+      "label": "Reply To",
+      "length": 255,
+      "description": "WAMID of the message this one answers.",
+      "read_only": 1
+    },
+    {
+      "fieldname": "state",
+      "fieldtype": "Select",
+      "label": "State",
+      "options": "New\nHandled\nIgnored",
+      "default": "New",
+      "in_list_view": 1,
+      "search_index": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "conversation",
+      "fieldtype": "Link",
+      "label": "Conversation",
+      "options": "Jarvis Conversation",
+      "search_index": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "request_message",
+      "fieldtype": "Data",
+      "label": "Chat Message",
+      "read_only": 1,
+      "search_index": 1
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1
+    },
+    {
+      "role": "Jarvis Admin",
+      "read": 1
+    },
+    {
+      "role": "Jarvis User",
+      "read": 1
+    }
+  ]
+}

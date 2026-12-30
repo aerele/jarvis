@@ -336,6 +336,184 @@ class TestAdminGate(_UsageTestBase):
 		self.assertIn(USER_A, users)
 		self.assertEqual(users[USER_A]["monthly_token_limit"], 99)
 
+	def test_admin_list_includes_users_without_settings_and_sorts_by_spend(self):
+		# USER_B has no settings row yet; USER_A gets higher spend than USER_B.
+		self.assertFalse(frappe.db.exists(USETT, {"user": USER_B}))
+		_make_session("agent:sort-a", USER_A)
+		usage.record_turn_usage(
+			"agent:sort-a", {"totalTokensFresh": True, "inputTokens": 500, "outputTokens": 100}
+		)
+		out = user_settings_api.admin_list_user_usage()
+		self.assertTrue(out["ok"])
+		rows = out["data"]
+		by_user = {r["user"]: r for r in rows}
+		self.assertIn(USER_A, by_user)
+		self.assertIn(USER_B, by_user)
+		self.assertEqual(by_user[USER_B]["month_tokens"], 0)
+		self.assertEqual(by_user[USER_B]["monthly_token_limit"], 0)
+		order = [r["user"] for r in rows]
+		self.assertLess(order.index(USER_A), order.index(USER_B))
+
+	def test_admin_get_user_usage_report_day_model_breakdown(self):
+		from unittest.mock import patch
+
+		from frappe.utils import today
+
+		d0 = today()
+		groups = [
+			frappe._dict(
+				day=d0,
+				model="claude-haiku-4-5",
+				profile_agent_id="",
+				recorded_provider="anthropic-0",
+				recorded_auth_mode="api_key",
+				turns=2,
+				tokens_in=1000,
+				tokens_out=200,
+				cache_read=0,
+				cache_write=300,
+				cache_reported=1,
+			)
+		]
+		with patch("jarvis.chat.usage_dashboard._turn_groups", return_value=groups):
+			out = user_settings_api.admin_get_user_usage_report(user=USER_A, period="30d")
+		self.assertTrue(out["ok"])
+		data = out["data"]
+		self.assertEqual(data["summary"]["displayedTokens"], 1500)
+		self.assertEqual(data["summary"]["turns"], 2)
+		self.assertEqual(len(data["dailyModels"]), 1)
+		self.assertEqual(data["dailyModels"][0]["date"], d0)
+		self.assertEqual(data["dailyModels"][0]["model"], "claude-haiku-4-5")
+		self.assertEqual(data["dailyModels"][0]["provider"], "anthropic")
+		self.assertEqual(data["dailyModels"][0]["displayedTokens"], 1500)
+
+		frappe.set_user(USER_PLAIN)
+		with self.assertRaises(frappe.PermissionError):
+			user_settings_api.admin_get_user_usage_report(user=USER_A, period="30d")
+
+	def _reset_fixture(self, limit_period: str) -> None:
+		_make_session("agent:reset-a", USER_A)
+		user_settings_api.admin_set_user_limit(
+			user=USER_A, monthly_token_limit=1000, limit_period=limit_period
+		)
+		for model, tokens_in, tokens_out in (("gpt-5.5", 400, 100), ("claude-x", 30, 20)):
+			usage.record_turn_usage(
+				"agent:reset-a",
+				{
+					"totalTokensFresh": True,
+					"inputTokens": tokens_in,
+					"outputTokens": tokens_out,
+					"model": model,
+				},
+			)
+
+	def _counters(self) -> dict:
+		return frappe.db.get_value(
+			USETT,
+			{"user": USER_A},
+			["month_input_tokens", "month_output_tokens", "month_tokens", "period_tokens", "total_tokens"],
+			as_dict=True,
+		)
+
+	def test_admin_reset_clears_the_window_and_month_but_keeps_the_lifetime_total(self):
+		self._reset_fixture("Weekly")
+		self.assertEqual(self._counters().period_tokens, 550)
+
+		out = user_settings_api.admin_reset_user_tokens(user=USER_A)
+
+		self.assertTrue(out["ok"])
+		data = out["data"]
+		self.assertEqual((data["month_tokens"], data["period_tokens"], data["total_tokens"]), (0, 0, 550))
+		self.assertEqual({m["month_tokens"] for m in data["per_model"]}, {0})
+		after = self._counters()
+		self.assertEqual(
+			(after.month_input_tokens, after.month_output_tokens, after.month_tokens, after.period_tokens),
+			(0, 0, 0, 0),
+		)
+		self.assertEqual(after.total_tokens, 550)
+		# The window starts over: the next turn counts from 0.
+		usage.record_turn_usage(
+			"agent:reset-a",
+			{"totalTokensFresh": True, "inputTokens": 5, "outputTokens": 2, "model": "gpt-5.5"},
+		)
+		after = self._counters()
+		self.assertEqual((after.period_tokens, after.month_tokens, after.total_tokens), (7, 7, 557))
+
+	def test_admin_reset_of_one_model_keeps_the_month_totals_equal_to_the_rows(self):
+		self._reset_fixture("All time")
+		out = user_settings_api.admin_reset_user_tokens(user=USER_A, model="gpt-5.5")
+		rows = {m["model"]: m["month_tokens"] for m in out["data"]["per_model"]}
+		self.assertEqual(rows, {"gpt-5.5": 0, "claude-x": 50})
+		after = self._counters()
+		self.assertEqual(
+			(after.month_input_tokens, after.month_output_tokens, after.month_tokens), (30, 20, 50)
+		)
+		self.assertEqual(after.month_tokens, sum(rows.values()))
+		self.assertEqual(after.total_tokens, 550)
+		# A model with no row this month changes nothing.
+		user_settings_api.admin_reset_user_tokens(user=USER_A, model="never-used")
+		self.assertEqual(self._counters(), after)
+
+	def test_admin_reset_gives_a_blocked_all_time_user_the_whole_cap_again(self):
+		self._reset_fixture("All time")
+		user_settings_api.admin_set_user_limit(user=USER_A, monthly_token_limit=550)
+		self.assertEqual(policy.validate_can_send(USER_A), (False, "usage_limit"))
+
+		data = user_settings_api.admin_reset_user_tokens(user=USER_A)["data"]
+		self.assertEqual((data["total_tokens"], data["total_tokens_at_reset"]), (550, 550))
+		self.assertEqual(policy.validate_can_send(USER_A), (True, None))
+
+		def turn(tokens):
+			usage.record_turn_usage(
+				"agent:reset-a", {"totalTokensFresh": True, "inputTokens": tokens, "outputTokens": 1}
+			)
+
+		turn(548)
+		self.assertEqual(policy.validate_can_send(USER_A), (True, None))
+		turn(0)
+		self.assertEqual(policy.validate_can_send(USER_A), (False, "usage_limit"))
+		self.assertEqual(self._counters().total_tokens, 1100)
+
+		listed = next(u for u in user_settings_api.admin_list_user_usage()["data"] if u["user"] == USER_A)
+		report = user_settings_api.admin_get_user_usage_report(user=USER_A)["data"]["user"]
+		for row in (listed, report):
+			self.assertEqual((row["total_tokens"], row["total_tokens_at_reset"]), (1100, 550))
+
+	def test_all_time_cap_counts_from_a_reset_made_under_another_period(self):
+		self._reset_fixture("Weekly")
+		user_settings_api.admin_reset_user_tokens(user=USER_A)
+		user_settings_api.admin_set_user_limit(user=USER_A, monthly_token_limit=100, limit_period="All time")
+		self.assertEqual(policy.validate_can_send(USER_A), (True, None))
+
+	def test_admin_reset_of_one_model_does_not_free_an_all_time_cap(self):
+		self._reset_fixture("All time")
+		user_settings_api.admin_set_user_limit(user=USER_A, monthly_token_limit=550)
+		data = user_settings_api.admin_reset_user_tokens(user=USER_A, model="gpt-5.5")["data"]
+		self.assertEqual(data["total_tokens_at_reset"], 0)
+		self.assertEqual(policy.validate_can_send(USER_A), (False, "usage_limit"))
+
+	def test_admin_reset_before_the_new_column_exists(self):
+		self._reset_fixture("Weekly")
+		real = frappe.db.has_column
+		with patch.object(
+			frappe.db, "has_column", side_effect=lambda dt, col: col != usage.RESET_FIELD and real(dt, col)
+		):
+			out = user_settings_api.admin_reset_user_tokens(user=USER_A)
+		self.assertTrue(out["ok"])
+		self.assertEqual(self._counters().period_tokens, 0)
+
+	def test_admin_reset_leaves_the_commit_to_the_request(self):
+		self._reset_fixture("Weekly")
+		frappe.db.commit()
+		user_settings_api.admin_reset_user_tokens(user=USER_A)
+		frappe.db.rollback()
+		self.assertEqual(self._counters().month_tokens, 550)
+
+	def test_admin_reset_is_for_admins_only(self):
+		frappe.set_user(USER_PLAIN)
+		with self.assertRaises(frappe.PermissionError):
+			user_settings_api.admin_reset_user_tokens(user=USER_A)
+
 
 # --------------------------------------------------------------------------- #
 # 4. record_turn_usage — accumulation math + month rollover + skips

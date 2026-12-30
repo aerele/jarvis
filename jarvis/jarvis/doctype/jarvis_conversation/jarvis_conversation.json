@@ -25,6 +25,7 @@
   "filebox_active_source_file",
   "auto_mode",
   "auto_mode_at",
+  "whatsapp_assistant",
   "collaboration_active",
   "collaboration_epoch"
  ],
@@ -292,6 +293,16 @@
    "no_copy": 1,
    "read_only": 1,
    "description": "When auto_mode was switched on (record/observability only). Server-set only (db set_value)."
+  },
+  {
+   "fieldname": "whatsapp_assistant",
+   "fieldtype": "Check",
+   "label": "Started From WhatsApp",
+   "default": "0",
+   "hidden": 1,
+   "no_copy": 1,
+   "read_only": 1,
+   "description": "The WhatsApp assistant started this chat. It can only read, and propose drafts of a Sales Invoice, Sales Order or Quotation on the Approval Board. Server-set only, and never cleared."
   },
   {
    "fieldname": "status",

@@ -125,6 +125,7 @@ function detailStub(kind, cls) {
 }
 vi.mock("./PendingActionDetail.vue", detailStub("held", "held-detail"));
 vi.mock("./PendingChatDetail.vue", detailStub("chat", "chat-detail"));
+vi.mock("./WhatsappDraftDetail.vue", detailStub("whatsapp", "whatsapp-detail"));
 vi.mock("./SheetDetail.vue", detailStub("sheet", "sheet-detail"));
 vi.mock("./IntakeReviewDetail.vue", () => ({
 	default: {
@@ -499,6 +500,20 @@ describe("ApprovalsBoard one inbox", () => {
 		expect(group(w).text()).not.toContain("1 file waiting");
 		expect(pane(w).find(".held-detail .who").text()).toBe("held PA-2");
 		expect(route.query).toEqual({ held: "PA-2" });
+	});
+
+	it("opens a WhatsApp draft in its own detail and links it like a held row", async () => {
+		state.lane.push({
+			...state.lane.find((r) => r.kind === "chat"),
+			name: "PA-W",
+			kind: "whatsapp_draft",
+			conversation_title: "WhatsApp: invoice ABC",
+		});
+		const w = await board();
+		await actionRow(w, "WhatsApp: invoice ABC").trigger("click");
+		expect(pane(w).find(".whatsapp-detail .who").text()).toBe("whatsapp PA-W");
+		expect(pane(w).text()).toContain("WhatsApp draft");
+		expect(route.query).toEqual({ held: "PA-W" });
 	});
 
 	it("deciding a chat card drops it, refreshes the badge and selects the next row", async () => {

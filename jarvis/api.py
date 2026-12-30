@@ -15,6 +15,7 @@ from jarvis._plugin_auth import (
 	PluginAuthError,
 	validate_plugin_request,
 	validate_private_input_recovery_request,
+	validate_tool_status_request,
 )
 from jarvis._session import impersonate
 from jarvis.chat import txn
@@ -39,6 +40,7 @@ from jarvis.permissions import (
 from jarvis.tools import _report_snapshots
 from jarvis.tools._result_guard import MAX_RESULT_CHARS, enforce_result_budget, measure
 from jarvis.tools.registry import _ACCEPTED_PARAMS, _OPTIONAL_PARAMS, dispatch
+from jarvis.whatsapp.assistant import privacy as whatsapp_privacy
 
 _REGISTERED_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,79}$")
 _PRIVATE_INPUT_RECOVERY_BODY = b"{}"
@@ -266,7 +268,6 @@ def _private_input_recovery_unavailable() -> dict:
 def _private_input_recovery_user(session_key: str) -> str | None:
 	"""Return a live legacy Deposit run-as user, without a customer receipt."""
 	from jarvis.chat.collaboration import is_collaborative_session, legacy_session_user
-	from jarvis.chat.device import session_device_is_stale
 	from jarvis.permissions import is_valid_unattended_owner
 
 	try:
@@ -275,16 +276,7 @@ def _private_input_recovery_user(session_key: str) -> str | None:
 		user = legacy_session_user(session_key)
 		if not is_valid_unattended_owner(user):
 			return None
-		try:
-			row_device = (
-				frappe.db.get_value("Jarvis Chat Session", {"session_key": session_key}, "chat_device_id")
-				or ""
-			).strip()
-		except Exception:
-			# Preserve normal plugin-call compatibility during the column rollout.
-			row_device = ""
-		current_device = (frappe.db.get_single_value("Jarvis Settings", "chat_device_id") or "").strip()
-		if session_device_is_stale(row_device, current_device):
+		if _session_device_stale(session_key):
 			return None
 		return user
 	except (frappe.PermissionError, AttributeError, TypeError):
@@ -464,21 +456,7 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 		#      through - we tolerate the AttributeError-ish read failure
 		#      so call_tool doesn't 500 on the first call after a deploy.
 		# Once everyone is migrated the strict check applies uniformly.
-		try:
-			row_device = (
-				frappe.db.get_value(
-					"Jarvis Chat Session",
-					{"session_key": session_key},
-					"chat_device_id",
-				)
-				or ""
-			).strip()
-		except Exception:
-			row_device = ""
-		current_device = (frappe.db.get_single_value("Jarvis Settings", "chat_device_id") or "").strip()
-		from jarvis.chat.device import session_device_is_stale
-
-		if session_device_is_stale(row_device, current_device):
+		if _session_device_stale(session_key):
 			_record_auth_rejected("stale_session", actor=plugin_user)  # activity, plan 4.3(5)
 			frappe.local.response.http_status_code = 401
 			from jarvis.tools import _delegate_capability
@@ -684,6 +662,68 @@ def vouch_session(pinned_instance_id: str | None = None) -> dict:
 	return {"known": known, "instance_id": own_id}
 
 
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def tool_call_status(tool_call_id: str | None = None) -> dict:
+	"""How a write tool call the plugin stopped waiting for ended
+	(``jarvis.chat.tool_write_ledger``). Signed and resolved like ``call_tool``'s plugin
+	path; the session key selects the conversation, so a call reads only its own chat's
+	ledger. Never runs a tool. Its own rate bucket: a timed-out write is polled every 3 s."""
+	try:
+		session_key = validate_tool_status_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.chat import tool_write_ledger
+	from jarvis.tools import _private_output
+
+	if refusal := _status_session_refusal(session_key):
+		return refusal
+	conversation = frappe.db.get_value("Jarvis Conversation", {"session_key": session_key}, "name")
+	call_id = _private_output.safe_tool_call_id(tool_call_id)
+	return {"ok": True, "data": tool_write_ledger.status(conversation, call_id)}
+
+
+def _status_session_refusal(session_key: str) -> dict | None:
+	"""The session checks ``call_tool`` makes before it dispatches: a chat session row
+	for a live user, bound to the current device pairing. A shared chat answers
+	``unknown``: its calls are never tracked."""
+	from jarvis.chat.collaboration import legacy_session_user
+
+	try:
+		user = legacy_session_user(session_key)
+	except frappe.PermissionError:
+		return {"ok": True, "data": {"state": "unknown"}}
+	if not user:
+		frappe.local.response.http_status_code = 400
+		return _error("InvalidArgumentError", "unknown session")
+	if not frappe.db.get_value("User", user, "enabled"):
+		frappe.local.response.http_status_code = 403
+		return _error("PermissionError", "session user is disabled or unknown")
+	if _session_device_stale(session_key):
+		frappe.local.response.http_status_code = 401
+		return _error("AuthenticationError", "session is bound to a previous device pairing")
+	return None
+
+
+def _session_device_stale(session_key: str) -> bool:
+	"""True when ``session_key`` was issued under a device pairing the bench has since
+	replaced. The one device check of every signed plugin entry point (``call_tool``,
+	``tool_call_status``, the private-input recovery). A failed read of the session's
+	``chat_device_id`` (a bench not yet migrated to that column) counts as not stale,
+	so a deploy never turns every call into a 500. The reads and their order are the
+	ones each of those paths made before it shared this."""
+	from jarvis.chat.device import session_device_is_stale
+
+	try:
+		row_device = (
+			frappe.db.get_value("Jarvis Chat Session", {"session_key": session_key}, "chat_device_id") or ""
+		).strip()
+	except Exception:
+		row_device = ""
+	current_device = (frappe.db.get_single_value("Jarvis Settings", "chat_device_id") or "").strip()
+	return session_device_is_stale(row_device, current_device)
+
+
 def _dispatch_current_user(tool: str, args: dict | str | None) -> dict:
 	return _run_tool(tool, args)
 
@@ -813,7 +853,7 @@ def _dispatch_from_session(
 	"""
 	# impersonate is session-safe: a bare frappe.set_user in this HTTP path
 	# would gut the caller's cookie session sid + data and log them out.
-	from jarvis.chat import agent_run_steps, connector_focus, macro_report_wait
+	from jarvis.chat import agent_run_steps, connector_focus, macro_report_wait, tool_write_ledger
 	from jarvis.chat.collaboration import require_legacy_session
 	from jarvis.tools import _agent_run_ctx, _delegate_capability, _private_output
 
@@ -826,6 +866,7 @@ def _dispatch_from_session(
 	# header), keys the out-of-band receipt idempotency. Absent today => no dedupe,
 	# but the seq race is still fixed under the conversation lock.
 	tool_call_id = None
+	write_entry = None
 	_agent_run_ctx.set_session_key(session_key)
 	redaction_token = None
 	try:
@@ -1098,6 +1139,30 @@ def _dispatch_from_session(
 			# The digest of what the run is allowed to see, taken before it: access that
 			# changes during a long run must not be stamped on rows of the old access.
 			snapshot_digest = _pre_run_digest(tool, parsed_args)
+			# Write ledger: a write whose caller stops waiting still ends done or failed,
+			# and no new write starts while an orphaned one runs (tool_write_ledger).
+			if tool_write_ledger.tracks(
+				is_write=tool in _WRITE_TOOLS,
+				conversation=conv,
+				tool_call_id=tool_call_id,
+				preview=isinstance(parsed_args, dict) and _as_bool(parsed_args.get("preview")),
+				private=result_mode is not None or _private_output.metadata_redacted(),
+			):
+				write_entry = tool_write_ledger.begin(conv, tool_call_id, tool, parsed_args)
+				if isinstance(write_entry, dict):
+					refusal, write_entry = write_entry, None
+					# A repeat of the SAME call id gets no receipt: the first call owns the
+					# receipt for that id, and one written here would make the real result
+					# a deduped no-op, leaving "still running" in the chat for a saved write.
+					if not isinstance(refusal, tool_write_ledger.SameCall):
+						_persist_and_publish_tool_call(
+							session_key=session_key,
+							tool=tool,
+							args=parsed_args,
+							result=refusal,
+							tool_call_id=tool_call_id,
+						)
+					return dict(refusal)
 			started_ms = time.monotonic()
 			try:
 				with (
@@ -1112,6 +1177,8 @@ def _dispatch_from_session(
 
 					copy_source.remember(conv, result)
 			except Exception as exc:
+				if write_entry is not None:
+					tool_write_ledger.abort(write_entry, exc)
 				# A tool that raised past _run_tool's envelope translation is a real
 				# fault; try to leave an honest step saying the attempt happened and
 				# failed. Strictly best-effort: on a true 500 Frappe's request handler
@@ -1191,21 +1258,52 @@ def _dispatch_from_session(
 						**snapshot,
 					)
 				receipt = result
-			_persist_and_publish_tool_call(
-				session_key=session_key,
-				tool=tool,
-				args=parsed_args,
-				result=receipt,
-				tool_call_id=tool_call_id,
-			)
+			if write_entry is not None:
+				# HERE, before the receipt: persist_tool_receipt commits first thing, and the
+				# ledger's running -> done must ride the same transaction as the tool's write.
+				# Nothing above commits. A tracked call is never private, so receipt is result.
+				result = receipt = tool_write_ledger.finish(write_entry, result)
+				if write_entry.rolled_back:
+					_record_lost_write(step_run, tool, parsed_args, result, started_ms)
+			try:
+				_persist_and_publish_tool_call(
+					session_key=session_key,
+					tool=tool,
+					args=parsed_args,
+					result=receipt,
+					tool_call_id=tool_call_id,
+				)
+			except Exception as exc:
+				if write_entry is not None:
+					# The 500 that follows rolls back the ledger's close with the write: say
+					# failed now, or a poll and a same-id retry would read "running".
+					tool_write_ledger.abort(write_entry, exc)
+				raise
 			return result
 	finally:
+		if isinstance(write_entry, tool_write_ledger.Entry):
+			write_entry.disarm()  # belt: never watch a commit after this call's run
 		if redaction_token is not None:
 			_private_output.end_delegate_redaction(redaction_token)
 		_agent_run_ctx.clear_session_key()
 		_agent_run_ctx.take_armed_by_macro()  # belt: never leak an armed marker across dispatches
 		_agent_run_ctx.take_armed_by_skill()  # belt: same for the approved-skill-run marker
 		_agent_run_ctx.take_request_autorun_applied()  # belt: same for the request-scoped marker
+
+
+def _record_lost_write(step_run, tool: str, args, result: dict, started_ms: float) -> None:
+	"""A write that lost the ledger fence was rolled back whole, and the ok step and
+	audit row it had made went with it. Leave a failed step and audit line in their
+	place; the chat receipt (the WriteTimedOut envelope) follows as usual. Both
+	recorders are best-effort; this never raises over the result."""
+	message = (result.get("error") or {}).get("message") or ""
+	try:
+		_record_tool_step(step_run, tool, args, None, ok=False, started_ms=started_ms, error_message=message)
+		audit.record(tool=tool, args=args, ok=False, error_code="WriteTimedOut", error_message=message)
+	except Exception:
+		frappe.log_error(
+			title="jarvis.tool_write_ledger: lost write trail failed", message=frappe.get_traceback()
+		)
 
 
 # A run this slow is not snapshotted: the create would push the call past the plugin's 30 s abort.
@@ -4836,6 +4934,7 @@ def _waiting_card_label(conversation: str | None, owner_user: str | None) -> str
 	return f' (the waiting card: "{summary}")' if summary else ""
 
 
+@whatsapp_privacy.for_chat
 def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | None = None) -> dict:
 	"""Parse args + dispatch + wrap in the bench's standard envelope.
 
@@ -4872,6 +4971,17 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 
 	# S6: a tool body (e.g. run_method -> call_tool) must never re-enter the gate.
 	refuse_in_tool_dispatch()
+	# A chat started from WhatsApp: a write that never asks is refused here, and every
+	# other one waits for a card (``_must_card`` below).
+	from jarvis.whatsapp.assistant.chat import is_assistant_chat
+
+	from_whatsapp = is_assistant_chat(conversation)
+	if from_whatsapp:
+		from jarvis.whatsapp.assistant import gate as whatsapp_gate
+
+		if refused := whatsapp_gate.refusal(tool):
+			_record_denied_call(tool, refused["error"]["code"])  # activity, plan 4.3(3)
+			return refused
 	# #493: "Enable Business Wiki" is the operator's only wiki kill switch, so it
 	# must refuse the agent-facing wiki tools too, not only the automatic
 	# behaviours. Checked HERE, ahead of everything, because update_wiki is a
@@ -4892,6 +5002,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		args = _parse_args(raw_args, tool)
 	except JarvisError as e:
 		return _error(type(e).__name__, str(e))
+	if from_whatsapp and is_write and (answer := whatsapp_gate.write(tool, args, conversation)):
+		return answer
 	if shared_permit:
 		from jarvis.chat.collaboration_tools import tool_kind, validate_targets
 
@@ -4930,7 +5042,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# does a run_method or a workflow action that deletes or cancels: those verbs are
 	# braked as tools (_BRAKE), and nothing else may be the way around that.
 	_must_card = (
-		_risk == "sensitive"
+		from_whatsapp  # forwarded text is in its context: a person sees every change
+		or _risk == "sensitive"
 		or _guarded
 		or (tool == "run_method" and _run_method_brakes(args))
 		or (tool == "apply_workflow_action" and _workflow_brakes(args))
@@ -4962,7 +5075,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# File Box write policy (PR-2c): FIRST, after the P0d normalisation, so an
 	# unattended File Box run never reaches the preview / park / auto-apply paths
 	# below with a write the policy did not decide. None = not its call.
-	if conversation and is_write and not shared_permit:
+	if conversation and is_write and not shared_permit and not from_whatsapp:
 		from jarvis.chat import held_writes
 
 		verdict = held_writes.apply(tool, args, conversation)
@@ -5045,7 +5158,10 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# row lookup. call_connector stays in _GATED_WRITES / _ARMED_SKIP_NEVER /
 	# _SKILL_AUTORUN_NEVER unchanged (writes still park; the partition invariants
 	# hold); only a proven safe read is exempted here.
-	_connector_safe_read = tool == "call_connector" and _connector_call_is_safe_read(args)
+	# In a WhatsApp chat it parks too: even a read sends its arguments to another company.
+	_connector_safe_read = (
+		tool == "call_connector" and not from_whatsapp and _connector_call_is_safe_read(args)
+	)
 	if (
 		tool in _GATED_WRITES
 		or (is_write and _is_bulk_call(args))
@@ -5180,7 +5296,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# run the raw, unfenced tool). Placed ABOVE the armed-macro, skill-autorun and
 		# "confirm all" branches too, so no uncarded run pre-empts the fence into the
 		# raw covered write (a typed "confirm all" arms request_autorun on any chat).
-		if conv and tool == "update_wiki" and _conv_flags.get("file_box"):
+		if conv and tool == "update_wiki" and _conv_flags.get("file_box") and not from_whatsapp:
 			# REVIEW-BEFORE-LANDING: an unattended file-box run never writes the
 			# shared org wiki directly. HOLD the fenced write as a Pending reviewer
 			# proposal (approvals_api.approve_wiki_write replays it through the same
@@ -5765,6 +5881,12 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		if draft_for_model is not None:
 			# A parked draft: the person reads the card, the model gets a short result.
 			return draft_card.short_result(tool, draft_for_model, preview)
+		if from_whatsapp:
+			# The trial run holds the whole record, with the fields this chat hides from the
+			# model. The person reads the card in Jarvis.
+			note = preview.get("note") if isinstance(preview, dict) else None
+			data = {"status": "pending_confirmation", "tool": tool, **({"note": note} if note else {})}
+			return {"ok": True, "data": data}
 		return {
 			"ok": True,
 			"data": {

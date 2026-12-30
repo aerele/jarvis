@@ -62,6 +62,9 @@ _JARVIS_DENY = {
 	"Webhook Request Log",
 	"Jarvis Conversation",
 	"Jarvis Chat Message",
+	# Private WhatsApp messages, and who is linked to which number.
+	"Jarvis WhatsApp Inbound",
+	"Jarvis WhatsApp User",
 	# Audit rows: a trigger on them would amplify, since each fire's own reads
 	# insert more Activity Event rows (and its writes more Agent Write rows).
 	"Jarvis Activity Event",

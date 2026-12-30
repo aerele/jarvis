@@ -538,6 +538,9 @@ def list_approvals_page(
 	return out
 
 
+_WHATSAPP_WAITS_DAYS = 6
+
+
 def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict]:
 	"""Conversations OWNED by ``me`` whose ball is in the user's court:
 	the last message is an assistant turn that ENDED cleanly (not
@@ -562,6 +565,23 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 		if _ar.sheet_ready()
 		else ""
 	)
+	# A WhatsApp request without a draft always waits for its owner, who may not have the
+	# chat open: also when the reply asks nothing or the turn failed. Bounded below the 7
+	# days after which a decided draft is purged, or every old request would come back.
+	from jarvis.whatsapp.assistant.chat import flag_ready
+
+	assistant_waits = (
+		"""(c.whatsapp_assistant = 1 AND m.creation > %(wa_since)s AND NOT EXISTS (SELECT 1 FROM `tabJarvis Pending Action` wp
+		                WHERE wp.conversation = c.name AND wp.kind = 'whatsapp_draft'
+		                AND wp.status IN ('Pending', 'Executing', 'Executed', 'Discarded'))
+		    -- answered on WhatsApp: only a turn that failed still waits here
+		    AND (COALESCE(m.error, '') != '' OR NOT EXISTS (SELECT 1 FROM `tabJarvis WhatsApp Message` wm
+		                WHERE wm.reference_doctype = 'Jarvis Conversation' AND wm.reference_name = c.name
+		                AND wm.creation >= m.creation
+		                AND wm.status IN ('Queued', 'Sent', 'Delivered', 'Read'))))"""
+		if flag_ready()
+		else "0"
+	)
 	rows = frappe.db.sql(
 		"""SELECT c.name AS conversation, c.title, c.origin_page,
 		m.content, m.creation AS last_at
@@ -578,7 +598,9 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 		AND m.role = 'assistant'
 		AND m.streaming = 0
 		AND COALESCE(m.recovering, 0) = 0
-		AND COALESCE(m.error, '') = ''
+		AND ("""
+		+ assistant_waits
+		+ """ OR (COALESCE(m.error, '') = ''
 		-- a structured jarvis-ask fence always qualifies (a deliberate agent
 		-- question). A bare "?" only qualifies with real work depth — a tool
 		-- call or a genuine back-and-forth (>=2 user turns) — otherwise every
@@ -594,7 +616,7 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 		                WHERE um.conversation = c.name AND um.role = 'user') >= 2
 		        )
 		    )
-		)
+		)))
 		AND NOT EXISTS (SELECT 1 FROM `tabJarvis Approval Request` ar
 		                WHERE ar.conversation = c.name
 		                AND ar.status = 'Pending' AND ar.source = 'Chat')
@@ -603,7 +625,12 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 		+ """
 		ORDER BY m.creation DESC
 		LIMIT 10""",
-		{"me": me, "fence": "%```jarvis-ask%", "qmark": "%?%"},
+		{
+			"me": me,
+			"fence": "%```jarvis-ask%",
+			"qmark": "%?%",
+			"wa_since": frappe.utils.add_days(frappe.utils.now_datetime(), -_WHATSAPP_WAITS_DAYS),
+		},
 		as_dict=True,
 	)
 	return [
@@ -611,7 +638,7 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 			"conversation": r.conversation,
 			"title": r.title or "",
 			"origin_page": r.origin_page or "",
-			"question_excerpt": question_excerpt(r.content),
+			"question_excerpt": question_excerpt(r.content) or "Open the chat to continue.",
 			"last_at": str(r.last_at or ""),
 		}
 		for r in rows
@@ -869,6 +896,7 @@ def pending_count() -> int:
 		_ar_pending_count()
 		+ _held_pending_count(me, "System Manager" in frappe.get_roles())
 		+ _chat_pending_count(me)
+		+ _whatsapp_pending_count(me)
 	)
 
 
@@ -1814,6 +1842,7 @@ def _held_refusal(reason_code: str, message: str, **extra) -> dict:
 # A chat card is on its conversation until then; the board lists it at once (decision 4).
 BOARD_BADGE_DELAY_S = 600
 CHAT = "chat"
+WHATSAPP = "whatsapp_draft"
 
 
 def _badge_cutoff():
@@ -1904,6 +1933,15 @@ def _held_pending_count(me: str, is_sm: bool) -> int:
 	)[0][0]
 
 
+def _whatsapp_pending_count(me: str) -> int:
+	"""WhatsApp drafts badge at once: their owner is not looking at the chat."""
+	from jarvis.chat.pending_actions._store import table_ready
+
+	if not table_ready():
+		return 0
+	return frappe.db.count("Jarvis Pending Action", {"kind": WHATSAPP, "status": "Pending", "owner_user": me})
+
+
 def _waiters_count(name: str) -> int:
 	return frappe.db.count(
 		"Jarvis Pending Action Waiter", {"parent": name, "parenttype": "Jarvis Pending Action"}
@@ -1952,7 +1990,7 @@ def list_pending_actions_lane() -> dict:
 	# makes those chat rows fail closed below rather than showing a stale card.
 	fence_column = f", pa.`{PENDING_ACTION_FENCE_FIELD}`" if pending_action_fences_ready() else ""
 	# One capped query per kind: an SM's backlog of held rows never crowds out their own cards.
-	for kind, any_owner in ((HELD, sm), (CHAT, 0)):
+	for kind, any_owner in ((HELD, sm), (CHAT, 0), (WHATSAPP, 0)):
 		rows += frappe.db.sql(
 			"""SELECT pa.name, pa.kind, pa.status, pa.summary, pa.card, pa.owner_user, pa.creation"""
 			+ fence_column
@@ -2016,7 +2054,7 @@ def list_pending_actions_lane() -> dict:
 			"created_at": str(r.creation),
 			"age": _age_s(r.creation),
 		}
-		if r.kind == CHAT:
+		if r.kind in (CHAT, WHATSAPP):
 			row.update(_chat_link(r.conversation, r.conversation_title, r.origin_page))
 		else:
 			row.update(waiters_count=int(r.waiters_count or 0), for_user=_for_user(r.owner_user, me))
@@ -2104,6 +2142,30 @@ def _chat_detail(row) -> dict:
 			if code == "safety_update"
 			else ""
 		),
+	}
+
+
+def _whatsapp_detail(row) -> dict:
+	"""A WhatsApp draft for its owner: the card with the reply, then what came of both."""
+	from jarvis.chat.pending_actions._store import PENDING, REASON_TEXT
+	from jarvis.whatsapp.assistant import reply
+
+	title = frappe.db.get_value("Jarvis Conversation", row.conversation, "title")
+	return {
+		"name": row.name,
+		"kind": row.kind,
+		"status": row.status,
+		"summary": row.summary or "",
+		"card": json.loads(row.card) if row.card else None,
+		"created_at": str(row.creation),
+		"age": _age_s(row.creation),
+		**_chat_link(row.conversation, title, ""),
+		"can_act": int(row.status == PENDING),
+		"reason_code": row.reason_code or "",
+		"reason": REASON_TEXT.get(row.reason_code, ""),
+		"result_doctype": row.result_doctype or "",
+		"result_name": row.result_name or "",
+		"reply_status": reply.status_of(row.name),
 	}
 
 
@@ -2224,7 +2286,7 @@ def get_pending_action(name: str, slim: int | str | None = None) -> dict:
 	from jarvis.chat.pending_actions._store import TERMINAL, get_row
 
 	me = authenticated_user()
-	row = _authorized_held(name, me, kinds=(HELD, CHAT, SHEET), acting=False)
+	row = _authorized_held(name, me, kinds=(HELD, CHAT, SHEET, WHATSAPP), acting=False)
 	if not row:
 		frappe.throw(_HELD_NOT_FOUND, frappe.DoesNotExistError)
 	if row.status in TERMINAL and not row.settled:
@@ -2232,6 +2294,8 @@ def get_pending_action(name: str, slim: int | str | None = None) -> dict:
 		row = get_row(row.name)
 	if row.kind == CHAT:
 		return _chat_detail(row)
+	if row.kind == WHATSAPP:
+		return _whatsapp_detail(row)
 	if row.kind == SHEET:
 		from jarvis.chat import held_sheet_board
 
@@ -2511,6 +2575,27 @@ def decide_held_action(name: str, action: str, use_existing: str | None = None) 
 		"reason_code": res.get("reason_code") or ("created" if res.get("ok") else ""),
 		"waiters_count": waiting,
 	}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def decide_whatsapp_draft(name: str, action: str, reply: str | None = None) -> dict:
+	"""Decide a draft that came from WhatsApp (its owner only). ``approve`` creates the
+	draft, then sends ``reply``, the text the person left on the card. ``reject`` saves and
+	sends nothing."""
+	from jarvis._session import authenticated_user
+	from jarvis.whatsapp.assistant import decide as whatsapp_decide
+
+	refuse_in_tool_dispatch()
+	action = str(action or "").strip()
+	if action not in ("approve", "reject"):
+		frappe.throw("Unknown action")
+	row = _authorized_held(name, authenticated_user(), kinds=(WHATSAPP,))
+	if not row:
+		return _held_refusal("not_found", _HELD_NOT_FOUND)
+	if action == "reject":
+		return whatsapp_decide.reject(row.name)
+	return whatsapp_decide.approve(row.name, reply)
 
 
 _EDITED_REASON = "Created on the Approval Board with edited values."

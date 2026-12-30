@@ -97,12 +97,14 @@ def record(session_key: str) -> bool:
 	if first:
 		# Activity event (plan 4.3(5)): already de-duplicated to one per key per 24 h by
 		# the claim above. No actor (the key is not ours) and no key in the row.
-		from jarvis import activity_log
-
-		activity_log.record(
-			"foreign_session", actor="", outcome="denied", code="unknown_session", channel="chat"
-		)
+		_log_activity("unknown_session")
 	return first
+
+
+def _log_activity(code: str, label: str = "") -> None:
+	from jarvis import activity_log
+
+	activity_log.record("foreign_session", actor="", label=label, outcome="denied", code=code, channel="chat")
 
 
 def record_instance_mismatch(session_key: str) -> bool:
@@ -111,9 +113,12 @@ def record_instance_mismatch(session_key: str) -> bool:
 	Also marks the site "instance changed" (every time, not once a day) so chat readiness
 	says so until a Re-verify passes."""
 	mark_instance_changed()
-	return _record(
+	first = _record(
 		_KEY_PREFIX + "mismatch:" + _digest(session_key), session_key, skip_known=False, mismatch=True
 	)
+	if first:
+		_log_activity("instance_mismatch", label="Site identity changed")
+	return first
 
 
 def instance_changed() -> bool:

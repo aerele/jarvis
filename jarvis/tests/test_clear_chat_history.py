@@ -568,8 +568,9 @@ class TestAWriteConflictInTheTrashHook(_ChatsTestCase):
 			patch("frappe.log_error") as log,
 		):
 			admission.on_conversation_trash(conv)
-		(row,) = log.call_args_list
-		self.assertEqual(row.kwargs["title"], "admission.on_conversation_trash")
+		# One row per failed step: the turn delete and the effect delete fail apart.
+		titles = {row.kwargs["title"] for row in log.call_args_list}
+		self.assertEqual(titles, {"admission.on_conversation_trash"})
 
 
 class TestStillRefusedInsideATool(_InDispatch):

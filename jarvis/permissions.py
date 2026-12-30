@@ -423,6 +423,27 @@ class ChangedThroughParentOnly:
 		)
 
 
+class WrittenByServerOnly:
+	"""Mix into a controller whose records only server code writes.
+
+	DocPerm rows alone do not stop Administrator, so a save or delete from Desk or REST is
+	refused here too. Server code says it means it with ``ignore_permissions``. A controller
+	with its own ``validate`` or ``on_trash`` calls ``super()``."""
+
+	def validate(self):
+		self._refuse_outside_write()
+
+	def on_trash(self):
+		self._refuse_outside_write()
+
+	def _refuse_outside_write(self):
+		if not self.flags.ignore_permissions:
+			frappe.throw(
+				frappe._("{0} records are managed by Jarvis.").format(frappe._(self.doctype)),
+				frappe.PermissionError,
+			)
+
+
 class NotRenamable:
 	"""Mix into a controller whose records must never be renamed or merged.
 

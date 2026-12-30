@@ -220,6 +220,12 @@ def openrouter_complete(
 	max_tokens: int = 2000,
 	temperature: float = 0,
 	timeout: int = 60,
+	*,
+	usage_feature: str = "openrouter_completion",
+	usage_user: str | None = None,
+	usage_scope: str | None = None,
+	conversation: str = "",
+	run_id: str = "",
 ) -> str:
 	"""One OpenRouter chat-completions call; returns the assistant text.
 
@@ -273,8 +279,10 @@ def openrouter_complete(
 				frappe.ValidationError,
 			)
 		try:
-			content = resp.json()["choices"][0]["message"]["content"]
+			body = resp.json()
+			content = body["choices"][0]["message"]["content"]
 		except Exception:
+			body = None
 			content = None
 		if not isinstance(content, str):
 			frappe.throw(
@@ -282,6 +290,36 @@ def openrouter_complete(
 					"The AI service (OpenRouter) sent a reply this site could not read. Wait a minute, then try again."
 				),
 				frappe.ValidationError,
+			)
+		if isinstance(body, dict) and isinstance(body.get("usage"), dict):
+			from jarvis.chat import usage as _usage
+
+			in_job = bool(getattr(frappe.local, "job", None))
+			sess_user = (getattr(frappe.session, "user", "") or "").strip()
+			if usage_scope == "workspace":
+				eff_user, eff_scope = "", "workspace"
+			elif usage_user is not None:
+				clean_u = usage_user.strip()
+				if clean_u and clean_u not in ("Administrator", "Guest"):
+					eff_user, eff_scope = clean_u, "user"
+				elif clean_u == "Administrator" and not in_job and usage_scope == "user":
+					eff_user, eff_scope = clean_u, "user"
+				else:
+					eff_user, eff_scope = "", (usage_scope or "workspace")
+			elif not in_job and sess_user and sess_user not in ("Administrator", "Guest"):
+				eff_user, eff_scope = sess_user, "user"
+			else:
+				eff_user, eff_scope = "", "workspace"
+
+			_usage.record_auxiliary_usage(
+				body["usage"],
+				feature=usage_feature or "openrouter_completion",
+				model=body.get("model") or payload["model"],
+				provider="openrouter",
+				user=eff_user,
+				run_id=(run_id or str(body.get("id") or "")).strip(),
+				conversation=conversation,
+				attribution_scope=eff_scope,
 			)
 		return content
 	frappe.throw(
@@ -320,7 +358,9 @@ def _is_no_speech(text: str) -> bool:
 	return not residue
 
 
-def _openrouter_transcribe(content: bytes, audio_format: str, model: str, api_key: str) -> str:
+def _openrouter_transcribe(
+	content: bytes, audio_format: str, model: str, api_key: str, *, user: str = ""
+) -> str:
 	"""Transcribe one complete recording through multimodal chat-completions.
 
 	There is one provider attempt. The desktop dictation store owns its retry,
@@ -384,9 +424,11 @@ def _openrouter_transcribe(content: bytes, audio_format: str, model: str, api_ke
 				frappe.ValidationError,
 			)
 		try:
-			choice = resp.json()["choices"][0]
+			body = resp.json()
+			choice = body["choices"][0]
 			text = choice["message"]["content"]
 		except Exception:
+			body = None
 			choice = {}
 			text = None
 		if not isinstance(text, str):
@@ -402,6 +444,21 @@ def _openrouter_transcribe(content: bytes, audio_format: str, model: str, api_ke
 					"The speech service sent no readable text for your recording. Record the note again, or type your message instead."
 				),
 				frappe.ValidationError,
+			)
+		if isinstance(body, dict) and isinstance(body.get("usage"), dict):
+			from jarvis.chat import usage as _usage
+
+			eff_user = (user or "").strip()
+			if eff_user in ("Administrator", "Guest"):
+				eff_user = ""
+			_usage.record_auxiliary_usage(
+				body["usage"],
+				feature="voice_stt",
+				model=body.get("model") or model,
+				provider="openrouter",
+				user=eff_user,
+				run_id=str(body.get("id") or "").strip(),
+				attribution_scope="user" if eff_user else "workspace",
 			)
 		return "" if _is_no_speech(text) else text.strip()
 	frappe.throw(
@@ -480,6 +537,7 @@ def transcribe_audio() -> dict:
 		_audio_format(upload),
 		cfg["model"],
 		cfg["api_key"],
+		user=user,
 	)
 	stt_ms = int((time.monotonic() - t_stt) * 1000)
 

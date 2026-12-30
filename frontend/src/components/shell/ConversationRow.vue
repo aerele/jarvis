@@ -163,7 +163,9 @@ const menuOptions = computed(() => [
 		onClick: () => store.toggleStar(props.conv.name),
 	},
 	{ label: "Rename", icon: "edit-3", onClick: startRename },
-	...(!props.conv.file_box && props.conv.origin_page !== "dashboards"
+	...(!props.conv.file_box &&
+	!props.conv.whatsapp_assistant &&
+	props.conv.origin_page !== "dashboards"
 		? [
 				{
 					label: __("Share…"),

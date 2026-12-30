@@ -651,6 +651,119 @@ class TestPanel5PrepareKill(_PipelineCase):
 		self.assertEqual(frappe.db.count(SESSION, {"user": TEST_USER}), 1)
 
 
+class TestPrepareCrashFreesTheSlot(_PipelineCase):
+	"""An error that escapes prepare must end the turn at once. It used to leave the turn
+	``preparing`` with its chat slot for 5+ minutes, so 4 crashes blocked every chat."""
+
+	def _run(self, rid, target, attribute, side_effect):
+		conv = self._mk_conv()
+		self._mk_turn(conv, rid, self._mk_msg(conv, content="hi"), "queued", version=1, reserved=1)
+		with (
+			self._gateway(_FakeSess()),
+			self._pump_on(),
+			patch.object(target, attribute, side_effect=side_effect),
+		):
+			prepare.run_prepare(rid, self._target)
+		return conv
+
+	def _errors(self, rid):
+		return [p for p in self._pubs if p.get("kind") == "run:error" and p.get("run_id") == rid]
+
+	def test_crash_ends_the_turn_and_shows_the_error_on_the_reply(self):
+		# A write conflict counts too: Frappe re-runs that job, but the re-run skips the turn.
+		for i, exc in enumerate((RuntimeError("boom"), frappe.QueryDeadlockError("conflict"))):
+			with self.subTest(exc=type(exc).__name__):
+				rid = f"pmp_crash_{i}"
+				self._run(rid, prepare, "_load_context", exc)
+				self.assertEqual(self._state(rid), "errored")
+				self.assertEqual(int(self._val(rid, "reserved")), 0)
+				reply = frappe.db.get_value(
+					MSG, self._val(rid, "assistant_message"), ["streaming", "error"], as_dict=True
+				)
+				self.assertEqual((int(reply.streaming), bool(reply.error)), (0, True))
+				self.assertEqual(len(self._errors(rid)), 1)
+
+	def test_crash_while_creating_the_reply_row_still_frees_the_slot(self):
+		rid = "pmp_crash_insert"
+		# A model switch waits for in-flight turns: the crash end must wake it.
+		with patch("jarvis.chat.llm_switch.apply_if_active") as switch:
+			self._run(rid, prepare, "_create_placeholder_locked", RuntimeError("boom"))
+		self.assertEqual(self._state(rid), "errored")
+		self.assertEqual(int(self._val(rid, "reserved")), 0)
+		self.assertEqual(len(self._errors(rid)), 1)
+		switch.assert_called_once()
+
+	def test_crash_before_the_reply_row_exists_creates_it_for_the_error(self):
+		"""The error text and Retry live on the reply row, so the handler must make one."""
+		rid, real, calls = "pmp_crash_early", prepare._attach_placeholder_unit, []
+
+		def once(*args):
+			calls.append(1)
+			if len(calls) == 1:
+				raise RuntimeError("boom")
+			return real(*args)
+
+		self._run(rid, prepare, "_attach_placeholder_unit", once)
+
+		self.assertEqual(self._state(rid), "errored")
+		reply = self._val(rid, "assistant_message")
+		self.assertEqual(
+			frappe.db.get_value(MSG, reply, ["streaming", "error"]), (0, "Could not prepare the message.")
+		)
+		self.assertEqual([p.get("message_id") for p in self._errors(rid)], [reply])
+
+	def test_repeated_write_conflicts_at_a_fenced_step_free_the_slot(self):
+		"""These steps catch their own conflict and used to return ``*_lost`` with the turn
+		still ``preparing``: the slot stayed held until the watchdog."""
+		units = ("_attach_placeholder_unit", "_store_dispatch_payload_unit", "_mark_ready_unit")
+		for i, unit in enumerate(units):
+			with self.subTest(unit=unit):
+				rid = f"pmp_crash_conflict_{i}"
+				self._run(rid, prepare, unit, frappe.QueryDeadlockError("conflict"))
+				self.assertEqual(self._state(rid), "errored")
+				self.assertEqual(int(self._val(rid, "reserved")), 0)
+				self.assertEqual(len(self._errors(rid)), 1)
+
+	def test_crash_log_names_the_run_and_the_chat(self):
+		rid = "pmp_crash_log"
+		with patch.object(frappe, "log_error") as log:
+			conv = self._run(rid, prepare, "_load_context", RuntimeError("boom"))
+		crashed = [
+			c.kwargs["message"] for c in log.call_args_list if c.kwargs.get("title") == "prepare.crashed"
+		]
+		self.assertEqual(len(crashed), 1)
+		self.assertIn(f"run_id={rid} conversation={conv}", crashed[0])
+
+	def test_failed_crash_log_does_not_keep_the_slot(self):
+		rid = "pmp_crash_nolog"
+		with patch.object(frappe, "log_error", side_effect=RuntimeError("log table down")):
+			self._run(rid, prepare, "_load_context", RuntimeError("boom"))
+		self.assertEqual(self._state(rid), "errored")
+		self.assertEqual(int(self._val(rid, "reserved")), 0)
+
+	def test_a_reply_stopped_during_the_crash_shows_no_error(self):
+		"""Stop lands after the handler's ownership check: the error must lose to it."""
+		rid, real = "pmp_crash_stopped", ts.prepare_errored
+
+		def stopped_first(run_id, version, error=None):
+			frappe.db.set_value(TURN, run_id, {"state": "cancelled", "version": version + 1})
+			return real(run_id, version, error=error)
+
+		with patch.object(ts, "prepare_errored", side_effect=stopped_first):
+			self._run(rid, prepare, "_load_context", RuntimeError("boom"))
+
+		self.assertEqual(self._state(rid), "cancelled")
+		self.assertFalse(frappe.db.get_value(MSG, self._val(rid, "assistant_message"), "error"))
+		self.assertEqual(self._errors(rid), [])
+
+	def test_crash_after_ready_does_not_error_the_turn(self):
+		rid = "pmp_crash_ready"
+		self._run(rid, pump, "ensure_pump", RuntimeError("boom"))
+		self.assertEqual(self._state(rid), "ready")
+		self.assertFalse(frappe.db.get_value(MSG, self._val(rid, "assistant_message"), "error"))
+		self.assertEqual(self._errors(rid), [])
+
+
 # --------------------------------------------------------------------------- #
 # 4. PANEL 8 — unfinishable enrichment -> force-done at 3 -> turn reaches done
 # --------------------------------------------------------------------------- #
@@ -1192,6 +1305,27 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 
 		self.assertEqual(ctx.pending_recoveries, {}, "no tail while the run is still active")
 		self.assertGreater(ctx.quiet_waits[rid][0], pump._monotonic())
+		# The snapshot can be older than the run's end, so the next look comes soon, not in 60 s.
+		self.assertLess(ctx.quiet_waits[rid][0], pump._monotonic() + 10)
+
+	def test_quiet_recheck_that_could_not_start_is_tried_again(self):
+		"""No lease time for the read at that moment: the turn must stay on the list, or only
+		the next hop would look at it again."""
+		conv = self._mk_conv()
+		rid = "pmp_rec_quiet_defer"
+		amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=120
+		)
+		ctx = self._ctx_for(self._double(), epoch)
+		ctx.runs[rid] = object()
+		ctx.active_session_keys = set()
+		ctx.quiet_waits[rid] = (0.0, 0)
+
+		with patch.object(pump, "_io_admit", return_value=False):
+			pump._recheck_quiet(ctx)
+
+		self.assertEqual(ctx.pending_recoveries, {})
+		self.assertIn(rid, ctx.quiet_waits)
 
 	def test_quiet_turn_with_empty_window_errors_after_bounded_rechecks(self):
 		"""Nothing in the window: wait first, then error honestly once the session has
@@ -1237,6 +1371,183 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 		self.assertEqual(ctx.pending_recoveries, {})
 		self.assertEqual(self._state(rid), "streaming")
 		self.assertIn(rid, ctx.runs)
+
+	def _gap_answer(self, double):
+		double.arm_sessions_get(
+			"sess-rec",
+			[
+				transcript_message("assistant", "PRIOR ANSWER", seq=5),
+				transcript_message("user", "second question", seq=6),
+				{**transcript_message("assistant", "GAP ANSWER", seq=7), "stopReason": "stop"},
+			],
+		)
+
+	def _unack(self, rid):
+		frappe.db.set_value(
+			TURN, rid, {"state": "dispatching", "gateway_run_id": None}, update_modified=False
+		)
+		frappe.db.commit()
+
+	def test_unacked_turn_from_an_earlier_hop_gets_its_answer(self):
+		"""The hop ended before it read the ack. The next hop shows the finished answer and
+		never sends the message again."""
+		conv = self._mk_conv()
+		rid = "pmp_rec_unacked"
+		amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=120
+		)
+		self._unack(rid)
+		double = self._double()
+		self._gap_answer(double)
+		ctx = self._ctx_for(double, epoch)
+
+		with patch.object(ctx.mux, "send_chat") as send:
+			pump._reconcile_on_start(ctx)
+			self._pump_until(ctx, lambda: self._state(rid) in ("errored", "finalizing", "done"))
+
+		self.assertEqual(self._state(rid), "finalizing")
+		self.assertEqual(frappe.db.get_value(MSG, amsg, "content"), "GAP ANSWER")
+		send.assert_not_called()
+
+	def test_unacked_turn_without_a_window_never_takes_an_older_reply(self):
+		"""No watermark and an older reply in the chat: the tail cannot prove whose answer it
+		holds, so the turn is left to its deadline."""
+		conv = self._mk_conv()
+		self._mk_msg(conv, role="assistant", content="PRIOR ANSWER")
+		rid = "pmp_rec_unacked_nowm"
+		amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=0, last_event_seq=0, dispatched_ago_s=120
+		)
+		self._unack(rid)
+		ctx = self._ctx_for(self._double(), epoch)
+
+		pump._reconcile_on_start(ctx)
+
+		self.assertEqual(self._state(rid), "dispatching")
+		self.assertEqual(ctx.pending_recoveries, {})
+		self.assertEqual(frappe.db.get_value(MSG, amsg, "content"), "partial")
+
+	def test_unacked_first_message_of_a_new_chat_gets_its_answer(self):
+		"""No watermark and no older reply: everything in the transcript is this turn's."""
+		conv = self._mk_conv()
+		rid = "pmp_rec_unacked_first"
+		amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=0, last_event_seq=0, dispatched_ago_s=120
+		)
+		self._unack(rid)
+		double = self._double()
+		double.arm_sessions_get(
+			"sess-rec",
+			[
+				transcript_message("user", "second question", seq=1),
+				{**transcript_message("assistant", "FIRST ANSWER", seq=2), "stopReason": "stop"},
+			],
+		)
+		ctx = self._ctx_for(double, epoch)
+
+		pump._reconcile_on_start(ctx)
+		self._pump_until(ctx, lambda: self._state(rid) in ("errored", "finalizing", "done"))
+
+		self.assertEqual(frappe.db.get_value(MSG, amsg, "content"), "FIRST ANSWER")
+
+	def test_unacked_resent_turn_is_adopted_under_its_resend_key(self):
+		"""A re-sent turn went out under the ``-r1`` key: the lane must listen on that one."""
+		conv = self._mk_conv()
+		rid = "pmp_rec_unacked_r1"
+		_amsg, epoch = self._seed_streaming_gone(conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=5)
+		self._unack(rid)
+		frappe.db.set_value(
+			TURN, rid, "dispatch_payload", json.dumps({"session_key": "sess-rec", "redispatch": 1})
+		)
+		frappe.db.commit()
+
+		pump._reconcile_on_start(self._ctx_for(self._double(), epoch))
+
+		self.assertEqual(
+			frappe.db.get_value(TURN, rid, ["state", "gateway_run_id"]),
+			("streaming", pump.resent_gateway_key(rid)),
+		)
+
+	def test_adopted_turn_whose_send_never_left_reads_as_never_started(self):
+		"""Adoption is no proof that the model began. A macro report message lost at the
+		handoff must still read as a transport failure, so the macro sends it again."""
+		from jarvis.chat import macro_report_wait
+
+		conv = self._mk_conv()
+		rid = "pmp_rec_unacked_lost"
+		_amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=120
+		)
+		self._unack(rid)
+		double = self._double()
+		double.arm_sessions_get("sess-rec", [transcript_message("assistant", "PRIOR ANSWER", seq=5)])
+		ctx = self._ctx_for(double, epoch)
+
+		pump._reconcile_on_start(ctx)
+		self._pump_until(ctx, lambda: rid in ctx.quiet_waits)
+		ctx.active_session_keys = set()
+		ctx.quiet_waits[rid] = (0.0, ctx.quiet_waits[rid][1])
+		pump._recheck_quiet(ctx)
+		self._pump_until(ctx, lambda: self._state(rid) in ("errored", "finalizing", "done"))
+
+		self.assertEqual(self._state(rid), "errored")
+		self.assertIsNone(frappe.db.get_value(TURN, rid, "first_event_at"))
+		self.assertTrue(macro_report_wait.is_transport_failure({"name": rid, "state": "errored"}))
+
+	def test_unacked_turn_without_a_session_key_is_left_alone_and_logged(self):
+		"""Its transcript can never be read: adopting it would start a look that never ends."""
+		conv = self._mk_conv()
+		rid = "pmp_rec_unacked_nokey"
+		_amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=120
+		)
+		self._unack(rid)
+		frappe.db.set_value(TURN, rid, "dispatch_payload", json.dumps({}))
+		frappe.db.commit()
+		ctx = self._ctx_for(self._double(), epoch)
+
+		with patch.object(pump, "_telemetry") as telemetry:
+			pump._reconcile_on_start(ctx)
+
+		self.assertEqual(self._state(rid), "dispatching")
+		skipped = [c.kwargs for c in telemetry.call_args_list if c.args[0] == "adopt_unacked_skipped"]
+		self.assertEqual([(k["run_id"], k["reason"]) for k in skipped], [(rid, "no_session_key")])
+
+	def test_quiet_recheck_drops_a_turn_without_a_session_key(self):
+		conv = self._mk_conv()
+		rid = "pmp_rec_quiet_nokey"
+		_amsg, epoch = self._seed_streaming_gone(
+			conv, rid, watermark=5, last_event_seq=0, dispatched_ago_s=120
+		)
+		frappe.db.set_value(TURN, rid, "dispatch_payload", json.dumps({}))
+		frappe.db.commit()
+		ctx = self._ctx_for(self._double(), epoch)
+		ctx.quiet_waits[rid] = (0.0, 0)
+
+		pump._recheck_quiet(ctx)
+
+		self.assertNotIn(rid, ctx.quiet_waits)
+
+	def test_young_quiet_turn_is_checked_by_the_same_hop(self):
+		"""Acked just before the handoff: this hop reads the answer once the turn is old
+		enough, not the next hop 90 s later."""
+		conv = self._mk_conv()
+		rid = "pmp_rec_quiet_young"
+		amsg, epoch = self._seed_streaming_gone(conv, rid, watermark=5, last_event_seq=0)
+		double = self._double()
+		self._gap_answer(double)
+		ctx = self._ctx_for(double, epoch)
+
+		pump._reconcile_on_start(ctx)
+		self.assertEqual(ctx.pending_recoveries, {}, "too young to read now")
+		due, _ = ctx.quiet_waits[rid]
+		self.assertLessEqual(due, pump._monotonic() + pump.QUIET_RECOVERY_MIN_AGE_S)
+
+		ctx.active_session_keys = set()
+		ctx.quiet_waits[rid] = (0.0, 0)
+		pump._recheck_quiet(ctx)
+		self._pump_until(ctx, lambda: self._state(rid) in ("errored", "finalizing", "done"))
+		self.assertEqual(frappe.db.get_value(MSG, amsg, "content"), "GAP ANSWER")
 
 	def test_in_window_media_marker_only_recovers_final_with_clean_content(self):
 		"""Q3 leak-safety: a marker-ONLY in-window reply (seq 7 > watermark 5) must

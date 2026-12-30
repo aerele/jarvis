@@ -10,8 +10,9 @@ from typing import NamedTuple
 from urllib.parse import quote
 
 import frappe
-from frappe.query_builder import Order
-from frappe.query_builder.functions import Coalesce, Count, IfNull
+from frappe.query_builder import Case, CustomFunction, Order
+from frappe.query_builder.functions import Coalesce, Count, IfNull, Sum
+from pypika.functions import Floor
 from pypika.terms import ExistsCriterion
 
 from jarvis.chat import admission, txn, user_settings_api
@@ -237,10 +238,15 @@ def list_conversations(refresh: bool = False) -> list[dict]:
 
 	if not frappe.utils.cint(refresh):
 		prewarm.enqueue_warm_if_due()
+	from jarvis.whatsapp.assistant.chat import flag_ready
+
 	user = frappe.session.user
 	rows = frappe.db.sql(
 		"""
 		SELECT c.name, c.title, c.last_active_at, c.starred, c.file_box,
+		       """
+		+ ("c.whatsapp_assistant" if flag_ready() else "0 AS whatsapp_assistant")
+		+ """,
 		       (SELECT COUNT(*) FROM `tabJarvis Conversation Share` s
 		        WHERE s.conversation = c.name) AS shared_count,
 		       (SELECT COUNT(*) FROM `tabJarvis Chat Message` m
@@ -682,7 +688,10 @@ def create_or_focus_empty(origin_page: str = "") -> str:
 	# uploaded File attached - reusing THAT as a "New Chat" would silently inherit
 	# the file_box confirm-card bypass (jarvis.api.call_tool auto-applies reversible
 	# writes on file_box convs) and adopt a stray File. Exclude both, mirroring
-	# session_lifecycle._reap_empty (which now spares such rows from reaping too).
+	# session_lifecycle._reap_empty (which now spares such rows from reaping too). A chat
+	# started from WhatsApp keeps its limits for good, so it is never a "New Chat" either.
+	from jarvis.whatsapp.assistant.chat import flag_ready
+
 	empty = frappe.db.sql(
 		"""
 		SELECT c.name
@@ -690,6 +699,9 @@ def create_or_focus_empty(origin_page: str = "") -> str:
 		WHERE c.owner = %s AND c.status = 'Active'
 		  AND COALESCE(c.origin_page, '') = %s
 		  AND c.file_box = 0
+		  """
+		+ ("AND c.whatsapp_assistant = 0" if flag_ready() else "")
+		+ """
 		  AND NOT EXISTS (
 		    SELECT 1 FROM `tabJarvis Chat Message` m
 		    WHERE m.conversation = c.name
@@ -1428,7 +1440,6 @@ def get_canvas(message: str, name: str | None = None, dark: int = 0) -> dict:
 			_t("You don't have permission to open this file. Ask your workspace admin for access."),
 			frappe.PermissionError,
 		)
-	raw = fdoc.get_content()
 	out = {
 		"name": item.get("name"),
 		"title": item.get("title"),
@@ -1437,6 +1448,7 @@ def get_canvas(message: str, name: str | None = None, dark: int = 0) -> dict:
 	}
 	if typ in ("html", "svg"):
 		# Rendered inline in a sandboxed iframe srcdoc.
+		raw = fdoc.get_content()
 		body = raw.decode("utf-8") if isinstance(raw, bytes) else (raw or "")
 		if typ == "html":
 			from jarvis.chat.canvas import strip_saved_host_client
@@ -1459,7 +1471,11 @@ def get_canvas(message: str, name: str | None = None, dark: int = 0) -> dict:
 		# pdf / image / file → base64 data URL (used by <iframe>/<img>/download).
 		import base64
 
-		data = raw if isinstance(raw, bytes) else (raw or "").encode("utf-8")
+		from jarvis import compat
+
+		# Not get_content(): it decodes an unrecognised binary as windows-1250, and the user
+		# would download other bytes than the file holds.
+		data = compat.file_bytes(fdoc)
 		out["data_url"] = f"data:{_artifact_mime(item)};base64," + base64.b64encode(data).decode("ascii")
 	return out
 
@@ -3658,14 +3674,14 @@ def _persona_feature_enabled() -> bool:
 		return True
 
 
-def _est_tokens(text: str | None) -> int:
-	"""Rough token estimate for ``text`` (~4 chars/token, the standard English
-	approximation). We can't do better: agent's gateway stream doesn't emit
-	real per-turn token counts, so everything here is clearly labelled an
-	estimate in the UI."""
-	if not text:
-		return 0
-	return (len(text) + 3) // 4
+# Characters, not bytes (LENGTH counts bytes, which over-counts non-English text).
+_CHAR_LENGTH = CustomFunction("CHAR_LENGTH", ["text"])
+
+
+def _est_tokens(field):
+	"""SQL for a rough token estimate of a text column: ~4 chars/token, rounded up,
+	0 when empty. Everything built on it is labelled an estimate in the UI."""
+	return Coalesce(Floor((_CHAR_LENGTH(field) + 3) / 4), 0)
 
 
 def _tool_label(name: str | None) -> str:
@@ -3871,19 +3887,64 @@ def get_usage(conversation: str | None = None) -> dict:
 
 		out["context"] = compaction.context_payload(conversation)
 
-	rows = frappe.get_all(
-		MSG,
-		filters={"conversation": ["in", convs]},
-		fields=["conversation", "content", "tool_args", "tool_result", "creation"],
+	# The database adds these up. Reading the text of every message to measure it
+	# here grew with the user's whole history.
+	msg, conv = frappe.qb.DocType(MSG), frappe.qb.DocType(CONV)
+	tokens = _est_tokens(msg.content) + _est_tokens(msg.tool_args) + _est_tokens(msg.tool_result)
+	total, month, chat = (
+		frappe.qb.from_(msg)
+		.join(conv)
+		.on(conv.name == msg.conversation)
+		.where(conv.owner == user)
+		.select(
+			Sum(tokens),
+			Sum(Case().when(msg.creation >= month_start, tokens).else_(0)),
+			Sum(Case().when(msg.conversation == (conversation or ""), tokens).else_(0)),
+		)
+	).run()[0]
+	out["total_tokens"], out["month_tokens"], out["chat_tokens"] = (
+		int(total or 0),
+		int(month or 0),
+		int(chat or 0),
 	)
-	for m in rows:
-		t = _est_tokens(m.content) + _est_tokens(m.tool_args) + _est_tokens(m.tool_result)
-		out["total_tokens"] += t
-		if m.creation and get_datetime(m.creation) >= month_start:
-			out["month_tokens"] += t
-		if conversation and m.conversation == conversation:
-			out["chat_tokens"] += t
 	return out
+
+
+@frappe.whitelist(methods=["POST"])
+def get_usage_dashboard(period: str = "30d", scope: str = "me") -> dict:
+	"""Usage history of the current user, or of the workspace when ``scope='workspace'``
+	and the caller is a Jarvis Admin / System Manager. Owner-scoped by default."""
+	require_jarvis_access()
+	from jarvis.chat.usage_dashboard import build_usage_dashboard
+
+	return build_usage_dashboard(
+		user=frappe.session.user,
+		period=period.strip() if isinstance(period, str) else "30d",
+		scope=scope.strip() if isinstance(scope, str) else "me",
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def get_subscription_usage(retry: bool = False) -> dict:
+	"""Plan limits (5-hour and weekly) of the workspace's Claude / ChatGPT subscriptions,
+	from the cache. ``refreshing`` is true while a job reads newer ones: ask again shortly.
+	``retry`` is the user's own Retry after a failure. Members get an empty list with
+	``authorized: False``: the plan belongs to the workspace, so only admins see it."""
+	require_jarvis_access()
+	from jarvis.chat.subscription_usage import read_plan_usage
+
+	return read_plan_usage(frappe.session.user, retry=bool(retry))
+
+
+@frappe.whitelist(methods=["POST"])
+def get_provider_balances(retry: bool = False) -> dict:
+	"""API credit and key spending limits of the workspace's own API keys, from the cache;
+	``refreshing`` and ``retry`` as above. Members get an empty list with
+	``authorized: False``. Never returns a key or anything about platform keys."""
+	require_jarvis_access()
+	from jarvis.chat.provider_balances import read_provider_balances
+
+	return read_provider_balances(frappe.session.user, retry=bool(retry))
 
 
 @frappe.whitelist(methods=["POST"])

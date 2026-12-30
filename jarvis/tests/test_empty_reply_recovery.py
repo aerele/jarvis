@@ -29,6 +29,7 @@ ORIGINS = {
 	"macro": False,
 	"continuation": False,
 	"system": False,
+	"whatsapp": False,  # a request from the phone runs at most once
 }
 
 

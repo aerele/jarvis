@@ -844,7 +844,12 @@ def _direct_subscription_blob(doc) -> tuple[str, dict]:
 
 # Int fields where a stored 0 means "off" and NO stored row means the reader's default.
 # Frappe cannot tell the two apart on save (see JarvisSettings._note_unset_zero_means_off).
-_ZERO_MEANS_OFF_FIELDS = ("intake_daily_cap", "intake_daily_cap_per_user", "conversation_retention_days")
+_ZERO_MEANS_OFF_FIELDS = (
+	"intake_daily_cap",
+	"intake_daily_cap_per_user",
+	"conversation_retention_days",
+	"keep_finished_turns_days",
+)
 
 
 class JarvisSettings(Document):
@@ -978,6 +983,7 @@ class JarvisSettings(Document):
 		self._validate_auth_mode_requirements()
 		self._validate_pattern_window()
 		self._validate_conversation_retention()
+		self._validate_keep_finished_turns()
 		self._validate_branding()
 		self._validate_public_address()
 		# The Desk boot carries the name and the logo; on_update drops its cache on a change.
@@ -1026,6 +1032,20 @@ class JarvisSettings(Document):
 		if days != 0 and days < 7:
 			frappe.throw(
 				"Reclaim idle chat memory after must be 0 (never) or at least 7 days.",
+				frappe.ValidationError,
+			)
+
+	def _validate_keep_finished_turns(self):
+		"""Same floor as the chat memory setting: the daily job deletes for good, so a
+		value the job would read as something else (1 to 6 as 7, a negative number as
+		"keep forever") is refused, not saved. 0 = keep forever; unset = the default."""
+		raw = getattr(self, "keep_finished_turns_days", None)
+		if raw in (None, ""):
+			return
+		days = frappe.utils.cint(raw)
+		if days != 0 and days < 7:
+			frappe.throw(
+				"Keep finished reply records for must be 0 (forever) or at least 7 days.",
 				frappe.ValidationError,
 			)
 
@@ -1155,8 +1175,12 @@ class JarvisSettings(Document):
 		provider, direct_blob = _direct_subscription_blob(self)
 		admin_client.post_push_oauth_blob(provider, direct_blob)
 
-	def _sync_subscription_connect_restart(self) -> dict:
+	def _sync_subscription_connect_restart(self, idempotency_key: str | None = None) -> dict:
 		"""The subscription leg of the "restart" action's admin call.
+
+		``idempotency_key`` is the Apply attempt's key (see ``save_llm_pool``): it
+		rides on whichever admin call this makes, so a retried Apply resolves to the
+		operation admin already made instead of connecting the subscription twice.
 
 		Single call (``admin_client.post_subscription_connect``) to admin's
 		``api.tenant.subscription_connect``, which folds together what used to
@@ -1213,6 +1237,7 @@ class JarvisSettings(Document):
 					llm_provider,
 					model=self.llm_model or "",
 					base_url=self.llm_base_url or "",
+					**_idempotency_kwarg(idempotency_key),
 				)
 				or {}
 			)
@@ -1227,6 +1252,7 @@ class JarvisSettings(Document):
 					base_url=self.llm_base_url or "",
 					api_key=self._resolve_llm_secret_for_push(),
 					auth_mode=creds_wire_auth_mode(self.llm_auth_mode),
+					**_idempotency_kwarg(idempotency_key),
 				)
 				or {}
 			)
@@ -1422,6 +1448,10 @@ class JarvisSettings(Document):
 					)
 					# Mask in-memory so nothing downstream re-writes plaintext.
 					self.set("llm_api_key", "*" * 10)
+
+		from jarvis.chat.usage_limits_cache import invalidate_usage_limits
+
+		invalidate_usage_limits()
 
 		# Step 4: Route to pool or single-model path. Keyed on pool_mode, NOT
 		# proxy_active: an agent-direct pool still has to be pushed as a whole
@@ -1833,6 +1863,9 @@ class JarvisSettings(Document):
 		action = self._classify_llm_change()
 		if action is None:
 			return
+		from jarvis.chat.usage_limits_cache import invalidate_usage_limits
+
+		invalidate_usage_limits()
 		# Async path (2026-06-09): a container restart can take 30-60s on
 		# the admin side waiting for healthz to come back up. Blocking the
 		# save call for that long stalls the onboarding UI and feels
@@ -1940,7 +1973,9 @@ class JarvisSettings(Document):
 					# complete_paste_signin BEFORE this job ever runs), the unified
 					# table's oauth_blob just sits in subscription_accounts until
 					# something pushes it. See _sync_subscription_connect_restart.
-					result = self._sync_subscription_connect_restart() or {}
+					result = (
+						self._sync_subscription_connect_restart(**_idempotency_kwarg(idempotency_key)) or {}
+					)
 				else:
 					# In api_key mode the container reads the credential from this
 					# very push.

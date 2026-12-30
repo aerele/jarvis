@@ -309,8 +309,8 @@ after_migrate = [
 scheduler_events = {
 	"cron": {
 		"* * * * *": [
-			# WhatsApp: pull delivery statuses and template changes from admin. Does nothing
-			# until a number is connected.
+			# WhatsApp: pull delivery statuses, template changes and messages from admin, also those
+			# whose nudge was lost. Does nothing until a number is connected.
 			"jarvis.whatsapp.sync.pull_if_connected",
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
@@ -323,6 +323,8 @@ scheduler_events = {
 			# sends that never got an answer. Both do nothing on a site without WhatsApp.
 			"jarvis.whatsapp.sync.refresh_status_if_due",
 			"jarvis.whatsapp.recheck.settle_queued",
+			# WhatsApp: send admin the list of allowed numbers again if it did not accept it.
+			"jarvis.whatsapp.senders.push",
 			# Document Intake: start Queued files whose job was lost or found no slot.
 			"jarvis.intake.worker.pump",
 			"jarvis.chat.stale_scan.scan_and_mark_errored",
@@ -575,10 +577,18 @@ scheduler_events = {
 		"jarvis.chat.file_owner_fix.sweep",  # Remove in the chat File owner fix sunset release (OD-DF-7).
 	],
 	"daily": [
+		# WhatsApp: delete incoming messages older than the retention days.
+		"jarvis.whatsapp.inbound.purge_old",
 		"jarvis.onboarding.scheduled_sync_connection",
+		# Settled chat turns and their effects older than keep_finished_turns_days (default
+		# 30), only when no reader can still need them; see jarvis.chat.turn_retention.
+		"jarvis.chat.turn_retention.purge_old_turns",
 		# Jarvis Pending Action purge (D3): settled terminal rows older than 7 days,
 		# in committed batches; never Pending/Executing or a held row still resuming.
 		"jarvis.chat.pending_actions.purge",
+		# Write ledger (tool_write_ledger): rows older than 7 days. A poll only ever asks
+		# about a call from the last few minutes.
+		"jarvis.chat.tool_write_ledger.purge",
 		# C2 (2026-06-16 review): nudge operators when the bench's
 		# agent_token is approaching or past its configured max age.
 		# Daily is plenty - the warning window is 7 days.
@@ -758,6 +768,7 @@ doc_events["User"] = {
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_trash",
 		"jarvis.mobile.push.on_user_trash",
+		"jarvis.whatsapp.senders.on_user_trash",
 	],
 }
 
@@ -781,6 +792,7 @@ doc_events["Jarvis Conversation"] = {
 		# every later save of those suggestions fails the link check.
 		"jarvis.learning.preference_suggest.on_conversation_trash",
 		"jarvis.chat.admission.on_conversation_trash",
+		"jarvis.whatsapp.assistant.chat.on_trash",
 		# Slice B: delete the conversation's Jarvis Import Announcement rows so the
 		# Link never blocks deletion (LinkExistsError) or orphans the poll.
 		"jarvis.chat.import_announce.on_conversation_trash",
@@ -860,6 +872,12 @@ ignore_links_on_delete = [
 	# A pattern-fill use row links the document it was saved as and the user. It is history
 	# reaped after 90 days, so it must never block deleting either.
 	"Jarvis Pattern Use",
+	# A write-ledger row (tool_write_ledger) is a 7-day record of how an agent write ended;
+	# it must never block deleting the chat it names.
+	"Jarvis Tool Write",
+	# An incoming WhatsApp message is kept only for the retention days, so it must never
+	# block deleting the chat, the user or the number it names.
+	"Jarvis WhatsApp Inbound",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1334,6 +1352,11 @@ has_permission.update(
 # one-line history hint already told a chat's session. Without them every watchdog clear would
 # make the next turn repeat the line. 30-day TTL.
 persistent_cache_keys = [
+	# WhatsApp assistant: the give-up counter of a request, the hourly limit, a failure status that
+	# came before its message id, which message carried the buttons, and the one-bell claim. A
+	# full clear restarted the counter, made a rejected reply read as Sent and rang twice.
+	"jarvis:whatsapp:",
+	"whatsapp_waiting:",
 	"jarvis:connection_heal:",  # The one-heal-a-minute latch, the no-progress backoff and the health notes.
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
 	"jarvis:key_resync:",  # The 10-minute stale-key self-heal throttle must survive the 5-minute clear.
@@ -1355,6 +1378,7 @@ persistent_cache_keys = [
 	"jarvis:pump:step_lines:",
 	"jarvis:pump:preambles:",
 	"jarvis:session_claim:",  # Claims must outlive the 5-minute watchdog cache clear.
+	"jarvis:site_copy_refused:",  # The once-a-day log latch per user must survive the 5-minute clear.
 	"jarvis:foreign_session:",  # Once-a-day throttles must survive the 5-minute watchdog cache clear.
 	"jarvis:admin_oauth_grant_refused",  # The password-grant refusal must hold for its hour.
 	"jarvis:activity_rollup",  # The rollup's run claim (600 s TTL) must survive any full cache clear.
@@ -1364,6 +1388,12 @@ persistent_cache_keys = [
 	"jarvis:activity_seen:",  # The 24 h app-action health counters (activity_actions) must survive it too.
 	"jarvis:report_snapshot",  # Report snapshot rows, meta, index, reload lock and rate survive the 5-minute full cache clear.
 ]
+
+# Incoming WhatsApp messages are private to the user their number is linked to. The rows are
+# written by a background job, so they are scoped by `user`, not by owner.
+_WA_INBOUND = "jarvis.jarvis.doctype.jarvis_whatsapp_inbound.jarvis_whatsapp_inbound"
+permission_query_conditions["Jarvis WhatsApp Inbound"] = f"{_WA_INBOUND}.get_permission_query_conditions"
+has_permission["Jarvis WhatsApp Inbound"] = f"{_WA_INBOUND}.has_permission"
 
 # Durable background export state is owner-scoped, including direct REST reads.
 permission_query_conditions["Jarvis Export Job"] = (

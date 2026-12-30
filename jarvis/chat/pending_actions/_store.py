@@ -15,7 +15,10 @@ WAITER = "Jarvis Pending Action Waiter"
 CONV = "Jarvis Conversation"
 
 SHEET = "file_box_sheet"
-KINDS = ("chat", "file_box_held", SHEET)
+WHATSAPP = "whatsapp_draft"
+KINDS = ("chat", "file_box_held", SHEET, WHATSAPP)
+# Kinds that belong to ONE conversation and end with it.
+CHAT_BOUND = ("chat", WHATSAPP)
 PENDING, EXECUTING = "Pending", "Executing"
 EXECUTED, FAILED, DISCARDED, CANCELLED, SUPERSEDED = (
 	"Executed",
@@ -134,6 +137,20 @@ def reseal_sheet(row, *, args: dict, card, **cols) -> bool:
 		params,
 	)
 	return rowcount() == 1
+
+
+def reseal_card(row, *, args: dict, targets: list, card) -> None:
+	"""Put another card on a Pending row that the caller holds locked, and on ``row``. For
+	what a person edits on the card itself (a WhatsApp reply): the call does not change."""
+	from jarvis.chat.pending_actions import _seal
+
+	row.card = _seal.json_text(card)
+	row.sealed_call = _seal.seal_call(row, args, targets)
+	frappe.db.sql(
+		"UPDATE `tabJarvis Pending Action` SET card=%(card)s, sealed_call=%(call)s, modified=%(now)s"
+		" WHERE name=%(n)s AND status='Pending'",
+		{"n": row.name, "card": row.card, "call": row.sealed_call, "now": frappe.utils.now_datetime()},
+	)
 
 
 def seal_sheet(name: str) -> bool:

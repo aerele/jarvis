@@ -15,17 +15,18 @@ from jarvis.exceptions import (
 	AdminValidationError,
 )
 from jarvis.whatsapp import api, recheck, sync
+from jarvis.whatsapp.assistant import reply
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 MESSAGE_DT = "Jarvis WhatsApp Message"
 
 
-def _queued(minutes_old: int) -> str:
+def _queued(minutes_old: int, key: str = "") -> str:
 	name = (
 		frappe.get_doc(
 			{
 				"doctype": MESSAGE_DT,
-				"idempotency_key": frappe.generate_hash(length=24),
+				"idempotency_key": key + frappe.generate_hash(length=24),
 				"to_number": "919999900001",
 				"template": "hello",
 				"language": "en",
@@ -94,10 +95,33 @@ class TestSettleQueued(IntegrationTestCase):
 		self._settle(return_value={"state": "Pending"})
 		self.assertEqual(_status(name), "Unconfirmed")
 
+	def _lost_answer(self, minutes_old: int) -> str:
+		"""An answer whose job never started: the job would have stamped ``modified``."""
+		name = _queued(minutes_old, reply.ANSWER_KEY)
+		created = frappe.db.get_value(MESSAGE_DT, name, "creation")
+		frappe.db.set_value(MESSAGE_DT, name, "modified", created, update_modified=False)
+		return name
+
+	def test_an_answer_whose_job_was_lost_is_settled_and_told_after_ten_minutes(self):
+		young, old = self._lost_answer(8), self._lost_answer(12)
+		with patch.object(recheck.assistant_reply, "report_later") as told:
+			call = self._settle(return_value={"state": "Pending"})
+		call.assert_called_once()  # asking about the young one would close its key
+		self.assertEqual((_status(young), _status(old)), ("Queued", "Unconfirmed"))
+		told.assert_called_once_with(old)
+
+	def test_answers_that_wait_for_their_job_do_not_keep_others_from_the_recheck(self):
+		for _ in range(3):
+			self._lost_answer(8)
+		name = _queued(minutes_old=5)
+		with patch.object(recheck, "_BATCH", 2):
+			self._settle(return_value={"state": "Sent", "wamid": "wamid.LATE"})
+		self.assertEqual(_status(name), "Sent")
+
 	def test_no_answer_leaves_the_row_queued(self):
 		# AdminValidationError is also what an admin without send_status answers.
 		name = _queued(minutes_old=5)
-		for reply in (
+		for answer in (
 			{"side_effect": AdminUnreachableError("down")},
 			{"side_effect": AdminRateLimitedError("slow")},
 			{"side_effect": AdminAuthError("no")},
@@ -105,8 +129,8 @@ class TestSettleQueued(IntegrationTestCase):
 			{"return_value": {"state": "Pending"}},
 			{"return_value": {"state": "Sent"}},  # no wamid: nothing to settle with
 		):
-			self._settle(**reply)
-			self.assertEqual(_status(name), "Queued", reply)
+			self._settle(**answer)
+			self.assertEqual(_status(name), "Queued", answer)
 
 	def test_one_row_that_fails_does_not_stop_the_others_or_the_age_limit(self):
 		first, second = _queued(minutes_old=6), _queued(minutes_old=5)
@@ -164,6 +188,15 @@ class TestStatusCron(IntegrationTestCase):
 		self._run(accounts=[{"status": "Active"}]).assert_called_once()
 		row = self._settings()
 		self.assertEqual((int(row.connected), row.connect_pending_since), (1, None))
+
+	def test_a_long_sync_with_a_warning_is_watched_until_it_is_active(self):
+		started = add_to_date(now_datetime(), hours=-24, minutes=-5)
+		frappe.db.set_single_value(SETTINGS_DT, "connect_pending_since", started)
+		self._run(accounts=[{"status": "Sync Pending", "last_error": "Keep the phone on."}])
+		row = self._settings()
+		self.assertEqual((int(row.connected), bool(row.connect_pending_since)), (0, True))
+		self._run(accounts=[{"status": "Active"}]).assert_called_once()
+		self.assertEqual(int(self._settings().connected), 1)
 
 	def test_a_number_meta_disconnected_turns_connected_off(self):
 		old = add_to_date(now_datetime(), minutes=-(sync.STATUS_EVERY_MIN + 1))
