@@ -258,7 +258,12 @@
 									<div class="ob-head">
 										<h1>Allow the Jarvis setup server</h1>
 										<p>
-											Ask your network team to allow this outgoing connection
+											Ask your network team to allow
+											{{
+												adminManyRules
+													? "these outgoing connections"
+													: "this outgoing connection"
+											}}
 											from your ERPNext server. Then check the connection.
 										</p>
 									</div>
@@ -287,13 +292,25 @@
 										<NetworkRulesTable
 											v-else-if="adminRows.length"
 											variant="admin"
-											title="Rule for your network team"
-											copy-label="Copy rule"
+											:title="
+												adminManyRules
+													? 'Rules for your network team'
+													: 'Rule for your network team'
+											"
+											:copy-label="
+												adminManyRules ? 'Copy rules' : 'Copy rule'
+											"
 											:rows="adminRows"
 										/>
 										<p class="text-p-sm text-ink-gray-5">
-											Staff browsers also need to open this address, for
-											sign-in links and the payment page.
+											Staff browsers also need to open
+											{{ net.state.targets?.admin_host || "this address" }},
+											for sign-in links and the payment page.
+											<template v-if="adminExtraHosts.length">
+												{{ adminExtraHosts.join(", ") }}
+												{{ adminExtraHosts.length > 1 ? "are" : "is" }}
+												used by your ERPNext server only.
+											</template>
 										</p>
 										<div
 											v-if="net.state.adminCheck === 'checking'"
@@ -3586,8 +3603,16 @@ const adminRows = computed(() =>
 				host: net.state.targets.admin_host,
 				port: net.state.targets.port,
 				scheme: net.state.targets.scheme,
+				extra: net.state.targets.extra_hosts,
 		  })
 		: []
+);
+// The Jarvis setup server answers on more than one name while the new name rolls out, so the
+// table can hold several rules; the copy then says so.
+const adminManyRules = computed(() => adminRows.value.length > 1);
+// The other names beside the first one: the server calls them, browsers never do.
+const adminExtraHosts = computed(() =>
+	(net.state.targets?.extra_hosts || []).map((t) => t.admin_host).filter(Boolean)
 );
 // "Use this" appears only once the customer has edited the pre-filled address.
 const addressChanged = computed(

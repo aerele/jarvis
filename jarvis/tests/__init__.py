@@ -101,7 +101,38 @@ def _install_network_block() -> None:
 		pass
 
 
+def _install_site_config_marker_block() -> None:
+	"""The suite must not write the J-2 marker into the REAL site's site_config.json.
+
+	Many tests mock ``requests.post`` and call admin_client with the built-in base, so a
+	mocked 200 answer would make ``_record_new_name_ok`` store the marker on the bench that
+	runs the tests, and the bench would then see the fallback as closed. Like the network
+	block, this sits at the layer that touches the outside world: the final ``os.replace`` of
+	the marker writer's temp file (``.site_config.*``) onto the REAL site's file is dropped.
+	A test that points the write at a temp directory (``get_site_config_path`` patched) runs
+	the real code.
+	"""
+	real_replace = os.replace
+
+	def guarded_replace(src, dst, *args, **kwargs):
+		try:
+			import frappe
+
+			real_path = os.path.join(frappe.local.site_path, "site_config.json")
+			if os.path.basename(str(src)).startswith(".site_config.") and os.path.abspath(
+				str(dst)
+			) == os.path.abspath(real_path):
+				os.unlink(src)
+				return None
+		except Exception:  # pragma: no cover - no site context: not the marker writer
+			pass
+		return real_replace(src, dst, *args, **kwargs)
+
+	os.replace = guarded_replace
+
+
 _install_network_block()
+_install_site_config_marker_block()
 
 
 def dumps_like_response(obj, default):
