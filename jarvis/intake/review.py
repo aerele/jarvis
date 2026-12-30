@@ -21,6 +21,7 @@ from frappe.utils import now_datetime
 from jarvis._session import impersonate
 from jarvis.intake import draft, notify
 from jarvis.intake import spec as intake_spec
+from jarvis.notifications import trigger as notices
 
 AR = "Jarvis Approval Request"
 ACTIVITY = "Jarvis Trigger Activity"
@@ -121,6 +122,8 @@ def _reviewers(activity_name: str) -> list[str]:
 
 
 def _bell_reviewers(request, file_name: str) -> None:
+	if notices.enabled():
+		return  # the Approval Board notices tell them (#3226)
 	for user in _reviewers(request.intake_activity):
 		notify.review_needed(user, request, file_name)
 
@@ -290,6 +293,7 @@ def _settle(request, status: str, text: str) -> dict:
 			"decided_at": now_datetime(),
 		},
 	)
+	notices.approval_changed(request.name)
 	return {"status": status}
 
 

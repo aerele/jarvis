@@ -23,6 +23,7 @@ from jarvis.chat import approval_reviewers, filebox_skills
 from jarvis.chat.collaboration import is_collaborative
 from jarvis.chat.safe_text import LEAD_IN_CAP, decision_value, safe_line
 from jarvis.jarvis.doctype.jarvis_approval_request import jarvis_approval_request as _ar
+from jarvis.notifications import trigger as notices
 from jarvis.permissions import (
 	message_origin,
 	refuse_in_tool_dispatch,
@@ -159,15 +160,16 @@ def _parse_options(raw: str | None) -> list[str]:
 			return []
 
 
-def _may_act_on(conversation: str | None) -> bool:
-	# SM, or the owner of the linked conversation.
+def _may_act_on(conversation: str | None, user: str | None = None) -> bool:
+	# SM, or the owner of the linked conversation. ``user`` defaults to the session user.
+	user = user or frappe.session.user
 	if is_collaborative(conversation):
 		return False
-	if "System Manager" in frappe.get_roles():
+	if "System Manager" in frappe.get_roles(user):
 		return True
 	if not conversation:
 		return False
-	return frappe.db.get_value("Jarvis Conversation", conversation, "owner") == frappe.session.user
+	return frappe.db.get_value("Jarvis Conversation", conversation, "owner") == user
 
 
 def _require_cycle_count_plan_read(doc) -> None:
@@ -1416,6 +1418,7 @@ def dismiss_approval(name: str) -> dict:
 		frappe.throw(f"Approval {name} was decided concurrently")
 	doc.status = "Dismissed"
 	approval_reviewers.queue_settled(doc)
+	notices.approval_changed(name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before resuming agent
 	result = {"ok": True, "status": "Dismissed", "resumed": False}
 	if doc.get("routing"):
@@ -1466,6 +1469,7 @@ def restore_approval(name: str) -> dict:
 		frappe.throw(f"Approval {name} was changed concurrently")
 	doc.status = "Pending"
 	approval_reviewers.queue_settled(doc)
+	notices.approval_changed(name)
 	return {"ok": True, "status": "Pending"}
 
 
@@ -1700,6 +1704,7 @@ def _land_and_record(name: str, doc, dropper: str | None) -> dict:
 			token,
 		),
 	)
+	notices.approval_changed(name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before settle
 	return {
 		"ok": True,
@@ -1813,6 +1818,7 @@ def reject_wiki_write(name: str) -> dict:
 		(name, me),
 	):
 		frappe.throw(f"Proposal {name} was decided concurrently")
+	notices.approval_changed(name)
 	return {"ok": True, "name": name, "status": "Rejected"}
 
 
@@ -1849,7 +1855,7 @@ def _badge_cutoff():
 	return frappe.utils.add_to_date(frappe.utils.now_datetime(), seconds=-BOARD_BADGE_DELAY_S)
 
 
-def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
+def _safe_chat_badge_rows(me: str, *, before=None, after=None, strict: bool = False) -> list:
 	"""The chat rows that may truthfully contribute to an approval badge.
 
 	The lane already hides a Pending chat action unless its close-fence map is
@@ -1857,6 +1863,8 @@ def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
 	a hidden stale card sends a person to an empty board and can keep refreshing
 	forever after a capped close cleanup.  Older schemas lack the fence field, so
 	they intentionally produce no chat badge until the close migration is ready.
+	``strict`` raises when the fences cannot be read, for a caller to whom "no rows"
+	means "answered".
 	"""
 	from jarvis.chat.agent_closure import (
 		PENDING_ACTION_FENCE_FIELD,
@@ -1874,6 +1882,8 @@ def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
 	try:
 		expected_fences = expected_confirmation_fences()
 	except Exception as exc:
+		if strict:
+			raise
 		frappe.logger("jarvis.pending_confirm").error(
 			"pending action badge fence read failed: %s", type(exc).__name__
 		)

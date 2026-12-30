@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import frappe
 
+from jarvis.notifications import trigger as notices
+
 PA = "Jarvis Pending Action"
 WAITER = "Jarvis Pending Action Waiter"
 CONV = "Jarvis Conversation"
@@ -226,7 +228,10 @@ def _terminal_update(
 		"WHERE name=%(n)s AND status IN %(from)s" + mine,
 		params,
 	)
-	return rowcount() == 1
+	moved = rowcount() == 1
+	if moved:
+		notices.action_changed(name)
+	return moved
 
 
 def _json_col(col: str, value):
