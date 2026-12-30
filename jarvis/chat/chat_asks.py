@@ -467,6 +467,7 @@ def materialize_from_turn(conversation: str, assistant_content: str) -> str | No
 			"conversation_id": conversation,
 			"origin_page": conversation_meta.origin_page or "",
 			"name": doc.name,
+			"link": f"/jarvis/approvals/{doc.name}",
 			"question": question_text,
 		},
 	)

@@ -29,9 +29,9 @@ def _for_one_user(action, user: str, doctype: str, name: str, *args) -> None:
 
 
 def _close(user: str, doctype: str, name: str) -> None:
-	channels.remove_bell(user, doctype, name)
+	was_unread = channels.remove_bell(user, doctype, name)
 	_commit()
-	channels.close_in_app(user, doctype, name)
+	channels.close_in_app(user, doctype, name, was_unread=was_unread)
 
 
 def _notify(user: str, doctype: str, name: str, source, doc, toast: bool) -> None:
@@ -40,7 +40,7 @@ def _notify(user: str, doctype: str, name: str, source, doc, toast: bool) -> Non
 		return
 	_commit()
 	toast = toast and not source.already_popped(doc, user)
-	channels.show_in_app(user, doctype, name, title, link, toast=toast)
+	channels.show_in_app(user, name, title, link, toast=toast)
 
 
 def _read(doctype: str, name: str) -> tuple | None:

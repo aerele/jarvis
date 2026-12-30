@@ -120,20 +120,13 @@ class TestRequestActions(WiredCase):
 			ticket_triage.reject_ticket_triage_proposal(name)
 		self.assertEqual(self.who(name), set())
 
-	def test_intake_settle_and_its_old_bell(self):
+	def test_intake_settle(self):
 		name = self.request(source="Intake")
 		self.assertIn(SM_USER, self.who(name))
 		doc = frappe.get_doc(AR, name)
 		with patch.object(review, "_unshare"):
 			review._settle(doc, "Rejected", "not ours")
 		self.assertEqual(self.who(name), set())
-		with patch.object(review, "_reviewers", return_value=[OWNER]):
-			with patch("jarvis.intake.notify.review_needed") as bell:
-				review._bell_reviewers(doc, "a.pdf")
-				bell.assert_not_called()
-				with patch.dict(frappe.conf, OFF_SWITCH):
-					review._bell_reviewers(doc, "a.pdf")
-				bell.assert_called_once()
 
 	def test_a_question_is_not_notified_before_it_joins_its_sheet(self):
 		conv = self.make_conv()
@@ -192,15 +185,10 @@ class TestPendingActionActions(WiredCase):
 		self.park(self.make_conv())
 		self.assertEqual(self.jobs, [])
 
-	def test_the_old_file_box_bell_is_replaced_only_while_on(self):
-		def old_bells():
-			return frappe.db.count(LOG, {"for_user": OWNER, "subject": ["like", "Approval needed: Old%"]})
-
+	def test_the_file_box_pop_up_writes_no_bell_of_its_own(self):
 		held_writes._notify(OWNER, self.make_conv(), "Old bell check", "x")
-		self.assertEqual(old_bells(), 0)
-		with patch.dict(frappe.conf, OFF_SWITCH):
-			held_writes._notify(OWNER, self.make_conv(), "Old bell check", "x")
-		self.assertEqual(old_bells(), 1)
+		self.assertIn("approval:new", [c.args[1]["kind"] for c in self.published.call_args_list])
+		self.assertFalse(frappe.db.exists(LOG, {"for_user": OWNER, "subject": ["like", "%Old bell check%"]}))
 
 	def test_a_lost_role_or_a_disabled_account_takes_the_notices(self):
 		name = self.held()

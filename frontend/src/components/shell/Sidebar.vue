@@ -33,6 +33,7 @@
 					<KeyboardShortcut combo="Mod+K" />
 				</template>
 			</SidebarLink>
+			<NoticeBell :is-collapsed="collapsed" />
 		</nav>
 
 		<!-- 3. nav links -->
@@ -366,6 +367,7 @@ import { getMySettings, setSidebarOrder } from "@/api";
 import { reconcileOrder, moveOrderItem } from "@/lib/sidebarOrder";
 import UserMenu from "./UserMenu.vue";
 import SidebarLink from "./SidebarLink.vue";
+import NoticeBell from "./NoticeBell.vue";
 import ConversationRow from "./ConversationRow.vue";
 import SharedConversationRow from "./SharedConversationRow.vue";
 import { __ } from "@/lib/i18n";

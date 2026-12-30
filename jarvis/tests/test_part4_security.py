@@ -461,7 +461,7 @@ class TestUserSettingsScoping(Part4Base):
 _APP_ROOT = os.path.dirname(os.path.dirname(__file__))
 
 # Whitelisted fns in these privileged modules must be gated. The Part-1
-# test_chat_endpoint_gating only sweeps jarvis/chat/, so every Part-4 gap lives
+# test_chat_endpoint_gating only sweeps jarvis/chat/ and jarvis/notifications/, so every Part-4 gap lives
 # outside it — this guard closes that hole.
 _GUARD_SUBSTRS = (
 	"require_jarvis_admin",

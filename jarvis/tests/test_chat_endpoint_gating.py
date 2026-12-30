@@ -1,5 +1,5 @@
 """Coverage guard: every ``@frappe.whitelist`` endpoint under ``jarvis/chat/``
-must be access-gated (security review PART 1 TASK 8).
+and ``jarvis/notifications/`` must be access-gated (security review PART 1 TASK 8).
 
 The requirement ("Jarvis + chat accessible ONLY if the Jarvis User role is
 given") only holds if NO whitelisted chat endpoint is reachable without an
@@ -31,7 +31,9 @@ import os
 
 from frappe.tests.utils import FrappeTestCase
 
-_CHAT_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "chat")
+_APP_DIR = os.path.dirname(os.path.dirname(__file__))
+# directory -> what its endpoint keys start with
+_SWEPT = {"chat": "", "notifications": "notifications."}
 
 # The gate decorator (marker the wrapper stamps + the source-level name).
 _GATE_DECORATOR = "require_jarvis_user"
@@ -107,20 +109,22 @@ def _calls_a_guard(node: ast.FunctionDef) -> bool:
 
 def _iter_chat_endpoints():
 	"""Yield ``(module, funcname, node)`` for every whitelisted function under
-	jarvis/chat/ (subpackages included) — AST-derived so a new endpoint is swept
-	automatically."""
-	for dirpath, dirnames, files in os.walk(_CHAT_DIR):
-		dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
-		for fname in sorted(files):
-			if not fname.endswith(".py"):
-				continue
-			path = os.path.join(dirpath, fname)
-			module = os.path.relpath(path, _CHAT_DIR)[:-3].replace(os.sep, ".")
-			with open(path, encoding="utf-8") as fh:
-				tree = ast.parse(fh.read(), filename=path)
-			for node in ast.walk(tree):
-				if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_whitelisted(node):
-					yield module, node.name, node
+	the swept directories (subpackages included) — AST-derived so a new endpoint is
+	swept automatically."""
+	for folder, prefix in _SWEPT.items():
+		root = os.path.join(_APP_DIR, folder)
+		for dirpath, dirnames, files in os.walk(root):
+			dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+			for fname in sorted(files):
+				if not fname.endswith(".py"):
+					continue
+				path = os.path.join(dirpath, fname)
+				module = prefix + os.path.relpath(path, root)[:-3].replace(os.sep, ".")
+				with open(path, encoding="utf-8") as fh:
+					tree = ast.parse(fh.read(), filename=path)
+				for node in ast.walk(tree):
+					if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_whitelisted(node):
+						yield module, node.name, node
 
 
 class TestChatEndpointGating(FrappeTestCase):

@@ -1040,6 +1040,7 @@ export const listWikiWriteProposals = (p = {}) =>
 		start: p.start || 0,
 		page_length: p.page_length || 20,
 		...(p.order ? { order: p.order } : {}),
+		...(p.name ? { name: p.name } : {}),
 	});
 // expected_digest: the digest of the proposal the reviewer read (server refuses a
 // proposal that changed since).

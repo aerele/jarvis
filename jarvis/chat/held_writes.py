@@ -55,7 +55,6 @@ from jarvis.chat.pending_actions._store import (
 	rowcount,
 	waiters,
 )
-from jarvis.notifications import trigger as notices
 from jarvis.tools import _write_risk
 
 HELD = "file_box_held"
@@ -797,8 +796,8 @@ def _join(parent: str, conversation: str) -> bool:
 
 
 def _notify(owner: str, conversation: str, title: str, name: str) -> None:
-	"""Best-effort: the board badge + toast now, and a Notification Log for later."""
-	from jarvis.chat import events, macros
+	"""Best-effort: the board badge + toast now. The bell is the Approval Board notice (#3226)."""
+	from jarvis.chat import events
 
 	try:
 		events.publish_to_user(
@@ -808,21 +807,14 @@ def _notify(owner: str, conversation: str, title: str, name: str) -> None:
 				"conversation_id": conversation,
 				"origin_page": "",
 				"name": name,
+				"link": f"/jarvis/approvals?held={name}"
+				if frappe.db.exists("Jarvis Pending Action", name)
+				else f"/jarvis/approvals/{name}",
 				"question": title,
 			},
 		)
 	except Exception:
 		frappe.log_error(title="jarvis.pending_action.notify_failed", message=frappe.get_traceback())
-	if notices.enabled():
-		# The Approval Board notice replaces this bell (#3226). Keep its commit:
-		# ``seal_if_stale`` locks and re-reads straight afterwards.
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- as notify_owner did
-	else:
-		macros.notify_owner(
-			owner,
-			subject=frappe.utils.escape_html(f"Approval needed: {title}"),
-			body="A File Box run is waiting for your decision on the Approval Board.",
-		)
 
 
 # --------------------------------------------------------------------------- #

@@ -541,3 +541,59 @@ describe("GeneralPane personal holiday switch", () => {
 		expect(row(w).props("disabled")).toBe(false);
 	});
 });
+
+describe("approval notification switches (#3226)", () => {
+	const rows = (w) =>
+		w
+			.findAllComponents({ name: "ToggleRow" })
+			.filter((r) =>
+				/^My (chats|documents)$|^Reviews assigned|^Items I can/.test(r.props("title"))
+			);
+	afterEach(() => {
+		delete window.approval_notices_enabled;
+		api.getMySettings.mockResolvedValue({ ok: false });
+	});
+
+	it("are absent while the site switch is off", async () => {
+		const w = await mountAs({ admin: false });
+		await flushPromises();
+		expect(rows(w)).toHaveLength(0);
+	});
+
+	it("are not shown as on when loading failed; Retry brings the saved values", async () => {
+		window.approval_notices_enabled = true;
+		api.getMySettings.mockResolvedValue({ ok: false });
+		const w = await mountAs({ admin: false });
+		await flushPromises();
+		expect(rows(w)).toHaveLength(0);
+		expect(w.text()).toContain("Your choices could not be loaded.");
+		const retry = () => w.get(`[data-label="Retry"]`);
+		api.getMySettings.mockRejectedValueOnce(new Error("down"));
+		await retry().trigger("click");
+		await flushPromises();
+		expect(rows(w)).toHaveLength(0);
+		api.getMySettings.mockResolvedValue({ ok: true, data: { notify_my_chats: 0 } });
+		await retry().trigger("click");
+		await flushPromises();
+		expect(rows(w).map((r) => r.props("modelValue"))).toEqual([false, true, true, true]);
+		expect(w.text()).not.toContain("could not be loaded");
+	});
+
+	it("show what is saved, save one at a time, and go back when saving fails", async () => {
+		window.approval_notices_enabled = true;
+		api.getMySettings.mockResolvedValue({ ok: true, data: { notify_reviews: 0 } });
+		const w = await mountAs({ admin: false });
+		await flushPromises();
+		const state = () => rows(w).map((r) => r.props("modelValue"));
+		expect(state()).toEqual([true, true, false, true]);
+		api.updateMySettings.mockClear();
+		rows(w)[0].vm.$emit("update:modelValue", false);
+		await flushPromises();
+		expect(api.updateMySettings).toHaveBeenCalledWith({ notify_my_chats: 0 });
+		expect(state()[0]).toBe(false);
+		api.updateMySettings.mockRejectedValueOnce(new Error("no"));
+		rows(w)[1].vm.$emit("update:modelValue", false);
+		await flushPromises();
+		expect(state()[1]).toBe(true);
+	});
+});
