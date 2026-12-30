@@ -29,7 +29,6 @@ TRIGGER = "Jarvis Trigger"
 SOURCE = "Intake"
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 _DECISION_CAP = 500
-_MAX_REVIEWER_BELLS = 25
 _REASON_CAP = 100
 REJECTED = "Rejected by reviewer"
 _NO_REVIEWER = ("Administrator", "Guest")
@@ -105,27 +104,7 @@ def raise_request(activity, values: dict, missing: list[dict]) -> str:
 	if owner and owner not in _NO_REVIEWER:
 		frappe.db.set_value(AR, request.name, "owner", owner, update_modified=False)
 	_share_with_owner(request, activity)
-	_bell_reviewers(request, file_name)
 	return request.name
-
-
-def _reviewers(activity_name: str) -> list[str]:
-	"""Who may decide: the rule owner and the System Managers (see ``may_decide``)."""
-	# System context: the job runs as Administrator and the lookup is the permission rule itself.
-	managers = frappe.get_all("Has Role", {"role": "System Manager", "parenttype": "User"}, pluck="parent")
-	users = {u for u in [_trigger_owner(activity_name), *managers] if u and u not in _NO_REVIEWER}
-	if not users:
-		return []
-	return frappe.get_all(
-		"User", {"name": ["in", list(users)], "enabled": 1, "user_type": "System User"}, pluck="name"
-	)[:_MAX_REVIEWER_BELLS]
-
-
-def _bell_reviewers(request, file_name: str) -> None:
-	if notices.enabled():
-		return  # the Approval Board notices tell them (#3226)
-	for user in _reviewers(request.intake_activity):
-		notify.review_needed(user, request, file_name)
 
 
 def _trigger_owner(activity_name: str) -> str | None:

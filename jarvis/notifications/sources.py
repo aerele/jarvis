@@ -5,6 +5,7 @@ do not add a second rule here."""
 from __future__ import annotations
 
 import frappe
+from frappe import _
 from frappe.utils import cint, now_datetime, time_diff_in_seconds
 
 from jarvis.chat import approval_reviewers
@@ -45,6 +46,24 @@ def _shared_link(conversation: str, user: str) -> str:
 	if _conversation_value(conversation, "owner") == user:
 		return f"{APP}/c/{conversation}"
 	return f"{APP}/shared/{conversation}"
+
+
+def _card_title(doc) -> str:
+	"""A chat card in plain words. Its ``summary`` is for the log: raw tool and field names."""
+	card = frappe.parse_json(doc.card or "{}")
+	card = card if isinstance(card, dict) else {}
+	verb = {"create": _("New"), "update": _("Update")}.get(card.get("kind"))
+	verb = verb or card.get("action") or card.get("verb")
+	if not verb:
+		verb = str(doc.tool or "").removeprefix("jarvis__").removesuffix("_doc").replace("_", " ")
+	verb = verb[:1].upper() + verb[1:]
+	doctype = card.get("doctype")
+	what = f"{verb} {_(doctype).lower()}" if doctype else verb
+	names = [n for n in [card.get("name"), *(card.get("targets") or [])] if n and isinstance(n, str)]
+	if names:
+		more = max(cint(card.get("count")), 1) - 1
+		what = f"{what}: {names[0]}" + (f" + {more} more" if more else "")
+	return what or _("an action")
 
 
 class Source:
@@ -97,6 +116,9 @@ class ChatCard(PendingCard):
 	"""A confirm card in the user's own chat. It reaches the bell only once it has
 	waited as long as the board badge does; the chat already pops it up."""
 
+	def title(self, doc) -> str:
+		return _card_title(doc)
+
 	def is_open(self, doc) -> bool:
 		from jarvis.chat.approvals_api import _safe_chat_badge_rows
 
@@ -133,7 +155,7 @@ class SharedChatCard(Source):
 		return True
 
 	def title(self, doc) -> str:
-		return doc.summary or doc.tool or "an action"
+		return _card_title(doc)
 
 	def group(self, doc, user: str) -> str:
 		return MY_CHATS
@@ -196,12 +218,6 @@ class Request(Source):
 	def link(self, doc, user: str) -> str:
 		return f"{APP}/approvals/{doc.name}"
 
-	def already_popped(self, doc, user: str) -> bool:
-		return bool(
-			cint(_conversation_value(doc.conversation, "file_box"))
-			and user == _conversation_value(doc.conversation, "owner")
-		)
-
 
 class ChatQuestion(Request):
 	"""The requester and the reviewers tagged on it."""
@@ -246,9 +262,6 @@ class SharedQuestion(Request):
 	def link(self, doc, user: str) -> str:
 		return _shared_link(doc.conversation, user)
 
-	def already_popped(self, doc, user: str) -> bool:
-		return False
-
 
 class AgentReview(Request):
 	"""The one reviewer named on the assessment."""
@@ -267,9 +280,6 @@ class AgentReview(Request):
 
 	def group(self, doc, user: str) -> str:
 		return REVIEWS
-
-	def already_popped(self, doc, user: str) -> bool:
-		return False
 
 
 class TicketTriage(AgentReview):
@@ -306,12 +316,10 @@ class WikiPage(Request):
 	def link(self, doc, user: str) -> str:
 		return f"{APP}/approvals?wiki={doc.name}"
 
-	def already_popped(self, doc, user: str) -> bool:
-		return False
-
 
 class Intake(Request):
-	# The rule owner may have no Jarvis access and decides on the desk form.
+	# A rule owner who has lost Jarvis access is still told, as before #3226: they can
+	# read the request on the desk form, though only a Jarvis user can answer it.
 	needs_jarvis_access = False
 
 	def _rule_owner(self, doc) -> str | None:
@@ -338,9 +346,6 @@ class Intake(Request):
 		if has_jarvis_access(user):
 			return super().link(doc, user)
 		return f"/app/jarvis-approval-request/{doc.name}"
-
-	def already_popped(self, doc, user: str) -> bool:
-		return False
 
 
 def _request_source(doc) -> Source:

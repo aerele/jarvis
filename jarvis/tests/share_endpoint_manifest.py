@@ -143,6 +143,15 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.notifications.api",
+	"The caller's own Approval Board notices, filtered by session user; no transcript identifier.",
+	"""
+    list_notices
+    mark_notices_read
+    """,
+)
+
+_unrelated(
 	"jarvis.chat.actions_api",
 	"Doctype form metadata and linked rule values use ERP read permissions, not chat grants.",
 	"""

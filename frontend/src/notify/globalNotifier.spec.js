@@ -29,6 +29,8 @@ const store = {
 vi.mock("@/stores/shell", () => ({ useShellStore: () => store }));
 vi.mock("@/data/session", () => ({ session: { user: "u@example.com" } }));
 vi.mock("@/lib/errorReporter", () => ({ report: vi.fn() }));
+const noticeApi = vi.hoisted(() => ({ listNotices: vi.fn(), markNoticesRead: vi.fn() }));
+vi.mock("@/api/notices", () => noticeApi);
 vi.mock("@/branding", () => ({ brand: { agentName: "Jarvis" } }));
 
 // Recent Node versions expose an experimental localStorage getter that is
@@ -44,7 +46,9 @@ const localStorageStub = {
 vi.stubGlobal("localStorage", localStorageStub);
 window.focus = vi.fn();
 
-const { attachGlobalNotifier, useToasts, dismissToast } = await import("./globalNotifier");
+const { attachGlobalNotifier, useToasts, dismissToast, holdToast, startToastTimer } = await import(
+	"./globalNotifier"
+);
 
 /** A socket that hands every emitted payload to the attached listener. */
 function fakeSocket() {
@@ -647,5 +651,139 @@ describe("Chat questions keep the current native answer surface", () => {
 		router.currentRoute.value = { name: "DashboardsPage", hash: "", params: {}, meta: {} };
 		socket.emit({ ...question, origin_page: "dashboards" });
 		expect(useToasts().value).toHaveLength(0);
+	});
+});
+
+describe("approval notices (#3226)", () => {
+	let socket, detach;
+	const notice = (over = {}) => ({
+		kind: "notice:new",
+		item_name: "AR-1",
+		title: "Pick a warehouse",
+		link: "/jarvis/approvals/AR-1",
+		toast: true,
+		...over,
+	});
+	const asked = (over = {}) => ({
+		kind: "approval:new",
+		name: "AR-1",
+		link: "/jarvis/approvals/AR-1",
+		question: "Pick a warehouse",
+		...over,
+	});
+	beforeEach(() => {
+		window.approval_notices_enabled = true;
+		noticeApi.listNotices.mockReset().mockResolvedValue({ rows: [], unread: 0 });
+		store.refreshApprovalsCount.mockClear();
+		store.currentConvId = null;
+		router.push.mockClear();
+		router.currentRoute.value = { name: "Home", fullPath: "/", params: {}, meta: {} };
+		useToasts().value.forEach((t) => dismissToast(t.id));
+		socket = fakeSocket();
+		detach = attachGlobalNotifier({ socket, router });
+	});
+	afterEach(() => {
+		detach();
+		window.approval_notices_enabled = false;
+	});
+
+	it("pops a notice, opens its item, and updates the bell and the badge", () => {
+		noticeApi.listNotices.mockClear();
+		socket.emit(notice());
+		expect(useToasts().value.map((t) => t.body)).toEqual(["Pick a warehouse"]);
+		expect(store.refreshApprovalsCount).toHaveBeenCalledTimes(1);
+		useToasts().value[0].onClick();
+		expect(router.push).toHaveBeenCalledWith("/approvals/AR-1");
+	});
+
+	it("announces one item once, whichever event comes first", () => {
+		socket.emit(asked());
+		socket.emit(notice());
+		expect(useToasts().value).toHaveLength(1);
+		socket.emit(notice({ item_name: "AR-2" }));
+		socket.emit(asked({ name: "AR-2" }));
+		expect(useToasts().value).toHaveLength(2);
+	});
+
+	it("a question silenced because its chat is on screen stays silent", () => {
+		store.currentConvId = "conv-a";
+		router.currentRoute.value = { fullPath: "/c/conv-a", params: {}, meta: { chat: true } };
+		socket.emit(asked({ source: "Chat", conversation_id: "conv-a" }));
+		socket.emit(notice());
+		expect(useToasts().value).toHaveLength(0);
+	});
+
+	it("an update without a pop-up still reaches the bell", async () => {
+		await Promise.resolve();
+		const before = noticeApi.listNotices.mock.calls.length;
+		socket.emit(notice({ toast: false }));
+		await new Promise((r) => setTimeout(r));
+		expect(useToasts().value).toHaveLength(0);
+		expect(noticeApi.listNotices.mock.calls.length).toBeGreaterThan(before);
+	});
+
+	it("does not pop the item that is already open", () => {
+		router.currentRoute.value = { fullPath: "/approvals/AR-1", params: {}, meta: {} };
+		socket.emit(notice());
+		expect(useToasts().value).toHaveLength(0);
+	});
+
+	it("takes the pop-up away once someone answered, and may announce it again later", () => {
+		socket.emit(asked());
+		socket.emit(notice({ item_name: "AR-2" }));
+		socket.emit({ kind: "notice:closed", notice: "jarvis-appr-1", item_name: "AR-1" });
+		expect(useToasts().value).toHaveLength(1);
+		socket.emit(notice());
+		expect(useToasts().value).toHaveLength(2);
+	});
+
+	it("an approval pop-up opens its own item, or the board from an older server", () => {
+		socket.emit(asked({ name: "PA-1", link: "/jarvis/approvals?held=PA-1" }));
+		useToasts().value[0].onClick();
+		expect(router.push).toHaveBeenLastCalledWith("/approvals?held=PA-1");
+		socket.emit(asked({ name: "AR-3", link: undefined }));
+		useToasts().value[1].onClick();
+		expect(router.push).toHaveBeenLastCalledWith("/approvals");
+	});
+});
+
+describe("how long a pop-up stays", () => {
+	const waiting = (over = {}) =>
+		socket.emit({ kind: "approval:new", name: "AR-T", question: "Which one?", ...over });
+	const shown = () => useToasts().value.length;
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => {
+		store.mobile = false;
+		vi.useRealTimers();
+	});
+
+	it("keeps one that waits on the user for 12 seconds, any other for 6", () => {
+		waiting();
+		socket.emit(terminal());
+		expect(useToasts().value.map((t) => t.waiting)).toEqual([true, false]);
+		vi.advanceTimersByTime(6000);
+		expect(useToasts().value.map((t) => t.waiting)).toEqual([true]);
+		vi.advanceTimersByTime(5999);
+		expect(shown()).toBe(1);
+		vi.advanceTimersByTime(1);
+		expect(shown()).toBe(0);
+	});
+
+	it("does not close while it is held, and counts again once let go", () => {
+		waiting();
+		const { id } = useToasts().value[0];
+		holdToast(id);
+		vi.advanceTimersByTime(60000);
+		expect(shown()).toBe(1);
+		startToastTimer(id);
+		vi.advanceTimersByTime(12000);
+		expect(shown()).toBe(0);
+	});
+
+	it("keeps the phone width at 6 seconds", () => {
+		store.mobile = true;
+		waiting();
+		vi.advanceTimersByTime(6000);
+		expect(shown()).toBe(0);
 	});
 });

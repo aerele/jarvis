@@ -1547,7 +1547,11 @@ def _dropper_of(doc) -> str | None:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def list_wiki_write_proposals(
-	status: str = "Actionable", start: int = 0, page_length: int = 20, order: str = "newest"
+	status: str = "Actionable",
+	start: int = 0,
+	page_length: int = 20,
+	order: str = "newest",
+	name: str | None = None,
 ) -> dict:
 	"""Wiki-write proposals for the reviewer lane, newest first by default. Reviewer-gated:
 	these are org-wide wiki writes, visible to the reviewer set regardless of who
@@ -1559,7 +1563,8 @@ def list_wiki_write_proposals(
 	Pending (approve/reject) OR Approved-but-not-landed (retry). The explicit
 	``Pending``/``Approved``/``Rejected``/``All`` values scope to that status.
 	``order`` = ``newest`` (default) or ``oldest`` first (the board leads with the
-	notes that waited longest). Envelope ``{rows, total, has_more, start, page_length}``."""
+	notes that waited longest). ``name`` narrows to one proposal, for a link to a note
+	beyond the page the board loads. Envelope ``{rows, total, has_more, start, page_length}``."""
 	require_skill_reviewer()
 	if status not in ("Actionable", "Pending", "Approved", "Rejected", "All"):
 		frappe.throw("That status filter is not accepted. Pick a status from the list.")
@@ -1576,6 +1581,8 @@ def list_wiki_write_proposals(
 		)
 	elif status != "All":
 		where &= a.status == status
+	if name:
+		where &= a.name == str(name)
 	total = frappe.qb.from_(a).select(Count("*")).where(where).run()[0][0]
 	rows = (
 		frappe.qb.from_(a)
