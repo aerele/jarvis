@@ -121,7 +121,7 @@ test("interrupted diagnostic stays uncertain with preserved payload and safe sam
 	const request = recovery.stage("A", "private draft", []);
 	recovery.settle(request, { delivery: "unknown", receipt_status: "interrupted" });
 	assert.equal(request.state, "uncertain");
-	assert.match(recoveryCopy(request).detail, /Some actions may have completed/);
+	assert.match(recoveryCopy(request).detail, /Some actions may already be done/);
 	assert.equal(recovery.retry(request, true), true);
 	assert.equal(request.id, "id");
 	assert.equal(request.text, "private draft");

@@ -2445,10 +2445,14 @@ class TestRT5OnboardingWritesModelsRow(_RT3SettingsTestCase):
 		# Assert the error message is clear about the guard.
 		error_msg = str(ctx.exception)
 		self.assertIn(
-			"multi-model", error_msg.lower(), f"Error message must mention multi-model; got: {error_msg}"
+			"exactly one ai model",
+			error_msg.lower(),
+			f"Error message must mention the one-model limit; got: {error_msg}",
 		)
 		self.assertIn(
-			"remove", error_msg.lower(), f"Error message must mention removing models; got: {error_msg}"
+			"keep only one",
+			error_msg.lower(),
+			f"Error message must mention removing models; got: {error_msg}",
 		)
 
 		# Assert the models table was NOT cleared.

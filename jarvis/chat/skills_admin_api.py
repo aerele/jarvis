@@ -157,7 +157,9 @@ def admin_get_skill(name: str) -> dict:
 	# No document permission: reading other users' skills is what the role gate grants.
 	row = frappe.db.get_value(SKILL, {"name": name}, fields, as_dict=True)
 	if not row:
-		frappe.throw(_("This skill was deleted."), frappe.DoesNotExistError)
+		frappe.throw(
+			_("This skill was deleted. Go back to the list and pick another."), frappe.DoesNotExistError
+		)
 	out = _list_rows([row])[0]
 	shares = _children(SHARE, row.name, "user")
 	names = _full_names(shares)

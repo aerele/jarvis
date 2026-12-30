@@ -4094,7 +4094,7 @@ class TestOauthErrorMessages(unittest.TestCase):
 	def test_unknown_code_keeps_the_generic_sentence(self):
 		self.assertEqual(
 			connectors_api._oauth_error_message("something_new"),
-			"We could not set up sign-in for this address.",
+			"We could not set up sign-in for this address. Check the address and try again.",
 		)
 
 

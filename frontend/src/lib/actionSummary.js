@@ -286,7 +286,7 @@ export function toolFailureCopy(toolResult) {
 	return {
 		message:
 			(typeof err.message === "string" && err.message.trim()) ||
-			"This step couldn't be completed.",
+			"No cause came back. Other steps may have finished. Check this chat, then ask for the step again.",
 		hint: (typeof err.hint === "string" && err.hint.trim()) || "",
 	};
 }

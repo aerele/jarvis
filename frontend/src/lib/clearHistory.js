@@ -1,8 +1,9 @@
 // Settings -> "Delete my chats". The server can keep a chat for a live
 // reply or a linked physical count plan. It answers { ok, deleted,
 // skipped, kept: [names], retained_count_plan_names?: [names], failed,
-// failed_names: [names] }. What the user is told, and whether the chat they have
-// open stays open, is decided here so it can be tested without mounting ChatView.
+// failed_names: [names], failed_not_tried?: count }. What the user is told, and
+// whether the chat they have open stays open, is decided here so it can be tested
+// without mounting ChatView.
 // An older server answers without these: that reads as "nothing was kept, nothing
 // failed", which is what it did.
 
@@ -29,17 +30,20 @@ export function keptChatsNotice(kept, deleted) {
 export function retainedCountPlanNotice(retained) {
 	if (!(retained > 0)) return "";
 	return retained === 1
-		? "1 chat was kept because it is linked to a physical count plan. Open Physical count plans to view it."
-		: `${retained} chats were kept because they are linked to a physical count plan. Open Physical count plans to view them.`;
+		? "1 chat belongs to Physical count plans, so clearing history kept it. Open Physical count plans to view it."
+		: `${retained} chats belong to Physical count plans, so clearing history kept them. Open Physical count plans to view them.`;
 }
 
 // A chat the server could not delete (an error, not a reply in progress): waiting
 // does not help, trying again may.
-export function failedChatsNotice(failed) {
+// `notTried` is how many of them the server never tried, after several failures in a row.
+export function failedChatsNotice(failed, notTried) {
 	if (!(failed > 0)) return "";
+	if (notTried > 0)
+		return "Deleting chats stopped early. Several deletes failed in a row, so the rest were skipped. Select Delete my chats again.";
 	return failed === 1
-		? "1 chat could not be deleted. Try Delete my chats again."
-		: `${failed} chats could not be deleted. Try Delete my chats again.`;
+		? "1 chat was not deleted and no reason was sent. Select Delete my chats again. If it fails again, report the problem."
+		: `${failed} chats were not deleted and no reason was sent. Select Delete my chats again. If it fails again, report the problem.`;
 }
 
 // The server deletes chat by chat, so a request that failed may have deleted some.
@@ -78,7 +82,7 @@ export function clearHistoryOutcome(res, openId) {
 			? `${replyKeptLine} ${retainedLine}`
 			: replyKeptLine
 		: retainedLine && deletedChatsLine(deleted) + retainedLine;
-	const failedLine = failedChatsNotice(failed);
+	const failedLine = failedChatsNotice(failed, Number(res?.failed_not_tried));
 	return {
 		notice:
 			keptLine && failedLine

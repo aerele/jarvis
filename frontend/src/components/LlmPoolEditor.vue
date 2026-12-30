@@ -2724,7 +2724,12 @@ async function testSingleModeRow() {
 		smTest.value.passIdentity = res && res.ok ? boundIdentity : "";
 	} catch (e) {
 		if (stale()) return;
-		smTest.value.result = { ok: false, verdict: "fail", message: _err(e), caveat: "" };
+		smTest.value.result = {
+			ok: false,
+			verdict: "fail",
+			message: _err(e, "The model was not tested."),
+			caveat: "",
+		};
 		smTest.value.passIdentity = "";
 	} finally {
 		if (!stale()) smTest.value.testing = false;
@@ -3057,7 +3062,11 @@ async function testSubscriptionRow(m) {
 		if (stale()) return;
 		subTest.value.result = describeTestOutcome(ui, m);
 	} catch (e) {
-		if (!stale()) subTest.value.result = { kind: "fail", message: _err(e) };
+		if (!stale())
+			subTest.value.result = {
+				kind: "fail",
+				message: _err(e, "The subscription was not tested."),
+			};
 	} finally {
 		if (!stale()) {
 			subTest.value.testing = false;
@@ -3652,7 +3661,12 @@ async function testApiKeyRow(row) {
 		myPanel.testResult = testResultOf(res);
 	} catch (e) {
 		if (stale()) return;
-		myPanel.testResult = { ok: false, verdict: "fail", message: _err(e), caveat: "" };
+		myPanel.testResult = {
+			ok: false,
+			verdict: "fail",
+			message: _err(e, "The model was not tested."),
+			caveat: "",
+		};
 	} finally {
 		if (!stale()) myPanel.testing = false;
 	}
@@ -4004,13 +4018,15 @@ async function removeDirect() {
 	try {
 		const res = await api.disconnectSubscription();
 		if (!res || res.ok === false) {
-			err.value = (res && res.error && res.error.message) || "Disconnect failed.";
+			err.value =
+				(res && res.error && res.error.message) ||
+				"The AI service was not disconnected. Try the disconnect again.";
 			return;
 		}
 		directPanelOpen.value = false;
 		emit("direct-changed");
 	} catch (e) {
-		err.value = _err(e);
+		err.value = _err(e, "The AI service was not disconnected.");
 	}
 }
 
@@ -4608,7 +4624,7 @@ const CONNECT_ERROR_COPY = {
 	auth_failed: 'The provider rejected the sign-in. Click "Open sign-in" and try again.',
 	network_error:
 		"Couldn't reach the sign-in provider. Check your connection and try again in a minute.",
-	device_start_failed: "Couldn't start sign-in with the provider. Try again.",
+	device_start_failed: "The provider did not start the sign-in. Select Open sign-in again.",
 };
 // Pull a customer-facing message out of the {ok:false, error:{code, message}} envelope
 // startConnect/finishConnect/_pollDeviceConnect all get back on failure. A known code
@@ -4680,7 +4696,10 @@ async function startConnect(m, reconnectIdx = null, opts = {}) {
 		// hanging on "Starting sign-in…".
 		if (!res || res.ok === false) {
 			m._connect.loading = false;
-			m._connect.error = connectErrorMessage(res, "Couldn't start sign-in. Try again.");
+			m._connect.error = connectErrorMessage(
+				res,
+				"AI sign-in did not start. Select Open sign-in again."
+			);
 			if (win) win.close();
 			return;
 		}
@@ -4705,7 +4724,7 @@ async function startConnect(m, reconnectIdx = null, opts = {}) {
 		}
 	} catch (e) {
 		m._connect.loading = false;
-		m._connect.error = _err(e);
+		m._connect.error = _err(e, "AI sign-in did not start.");
 		if (win) win.close();
 	}
 }
@@ -4723,14 +4742,17 @@ async function _pollDeviceConnect(m, intervalSecs) {
 			res = await api.pollPoolAccountSignin(nonce);
 		} catch (e) {
 			if (m._connect && m._connect.nonce === nonce) {
-				m._connect.error = _err(e);
+				m._connect.error = _err(e, "AI sign-in did not finish.");
 				m._connect.polling = false;
 			}
 			return;
 		}
 		if (!m._connect || m._connect.nonce !== nonce) return;
 		if (!res || res.ok === false) {
-			m._connect.error = connectErrorMessage(res, "Sign-in failed. Start again.");
+			m._connect.error = connectErrorMessage(
+				res,
+				"AI sign-in did not finish. Start the sign-in again."
+			);
 			m._connect.polling = false;
 			return;
 		}
@@ -4876,7 +4898,7 @@ async function finishConnect(m) {
 			: await api.completePoolAccountSignin(flowId, m._connect.pastedUrl.trim());
 	} catch (e) {
 		m._connect.loading = false;
-		m._connect.error = _err(e);
+		m._connect.error = _err(e, "The account was not connected.");
 		return;
 	} finally {
 		setBusy("");
@@ -5161,7 +5183,7 @@ async function load(opts = {}) {
 			);
 			poolLoaded.value = true;
 		} catch (e) {
-			err.value = _err(e);
+			err.value = _err(e, "AI models did not load.");
 		}
 		// The catalog may land before or after the rows: fill blank models once both
 		// are in. Saved rows always name a model, so they are never touched.
@@ -5357,8 +5379,8 @@ async function save(idempotencyKey = "") {
 			emit("settings-changed");
 			return { ok: true, result };
 		} catch (e) {
-			err.value = _err(e);
-			return { ok: false, error: _err(e) };
+			err.value = _err(e, "Your models were not saved.");
+			return { ok: false, error: _err(e, "Your models were not saved.") };
 		} finally {
 			saving.value = false;
 		}
@@ -5375,7 +5397,7 @@ async function save(idempotencyKey = "") {
 		await load();
 		return true;
 	} catch (e) {
-		err.value = _err(e);
+		err.value = _err(e, "Your models were not saved.");
 		return false;
 	} finally {
 		saving.value = false;

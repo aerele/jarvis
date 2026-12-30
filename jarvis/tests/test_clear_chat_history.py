@@ -40,8 +40,9 @@ def setUpModule():
 	install_synthetic_runtime_profile()
 
 
-def _result(*kept, deleted, failed=(), retained_count_plan_names=()):
-	"""``kept``: retained chat names. ``failed``: names left by an error."""
+def _result(*kept, deleted, failed=(), retained_count_plan_names=(), failed_not_tried=0):
+	"""``kept``: retained chat names. ``failed``: names left by an error, of which
+	``failed_not_tried`` were skipped after the run of failures."""
 	result = {
 		"ok": True,
 		"deleted": deleted,
@@ -52,6 +53,8 @@ def _result(*kept, deleted, failed=(), retained_count_plan_names=()):
 	}
 	if retained_count_plan_names:
 		result["retained_count_plan_names"] = list(retained_count_plan_names)
+	if failed_not_tried:
+		result["failed_not_tried"] = failed_not_tried
 	return result
 
 
@@ -389,7 +392,8 @@ class TestWhichChatsAreKept(_ChatsTestCase):
 		out, failures, tried = self._clear_with_failing(set(order))
 		self.assertEqual(tried, order[:3])
 		self.assertEqual(len(failures), 3)
-		self.assertEqual(out, _result(deleted=0, failed=order))
+		# Three were tried and failed; the other three were never tried.
+		self.assertEqual(out, _result(deleted=0, failed=order, failed_not_tried=3))
 		for conv in order:
 			self.assertTrue(frappe.db.exists(CONV, conv))
 

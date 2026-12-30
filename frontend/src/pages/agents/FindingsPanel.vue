@@ -471,7 +471,7 @@ import { renderMarkdown } from "@/markdown";
 import { extractTechnicalDetails } from "@/lib/findingText";
 import * as api from "@/api";
 import { takeFindingToChat, stopAgentRun, listRunSteps } from "@/api/agents";
-import { errMessage as errMsg, errHtml } from "@/lib/errors";
+import { errMessage as errMsg, errHtml, escapeHtml } from "@/lib/errors";
 
 const props = defineProps({
 	// full row from list_runs_page: {name, status, trigger, started_at,
@@ -728,8 +728,8 @@ async function load({ append = false } = {}) {
 		loadError.value = "";
 	} catch (e) {
 		if (id === reqId) {
-			loadError.value = errMsg(e);
-			toast.error(loadError.value);
+			loadError.value = errMsg(e, "Could not load the results.");
+			toast.error(escapeHtml(loadError.value));
 		}
 	} finally {
 		if (id === reqId) loading.value = false;
@@ -852,12 +852,12 @@ async function discussInChat(f) {
 		// seeding it (send_message) fails - so `ok`, not `conversation`, is the
 		// real success signal (#1062 polish: this used to navigate regardless).
 		if (!res.ok) {
-			toast.error(errHtml(res.reason || "Could not open this finding in chat."));
+			toast.error(escapeHtml(res.reason || "The result did not open. Try again."));
 			return;
 		}
 		router.push("/c/" + res.conversation);
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The result did not open."));
 	} finally {
 		chatBusy.value = "";
 	}

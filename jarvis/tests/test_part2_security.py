@@ -228,7 +228,7 @@ class TestScopeCreationGuard(Part2Base):
 		with _as(USER_A):
 			with self.assertRaises(frappe.PermissionError) as ctx:
 				custom_skills_api.update_custom_skill(name=skill.name, description="hax")
-		self.assertIn("your own skills", str(ctx.exception))
+		self.assertIn("belongs to someone else", str(ctx.exception))
 
 
 class TestSkillOrmHook(Part2Base):

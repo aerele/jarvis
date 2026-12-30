@@ -74,7 +74,7 @@ class TestPingAgent(JarvisSettingsSnapshot, FrappeTestCase):
 		out = diagnostics.ping_agent()
 		self.assertFalse(out["ok"])
 		self.assertEqual(out["kind"], "config")
-		self.assertIn("agent_url", out["error"])
+		self.assertIn("assistant address is missing", out["error"])
 
 	def test_unpaired_device_returns_config_error(self):
 		# The ping uses the paired device, never the owner token: no device token,
@@ -89,7 +89,7 @@ class TestPingAgent(JarvisSettingsSnapshot, FrappeTestCase):
 		p.assert_not_called()
 		self.assertFalse(out["ok"])
 		self.assertEqual(out["kind"], "config")
-		self.assertIn("not paired", out["error"])
+		self.assertIn("not linked yet", out["error"])
 
 	def test_happy_path(self):
 		frappe.db.set_value("Jarvis Settings", "Jarvis Settings", "agent_url", "ws://h:1")

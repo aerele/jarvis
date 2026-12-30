@@ -5,7 +5,7 @@
 			class="flex flex-col items-center gap-3 rounded-lg border border-outline-gray-1 bg-surface-gray-1 py-10 text-center"
 		>
 			<FeatherIcon name="alert-triangle" class="size-8 text-ink-gray-4" />
-			<span class="text-base text-ink-gray-6">Could not load user usage.</span>
+			<span class="text-base text-ink-gray-6">{{ loadError }}</span>
 			<Button
 				variant="subtle"
 				label="Retry"
@@ -206,7 +206,7 @@ import UsageLimitBar from "@/components/settings/UsageLimitBar.vue";
 import TokenLimitDialog from "@/components/settings/TokenLimitDialog.vue";
 import UserUsageReportDialog from "@/components/settings/UserUsageReportDialog.vue";
 import * as api from "@/api";
-import { errHtml, errMessage as errMsg } from "@/lib/errors";
+import { errHtml, errMessage as errMsg, escapeHtml } from "@/lib/errors";
 import { confirm, confirmState } from "@/composables/useConfirm";
 
 defineProps({
@@ -227,7 +227,7 @@ const LIST_OPTIONS = { selectable: false, showTooltip: false, rowHeight: 56 };
 
 const users = ref([]);
 const loading = ref(false);
-const loadError = ref(false);
+const loadError = ref("");
 const search = ref("");
 const syncing = ref(false);
 
@@ -260,20 +260,20 @@ async function loadUsers() {
 	if (typeof api.adminListUserUsage !== "function") return true;
 	const reqId = ++loadUsersReqId;
 	loading.value = true;
-	loadError.value = false;
+	loadError.value = "";
 	try {
 		const res = await api.adminListUserUsage();
 		if (reqId !== loadUsersReqId) return true; // A newer request is on its way.
 		if (res && res.ok === false) {
-			loadError.value = true;
+			loadError.value = "Usage did not load. Reload the page, then try again.";
 			return false;
 		}
 		const rows = (res && res.data) || [];
 		users.value = rows.map((u) => ({ ...u, per_model: u.per_model || [] }));
 		return true;
-	} catch {
+	} catch (e) {
 		if (reqId !== loadUsersReqId) return true;
-		loadError.value = true;
+		loadError.value = errMsg(e, "Usage did not load.");
 		return false;
 	} finally {
 		if (reqId === loadUsersReqId) loading.value = false;
@@ -380,15 +380,29 @@ async function onResetTokens(u) {
 	}
 }
 
+// What the server's `reason` means for the person pressing Sync.
+const SYNC_REFUSALS = {
+	agent_not_set:
+		"Usage figures were not updated. This workspace has no assistant connected yet. Finish setup, then try again.",
+	sync_failed:
+		"Usage figures were not updated. An error stopped the update. Try again. If it fails again, report the problem to support.",
+	gateway_unreachable:
+		"Usage figures were not updated. The assistant could not be reached. Wait a minute, then try again.",
+};
+
 async function onSync() {
 	syncing.value = true;
 	emit("sync-error", "");
 	try {
 		const res = await api.adminSyncUsage();
 		if (res && res.ok === false) {
-			const msg = res.reason || "Sync failed.";
+			const msg =
+				(Object.hasOwn(SYNC_REFUSALS, res.reason) && SYNC_REFUSALS[res.reason]) ||
+				res.reason ||
+				"Usage figures were not updated. Wait a minute, then try again.";
 			emit("sync-error", msg);
-			toast.error(msg);
+			// The pane shows `msg` as text; the toast renders HTML.
+			toast.error(escapeHtml(msg));
 			return;
 		}
 		const d = (res && res.data) || {};
@@ -399,8 +413,8 @@ async function onSync() {
 		);
 		await loadUsers();
 	} catch (e) {
-		emit("sync-error", errMsg(e));
-		toast.error(errHtml(e));
+		emit("sync-error", errMsg(e, "Usage figures were not updated."));
+		toast.error(errHtml(e, "Usage figures were not updated."));
 	} finally {
 		syncing.value = false;
 	}

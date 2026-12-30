@@ -389,7 +389,7 @@ def _requeue_contended(full: bool, why: str) -> dict:
 		"ok": False,
 		"skipped": bool(queued),
 		"requeued": bool(queued),
-		"reason": f"{why}; {'re-queued' if queued else 'RE-QUEUE FAILED, change may be unpushed'}",
+		"reason": f"{why}; {'re-queued' if queued else 'RE-QUEUE FAILED, so your last wiki change may be unsaved. Report this to support.'}",
 	}
 
 
@@ -608,7 +608,7 @@ def _scrub() -> dict:
 			title="wiki mirror: scrub push failed",
 			message="admin/tenant unreachable; wiki files left in place",
 		)
-		return {"ok": False, "reason": "admin/tenant unreachable; nothing scrubbed"}
+		return {"ok": False, "reason": "The workspace did not answer, so no wiki files were removed."}
 
 	# Clear the stamps only after the confirmed prune, mirroring _sync: the stamp
 	# is the standing proof a file is on the container, so "no file" and "no stamp"
@@ -634,7 +634,7 @@ def _requeue_scrub(why: str) -> dict:
 		"ok": False,
 		"skipped": bool(queued),
 		"requeued": bool(queued),
-		"reason": f"{why}; {'re-queued' if queued else 'RE-QUEUE FAILED, files may linger'}",
+		"reason": f"{why}; {'re-queued' if queued else 'RE-QUEUE FAILED, so removed wiki files may remain. Report this to support.'}",
 	}
 
 
