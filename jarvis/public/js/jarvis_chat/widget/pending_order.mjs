@@ -89,9 +89,9 @@ const KEPT = {
   busy: "This action is being handled right now. Try again in a moment.",
   executing: "This action is already running.",
   identity_refused:
-    "This action can no longer run as the user it was proposed for. Nothing ran.",
+    "This action can no longer run as the person it was proposed for, for example because their access changed. Nothing ran. Ask again in the chat.",
   armed_run:
-    "This macro run is stopping; the action was withdrawn and nothing ran.",
+    "This macro run is stopping, so this action was withdrawn. Nothing ran. Start the macro again if you still need it.",
 };
 const SETTLED_STATUS = [
   "Executed",
@@ -111,7 +111,7 @@ export function keptCardMessage(res) {
   return (
     KEPT[res.reason_code] ||
     (res.error && res.error.message) ||
-    "This action could not be completed."
+    "The server refused this action and sent no reason. Reload the page to see where it stands."
   );
 }
 

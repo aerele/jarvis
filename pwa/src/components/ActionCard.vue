@@ -6,6 +6,7 @@ import { cardTableRemovals, cardTableValues } from "../lib/cardTables";
 import { actionCardView } from "../lib/actionCardView";
 import { parkedNoteOf } from "@shared/lib/draftParked.js";
 import { draftFailureOf } from "@shared/lib/draftFailure.js";
+import { errorText } from "../lib/errorText.js";
 
 // The agent proposes a document; a human applies it.
 //
@@ -167,7 +168,7 @@ async function apply() {
 		state.value = "done";
 		emit("applied", applied.value);
 	} catch (e) {
-		error.value = e?.message || "Couldn't save that.";
+		error.value = errorText(e, "Could not save your change.");
 		state.value = "review";
 	}
 }

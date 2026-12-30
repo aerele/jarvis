@@ -78,7 +78,9 @@ export function statusCause(e) {
 // bare status phrase ("Internal Server Error") names nothing.
 const STATUS_PHRASE =
 	/^(internal server error|bad gateway|service unavailable|gateway time-?out|not found|forbidden|unauthorized|bad request|(payload|request entity) too large|too many requests)$/i;
-const INTERNAL_TEXT = /\n|\/api\/(method|resource)\/|^https?:\/\//;
+// The last branch is a dotted server function name at the start ("app.module.fn ValueError"):
+// frappe-ui puts the called method first when the server sent no sentence.
+const INTERNAL_TEXT = /\n|\/api\/(method|resource)\/|^https?:\/\/|^[a-z_]\w*(\.\w+){2,}(\s|$)/i;
 function ownMessage(e) {
 	const text = e && typeof e.message === "string" ? e.message.trim() : "";
 	return text && !INTERNAL_TEXT.test(text) && !STATUS_PHRASE.test(text) ? text : "";
