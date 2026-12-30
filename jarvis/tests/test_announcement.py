@@ -116,6 +116,27 @@ class TestAnnouncementBoot(FrappeTestCase):
 		announcement.persist(ann)
 		self.assertEqual(frappe.db.get_value("Jarvis Settings", "Jarvis Settings", "modified"), before)
 
+	def test_persist_writes_nothing_when_nothing_changed(self):
+		# With no announcement, or one without an expiry, every chat gate call
+		# rewrote the Settings rows, and a parallel send then failed with a conflict.
+		dated = {"active": True, "id": "ANN-7", "message": "m", "expires_on": "2031-01-01 09:30:00"}
+		for ann in ({}, {"active": True, "id": "ANN-5", "message": "m"}, dated):
+			announcement.persist(ann)
+			with (
+				self.subTest(ann=ann),
+				patch.object(frappe.db, "set_single_value", wraps=frappe.db.set_single_value) as write,
+			):
+				announcement.persist(ann)
+				write.assert_not_called()
+
+	def test_persist_still_writes_when_an_expiry_is_added_or_removed(self):
+		ann = {"active": True, "id": "ANN-6", "message": "m"}
+		for expiry in ("2031-01-01 09:30:00", None):
+			announcement.persist({**ann, "expires_on": "" if expiry else "2031-01-01 09:30:00"})
+			with self.subTest(expiry=expiry), patch.object(frappe.db, "set_single_value") as write:
+				announcement.persist({**ann, "expires_on": expiry})
+				write.assert_called_once()
+
 	# -- expires_on storage (H2) ----------------------------------------------
 
 	def test_absent_expiry_persists_and_never_gates(self):
