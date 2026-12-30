@@ -102,6 +102,46 @@ class TestConsent(sending._Fixture):
 		with self.assertRaises(frappe.PermissionError):
 			frappe.get_doc({"doctype": "Contact", "first_name": "WA New", install.FIELD: 1}).insert()
 
+	def test_a_new_number_from_anyone_else_ends_the_opt_in(self):
+		self.addCleanup(self._numbers_table, self._numbers_table())
+		self._opt_in(1)
+		listed = self._numbers_table()
+		self._add_number(MANAGER, "+91 99999 00077")
+		self.assertTrue(self._opted_in())
+		self._numbers_table(listed)
+		self._save_as(SALES, 1)  # one number fewer is no new number
+		self.assertTrue(self._opted_in())
+		self._add_number(SALES, "+91 99999 00088")
+		self.assertFalse(self._opted_in())
+		frappe.set_user(SALES)
+		with self.assertRaisesRegex(InvalidArgumentError, "Ask a manager"):
+			tool.prepare_park_args(
+				{"doctype": "Sales Invoice", "name": sending.INVOICE, "to": "+91 99999 00088"}
+			)
+
+	def test_the_same_number_written_another_way_is_not_new(self):
+		contact = frappe._dict(mobile_no="+91 99999 00001", phone_nos=[frappe._dict(phone="0091 9999900001")])
+		self.assertEqual(consent._numbers(contact), {"919999900001"})
+
+	def _opted_in(self) -> bool:
+		return bool(frappe.db.get_value("Contact", self.contact, install.FIELD))
+
+	def _add_number(self, user: str, number: str) -> None:
+		frappe.set_user(user)
+		contact = frappe.get_doc("Contact", self.contact)
+		contact.append("phone_nos", {"phone": number})
+		contact.save()
+
+	def _numbers_table(self, rows: list[dict] | None = None) -> list[dict]:
+		"""The Contact's numbers, after putting ``rows`` in their place."""
+		frappe.set_user("Administrator")
+		contact = frappe.get_doc("Contact", self.contact)
+		if rows is not None:
+			contact.set("phone_nos", rows)
+			contact.save()
+		keys = ("phone", "is_primary_phone", "is_primary_mobile_no")
+		return [{k: r.get(k) for k in keys} for r in contact.phone_nos]
+
 	def _save_as(self, user: str, value: int) -> None:
 		frappe.set_user(user)
 		contact = frappe.get_doc("Contact", self.contact)
