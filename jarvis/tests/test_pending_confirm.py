@@ -346,6 +346,43 @@ class TestReads(_Base):
 		self.assertEqual(shown["pending_card"], PREVIEW["card"])
 		self.assertTrue(shown["pending_card_safe"])
 
+	def _reloaded(self, status, **cols):
+		from jarvis.chat.api import get_conversation
+
+		conv = self.make_conv()
+		token = self.mint(conv)
+		self.set_col(token, status=status, **cols)
+		with as_user(OWNER):
+			[shown] = [m for m in get_conversation(conv)["messages"] if m.get("tool_call_id") == token]
+		self.assertIsNone(shown["pending_card"])
+		self.assertFalse(shown["pending_card_safe"])
+		return shown
+
+	def test_a_reload_does_not_call_an_approved_card_cancelled(self):
+		"""The user would send it a second time. Its receipt replaces the row when it settles."""
+		for status in ("Executing", "Executed", "Failed"):
+			with self.subTest(status):
+				shown = self._reloaded(status)
+				self.assertEqual((shown["tool_status"], shown["action_outcome"] or ""), ("pending", ""))
+				self.assertNotIn("safety_update", str(shown["tool_result"]))
+
+	def test_an_approved_draft_card_keeps_an_older_typed_draft_away(self):
+		for card, is_draft in ({"title": "ToDo", "draft": {"rows": []}}, True), (PREVIEW["card"], False):
+			with self.subTest(is_draft):
+				shown = self._reloaded("Executing", card=json.dumps(card))
+				self.assertEqual(bool(shown.get("draft_card")), is_draft)
+
+	def test_a_reload_still_closes_a_card_that_did_not_run(self):
+		for status, cols in (
+			("Cancelled", {}),
+			("Discarded", {}),
+			("Pending", {"agent_close_fences": json.dumps({"ticket-triage-operator": "old"})}),
+			("Executing", {"owner_user": OTHER}),
+		):
+			with self.subTest(status, **cols):
+				shown = self._reloaded(status, **cols)
+				self.assertEqual((shown["tool_status"], shown["action_outcome"]), ("", "cancelled"))
+
 
 class TestRealtimeCardAttestation(_Base):
 	def test_a_close_between_park_and_publish_never_emits_a_raw_confirmation_card(self):
