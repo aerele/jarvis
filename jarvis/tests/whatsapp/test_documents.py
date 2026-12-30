@@ -5,7 +5,7 @@ import json
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis.exceptions import InvalidArgumentError
 from jarvis.tools import send_whatsapp as tool
@@ -46,7 +46,7 @@ def _template(preset: dict, **over) -> str:
 	return key
 
 
-class _Documents(IntegrationTestCase):
+class _Documents(FrappeTestCase):
 	def setUp(self):
 		self.addCleanup(self._cleanup)
 		install.ensure_opt_in_field()
@@ -181,7 +181,7 @@ class TestTemplateFits(_Documents):
 			api.set_template_mapping(key, "Quotation", json.dumps(["customer", "number", "date", "due"]))
 
 
-class TestGuess(IntegrationTestCase):
+class TestGuess(FrappeTestCase):
 	def _guess(self, body: str, name: str = "custom") -> dict:
 		return mapping.guess(name, [{"type": "BODY", "text": body}])
 
