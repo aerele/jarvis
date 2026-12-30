@@ -314,6 +314,8 @@ scheduler_events = {
 			"jarvis.triggers.llm_action.release_held",
 		],
 		"*/5 * * * *": [
+			# Approval Board notices: close stale ones, raise missed ones (#3226).
+			"jarvis.notifications.sweep.run",
 			# WhatsApp: keep `connected` true to admin when the pane is closed, and settle
 			# sends that never got an answer. Both do nothing on a site without WhatsApp.
 			"jarvis.whatsapp.sync.refresh_status_if_due",
@@ -757,6 +759,7 @@ doc_events["User"] = {
 		"jarvis.chat.sharing.on_user_update",
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_update",
+		"jarvis.notifications.events.on_user_change",
 	],
 	"on_trash": [
 		"jarvis.chat.sharing.on_user_trash",
@@ -764,6 +767,7 @@ doc_events["User"] = {
 		"jarvis.payment_calendar.lifecycle.on_user_trash",
 		"jarvis.mobile.push.on_user_trash",
 		"jarvis.whatsapp.senders.on_user_trash",
+		"jarvis.notifications.events.on_user_change",
 	],
 }
 
@@ -772,7 +776,12 @@ doc_events["Contact"] = {
 }
 
 doc_events["Jarvis Approval Request"] = {
-	"on_trash": "jarvis.chat.approval_reviewers.on_approval_trash",
+	# Approval Board notices (#3226); on_update fires on insert too.
+	"on_update": "jarvis.notifications.events.on_approval_change",
+	"on_trash": [
+		"jarvis.chat.approval_reviewers.on_approval_trash",
+		"jarvis.notifications.events.on_approval_change",
+	],
 }
 
 doc_events["User Permission"] = {

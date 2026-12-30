@@ -225,9 +225,9 @@ def stage_reviews(run, inst, findings, adapter):
 	return requests
 
 
-def may_review(doc):
+def may_review(doc, user: str | None = None):
 	evidence = frappe.parse_json(doc.get("assessment_evidence") or "{}")
-	return evidence.get("reviewer") == frappe.session.user
+	return evidence.get("reviewer") == (user or frappe.session.user)
 
 
 def check_review(doc, approve, adapter=None):

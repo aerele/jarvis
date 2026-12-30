@@ -57,6 +57,7 @@ from frappe.utils.password import get_encryption_key
 
 from jarvis._session import impersonate
 from jarvis.exceptions import InvalidArgumentError
+from jarvis.notifications import trigger as notices
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
 AGENT = "ticket-triage-operator"
@@ -1265,11 +1266,11 @@ def _confirm_context(name: str) -> tuple[object, object, object, dict, dict, dic
 	return run, doc, ticket, state, evidence, proposal
 
 
-def _require_reviewer(run, evidence: dict, *, write: bool) -> None:
+def _require_reviewer(run, evidence: dict, *, write: bool, user: str | None = None) -> None:
 	from jarvis.chat.collaboration import require_legacy_conversation
 
 	reviewer = evidence["reviewer"]
-	if frappe.session.user != reviewer:
+	if (user or frappe.session.user) != reviewer:
 		_refuse(_REVIEWER_REQUIRED, frappe.PermissionError)
 	require_legacy_conversation(run.get("conversation"))
 	if not frappe.has_permission(TICKET, "read", evidence["ticket"], user=reviewer):
@@ -1441,6 +1442,7 @@ def reject_ticket_triage_proposal(name: str) -> dict:
 	)
 	if frappe.db._cursor.rowcount != 1:
 		_refuse(_STATE_INVALID)
+	notices.approval_changed(name)
 	return {"ok": True, "status": "Rejected", "idempotent": False}
 
 
@@ -1492,4 +1494,5 @@ def confirm_ticket_triage_proposal(name: str) -> dict:
 		# back instead of leaving a duplicate or unacknowledged change behind.
 		frappe.db.rollback(save_point=savepoint)
 		_refuse(_STATE_INVALID)
+	notices.approval_changed(name)
 	return {"ok": True, "status": "Approved", "idempotent": False}
