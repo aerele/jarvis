@@ -935,6 +935,12 @@ def _source_attached(rows: list[dict]) -> None:
 			r["source_attached"] = (r["filebox_result_doctype"], r["filebox_result_name"], url) in attached
 
 
+def _drafted_run_failed(r: dict) -> bool:
+	"""True for a row that has a draft but whose run did not end cleanly. An empty last
+	reply is not a failure here: the draft is the answer."""
+	return r["status"] == "draft_created" and bool(r.get("fail_code")) and r["fail_code"] != "empty"
+
+
 def _result(r: dict, wait, msg) -> tuple[str, str | None]:
 	"""The row's one-line result + where it links (``/approvals/..`` in-app, or
 	the Desk form of the draft)."""
@@ -969,7 +975,7 @@ def _result(r: dict, wait, msg) -> tuple[str, str | None]:
 	if status == "draft_created":
 		slug = frappe.scrub(r["filebox_result_doctype"]).replace("_", "-")
 		line = _draft_line(r)
-		if r.get("fail_code") and r["fail_code"] != "empty":
+		if _drafted_run_failed(r):
 			line += " · ended with an error"
 		return line, f"/app/{slug}/{quote(r['filebox_result_name'], safe='')}"
 	if status == "failed":
@@ -1082,6 +1088,9 @@ def _attach_results(rows: list[dict], me: str) -> None:
 			else ""
 		)
 		r["result"], r["result_link"] = _result(r, wait, msgs.get(r["lm_name"]))
+		# A drafted run that then failed (#2788): the status stays `draft_created` (filters,
+		# Clear and Re-run key on it), and this flag lets the badge say the run failed.
+		r["run_failed"] = int(_drafted_run_failed(r))
 		for k in _INTERNAL:
 			r.pop(k, None)
 
@@ -1906,7 +1915,8 @@ def delete_inbound_bulk(conversations: str | list | None = None) -> dict:
 def clear_processed_inbound() -> dict:
 	"""Bulk-delete the caller's OWN File-Box rows that finished with a result
 	(``draft_created`` | ``no_draft``); failed, processing and needs-approval rows,
-	and rows with a wiki note still with a reviewer, stay. Owner-only by design:
+	a drafted row whose run failed (``_drafted_run_failed``, #2788: its chat holds the
+	only record of what went wrong), and rows with a wiki note still with a reviewer, stay. Owner-only by design:
 	the list SQL also surfaces rows merely DocShared to the caller, so the clear
 	query pins ``c.owner = %(me)s`` via the ``extra`` hole — and ``_delete_one``
 	re-checks ownership as the backstop."""
@@ -1915,7 +1925,9 @@ def clear_processed_inbound() -> dict:
 	extra = f"AND c.owner = %(me)s AND NOT {_wiki_open('c')}"
 	# nosemgrep: frappe-sql-format-injection -- server-built status ladder; values bound
 	rows = frappe.db.sql(
-		f"SELECT t.name, t.live FROM ({_inbound_inner_sql(extra)}) t WHERE t.status IN %(clearable)s",
+		f"""SELECT t.name, t.live FROM ({_inbound_inner_sql(extra)}) t
+		WHERE t.status IN %(clearable)s
+		AND NOT (t.status = 'draft_created' AND COALESCE(t.fail_code, 'empty') != 'empty')""",
 		{**_ladder_params(me), "clearable": _CLEARABLE},
 		as_dict=True,
 	)
