@@ -23,9 +23,13 @@
  * silently swallowed, because at that point the raw text is the only honest
  * thing left to render.
  *
- * Pure and dependency-free so the streaming behaviour is unit-testable without
- * mounting the view.
+ * An ask block no card can be drawn from is the exception: its question texts stay
+ * in the body (askFallbackText), or the user would not know a question is waiting.
+ *
+ * Pure, so the streaming behaviour is unit-testable without mounting the view.
  */
+// Relative with its extension: the PWA's bare `node --test` loads this file too.
+import { askFallbackText } from "./chatAsk.js";
 
 /** Fenced blocks that other surfaces own. Order is irrelevant; all are cut. */
 export const BLOCK_TAGS = [
@@ -45,6 +49,14 @@ const COMPLETE = [
 	...BLOCK_TAGS.map((tag) => new RegExp("```" + tag + "[ \\t]*\\n[\\s\\S]*?```", "g")),
 	/```mermaid[ \t]*\n[ \t]*xychart-beta[\s\S]*?```/g,
 ];
+
+/** Blank lines around a list, or Markdown joins the next line to its last item. */
+export function ownParagraph(text) {
+	return text && "\n\n" + text + "\n\n";
+}
+
+// A whole ask block, replaced before COMPLETE runs.
+const ASK = /```jarvis-ask[ \t]*\n[\s\S]*?```/g;
 
 // An opener with no closing fence yet, running to the end of the text. Only the
 // trailing one can be unterminated: any earlier block already closed and was cut
@@ -67,7 +79,7 @@ const OPEN_PARTIAL = /\n?```[a-zA-Z-]*$/;
  * @returns {string} markdown body with structured blocks removed
  */
 export function stripBlocks(text, streaming = false) {
-	let out = text || "";
+	let out = (text || "").replace(ASK, (block) => ownParagraph(askFallbackText(block)));
 	for (const re of COMPLETE) out = out.replace(re, "");
 	if (streaming) out = out.replace(OPEN, "").replace(OPEN_PARTIAL, "");
 	return out.replace(/\n{3,}/g, "\n\n").trim();

@@ -32,6 +32,26 @@ test("stripAgentBlocks: removes every control fence from the prose", () => {
 	}
 });
 
+test("stripAgentBlocks: a question becomes text, because the phone has no question card", () => {
+	const ask = (v) => stripAgentBlocks(`Pick:\n${fence("jarvis-ask", JSON.stringify(v))}`);
+	assert.equal(
+		ask([
+			{ q: "Which company?", type: "single", options: ["KEIL", "Vellore"] },
+			{ q: "Submit it?", type: "yesno" },
+			{ q: "Posting date", type: "date" },
+			{ type: "field", doctype: "Customer", fieldname: "customer_group" },
+		]),
+		"Pick:\n\n- Which company? (KEIL / Vellore)\n- Submit it? (Yes / No)\n- Posting date\n- Customer group"
+	);
+	// Broken JSON still names its question; a block with no question leaves nothing.
+	const broken = fence("jarvis-ask", '[{"q": "Which company?", "options": [');
+	assert.equal(stripAgentBlocks(broken), "- Which company?");
+	// Text after the block starts its own paragraph, not part of the last bullet.
+	assert.equal(stripAgentBlocks(`${broken}\nThanks`), "- Which company?\n\nThanks");
+	// Half-typed while streaming: hidden, never raw JSON.
+	assert.equal(stripAgentBlocks('Pick:\n```jarvis-ask\n[{"q": "Whi', true), "Pick:");
+});
+
 test("stripAgentBlocks: strips both xychart charts and ordinary mermaid diagrams", () => {
 	// xychart-beta is a data chart (rendered by ChartCard); it must not leak.
 	const xy = stripAgentBlocks(`Text\n${fence("mermaid", "xychart-beta\n  title x")}\nEnd`);
