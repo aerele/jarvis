@@ -156,7 +156,7 @@ def waiting_line(name: str) -> str:
 	document = one_line(f"{shown.get('doctype')} {shown.get('name')}")
 	if shown.get("own"):
 		return f"send you the PDF of {document}"
-	return f"send {document} to the customer on WhatsApp"
+	return f"send {document} on WhatsApp"
 
 
 def one_line(text) -> str:

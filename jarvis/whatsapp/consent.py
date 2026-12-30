@@ -7,7 +7,7 @@ Anyone may take an opt-in back.
 import frappe
 from frappe import _
 
-from jarvis.whatsapp import install
+from jarvis.whatsapp import install, numbers
 
 SETTINGS_DT = "Jarvis WhatsApp Settings"
 # Used while the "Opt-in Override Roles" table is empty.
@@ -31,10 +31,32 @@ def guard_contact(doc, method=None) -> None:
 	as the user, who would then see every contact as not opted in."""
 	if not doc.get(install.FIELD) or doc.flags.ignore_permissions:
 		return
-	before = doc.get_doc_before_save()
-	if (before and before.get(install.FIELD)) or can_override():
+	if can_override():
 		return
-	frappe.throw(_("Only a manager can record a WhatsApp opt-in on a Contact."), frappe.PermissionError)
+	before = doc.get_doc_before_save()
+	if not (before and before.get(install.FIELD)):
+		frappe.throw(_("Only a manager can record a WhatsApp opt-in on a Contact."), frappe.PermissionError)
+	if _numbers(doc) - _numbers(before):
+		# The opt-in covers every number of the Contact, and nobody agreed for the new one.
+		doc.set(install.FIELD, 0)
+		frappe.msgprint(
+			_("The number changed, so the WhatsApp opt-in was removed. Ask a manager to record it again."),
+			title=_("WhatsApp"),
+		)
+
+
+def _numbers(contact) -> set[str]:
+	"""Compared as WhatsApp numbers: new spaces or a country code do not make a new number."""
+	code = frappe.db.get_single_value(SETTINGS_DT, "default_country_code") or ""
+	raw = [contact.get("mobile_no"), contact.get("phone"), *(r.phone for r in contact.get("phone_nos") or [])]
+	return {_normalised(n, code) for n in raw if n}
+
+
+def _normalised(number: str, code: str) -> str:
+	try:
+		return numbers.to_whatsapp_number(number, code)
+	except numbers.BadNumber:
+		return number.strip()
 
 
 def _roles() -> set[str]:
