@@ -1059,8 +1059,8 @@ class TestLaunchStampsTheContract(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError) as ctx:
 			self._launch(declared=[])
 		message = str(ctx.exception)
-		self.assertIn("declares no tools", message)
-		self.assertIn("nothing was started", message)
+		self.assertIn("No actions are allowed", message)
+		self.assertIn("Nothing ran", message)
 		# and it is refused BEFORE any row exists — no orphan run, no orphan
 		# conversation, no orphan bearer to clean up.
 		self.assertEqual(frappe.get_all(RUN, filters={"agent": self.SLUG}, pluck="name"), [])

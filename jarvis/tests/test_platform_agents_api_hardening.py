@@ -1423,7 +1423,7 @@ class TestAgentDispatchStatusGate(FrappeTestCase):
 				agent_scheduler._launch_audit(doc, trigger="scheduled")
 		finally:
 			frappe.set_user("Administrator")
-		self.assertIn("declares no tools", str(ctx.exception))
+		self.assertIn("No actions are allowed", str(ctx.exception))
 
 	def test_run_agent_now_refuses_a_deprecated_listing(self):
 		"""The manual path answers with the availability reason too, before it

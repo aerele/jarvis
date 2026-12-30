@@ -309,6 +309,39 @@ describe("FilesList: the File Box skill picker and a bulk drop", () => {
 		expect(api.fileboxDrop).toHaveBeenCalledTimes(2);
 	});
 
+	it("says an upload that is too large is too large, not 'upload failed (413)'", async () => {
+		api.uploadFile.mockRejectedValue(
+			Object.assign(new Error("upload failed (413)"), { status: 413 })
+		);
+		await drop([new File(["a"], "a.pdf")]);
+		expect(w.text()).toContain("That file is too large");
+		expect(w.text()).not.toContain("upload failed (413)");
+	});
+
+	it("shows the whole reason for a failed upload, in the chip and in the toast", async () => {
+		api.uploadFile.mockRejectedValue(
+			Object.assign(new Error("upload failed (413)"), { status: 413 })
+		);
+		await drop([new File(["a"], "a.pdf")]);
+		const reason = "That file is too large. Choose a smaller file and try again.";
+		const chip = w.find("[data-drop-error]");
+		expect(chip.text()).toContain(reason);
+		// The sentence wraps: only the file name may be cut short.
+		expect(chip.find("[data-drop-error-reason]").classes()).not.toContain("truncate");
+		const [, opts] = toast.promise.mock.calls[0];
+		expect(opts.error()).toBe(`a.pdf: ${reason}`);
+	});
+
+	it("escapes a hostile file name in the failed-upload toast, which renders HTML", async () => {
+		api.uploadFile.mockRejectedValue(
+			Object.assign(new Error("upload failed (413)"), { status: 413 })
+		);
+		await drop([new File(["a"], "<img src=x onerror=alert(1)>.pdf")]);
+		const [, opts] = toast.promise.mock.calls[0];
+		expect(opts.error()).not.toContain("<img");
+		expect(opts.error()).toContain("&lt;img");
+	});
+
 	it("says when a dropped file waits for a choice", async () => {
 		api.fileboxCheckSkill.mockResolvedValue({ ok: true, available: 1 });
 		api.fileboxDrop.mockResolvedValueOnce({ ok: true, needs_approval: 1 });

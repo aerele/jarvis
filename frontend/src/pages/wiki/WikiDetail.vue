@@ -514,14 +514,14 @@ async function doCreate() {
 			body_md: form.body_md,
 		});
 		if (res && res.ok === false) {
-			toast.error(res.reason || "Could not create the page.");
+			toast.error(res.reason || "The wiki page was not created.");
 		} else {
 			toast.success("Page created");
 			bypassGuard = true;
 			router.replace({ name: "WikiPageDetail", params: { slug: res.slug } });
 		}
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The wiki page was not created."));
 	} finally {
 		saving.value = false;
 	}
@@ -630,7 +630,7 @@ async function submitPromotion({ to_scope, target_role, note }) {
 		toast.success("Promotion requested. A reviewer will decide.");
 		await loadMyPromo();
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The promotion request was not sent."));
 	} finally {
 		promoBusy.value = false;
 	}
@@ -666,7 +666,7 @@ async function save() {
 		editing.value = false;
 		toast.success("Page saved");
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The page was not saved."));
 	} finally {
 		saving.value = false;
 	}
@@ -685,7 +685,7 @@ function confirmArchive() {
 				if (page.value) page.value.status = "Archived";
 				toast.success("Page archived");
 			} catch (e) {
-				toast.error(errHtml(e));
+				toast.error(errHtml(e, "The page was not archived."));
 			} finally {
 				archiving.value = false;
 			}
@@ -701,7 +701,7 @@ async function restore() {
 		if (page.value) page.value.status = "Active";
 		toast.success("Page restored");
 	} catch (e) {
-		toast.error(errHtml(e));
+		toast.error(errHtml(e, "The page was not restored."));
 	} finally {
 		archiving.value = false;
 	}
@@ -720,7 +720,7 @@ function confirmDelete() {
 				bypassGuard = true;
 				router.push({ name: "SkillsList", hash: "#wiki" });
 			} catch (e) {
-				toast.error(errHtml(e));
+				toast.error(errHtml(e, "The page was not deleted."));
 			} finally {
 				deleting.value = false;
 			}
@@ -761,7 +761,8 @@ async function init() {
 			return;
 		}
 		if (!caps.creatable_scopes.length) {
-			loadError.value = "You don't have permission to create wiki pages.";
+			loadError.value =
+				"You don't have permission to create wiki pages. Ask your workspace admin for access.";
 			return;
 		}
 		resetCreateForm();
@@ -773,7 +774,7 @@ async function init() {
 		page.value = await getWikiPage(props.slug);
 		loadMyPromo();
 	} catch (e) {
-		loadError.value = errMsg(e);
+		loadError.value = errMsg(e, "The wiki page did not load.");
 	} finally {
 		loading.value = false;
 	}

@@ -426,7 +426,7 @@ describe("toolPanelNotices: the lines above a server draft's form", () => {
 		).toEqual([
 			{
 				type: "error",
-				text: "This draft changed while you were editing. Your edits were not saved.",
+				text: "This draft changed while you were editing, so your edits were not saved. Close this panel, reopen the draft, and make your edits again.",
 			},
 			{
 				type: "error",

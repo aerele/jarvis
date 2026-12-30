@@ -221,7 +221,11 @@ export function draftCardCases(rawView, fixtures) {
 
 	// Break: the unreadable sentence changes or the card shows fields.
 	const bad = draftCardView(card(fixtures, "unreadable"), {});
-	add("S12 message", bad.message, "Couldn't show this draft. Ask Jarvis to send it again.");
+	add(
+		"S12 message",
+		bad.message,
+		"This draft cannot be shown because it is unreadable. Your data was not changed. Ask for it again."
+	);
 	add("S12 shows nothing else", [bad.title, bad.rows, bad.tables, bad.diff], ["", [], [], []]);
 
 	// Break: garbage input throws, or draws as a card.
