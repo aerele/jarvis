@@ -183,7 +183,9 @@ describe("GeneralPane Delete my chats", () => {
 	it("reports chats that could not be deleted as an error", async () => {
 		api.clearChatHistory.mockResolvedValue({ deleted: 1, failed: 1, failed_names: ["a"] });
 		await clickDelete();
-		expect(toast.error.mock.calls[0][0]).toContain("1 chat could not be deleted");
+		expect(toast.error.mock.calls[0][0]).toContain(
+			"1 chat was not deleted and no reason was sent."
+		);
 		expect(toast.success).not.toHaveBeenCalled();
 	});
 
