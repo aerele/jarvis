@@ -194,6 +194,7 @@
 							@today="goToday"
 							@display="setFilter('display', $event)"
 							@select="openDay"
+							@refused="refuseLedger"
 						/>
 						<OutstandingPanel
 							:overview="model.overview"
