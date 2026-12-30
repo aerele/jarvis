@@ -342,6 +342,40 @@ class TestEachAccount(PlanLimitsCase):
 		self.assertEqual(len(self.out["providers"]), 1)
 
 
+class TestTwoClaudeSignIns(PlanLimitsCase):
+	"""Saving refuses a second Claude login today. Should one be there, it is never hidden."""
+
+	@staticmethod
+	def claude(ref, email):
+		"""As it is stored: the account's own ``account_email`` is lost when it is saved again."""
+		blob = {"type": "oauth", "provider": "anthropic", "account_email": email}
+		return account(ref, email, upstream="anthropic", oauth_blob=json.dumps(blob))
+
+	def setUp(self):
+		super().setUp()
+		self.one = self.claude("CLAUDE_A1", "one@example.test")
+		self.two = self.claude("CLAUDE_B2", "two@example.test")
+
+	def test_each_is_listed_and_the_limits_are_not_guessed(self):
+		self.connect(model(self.one), model(self.two))
+		self.expire("CLAUDE_B2")
+		self.job(answer({**provider_row(), "accounts": []}))
+		self.assertEqual(self.five_hour(), {"one@example.test": None, "two@example.test": None})
+		self.assertEqual([p["signInExpired"] for p in self.out["providers"]], [False, True])
+
+	def test_an_agent_that_names_them_gives_each_its_own_limits(self):
+		self.connect(model(self.one), model(self.two))
+		rows = account_row("claude_a1", five_hour=5), account_row("claude_b2", five_hour=9)
+		self.job(answer(with_accounts(*rows, provider="anthropic")))
+		self.assertEqual(self.five_hour(), {"one@example.test": 5.0, "two@example.test": 9.0})
+
+	def test_one_email_signed_in_twice_is_one_account(self):
+		self.connect(model(self.one), model(self.claude("CLAUDE_C3", "One@example.test")))
+		self.job(answer({**provider_row(), "accounts": []}))
+		self.assertEqual(self.five_hour(), {"one@example.test": 42.0})
+		self.assertEqual(len(self.out["providers"]), 1)
+
+
 class TestExpiredSignIn(PlanLimitsCase):
 	ONE, TWO = TestEachAccount.ONE, TestEachAccount.TWO
 

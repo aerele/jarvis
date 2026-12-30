@@ -137,8 +137,9 @@ def _direct_provider(settings) -> str | None:
 def _connected_accounts(settings) -> list[dict]:
 	"""``{"key", "provider", "name", "refs", "expired"}`` of each connected account. Decrypts the
 	sign-ins, so only the job calls it. A ChatGPT account connected again for another model has a
-	second ``account_ref``: its account id and email tell that it is the same one. The other
-	providers give no account id, so there it is listed twice."""
+	second ``account_ref``: its account id and email tell that it is the same one. A Claude
+	sign-in has only an email to tell. Grok and Kimi give no account id, so there it is listed
+	twice."""
 	from jarvis.jarvis.pool_serialize import _model_accounts, _safe_json_loads
 
 	health = subscription_health.current_health()
@@ -160,7 +161,11 @@ def _connected_accounts(settings) -> list[dict]:
 			ref = (account.get("account_ref") or digest(account.get("oauth_blob"))).lower()
 			blob = _safe_json_loads(account.get("oauth_blob"))[0] or {}
 			account_id, email = blob.get("accountId"), blob.get("email")
-			same = (provider, account_id, email) if account_id and email else (provider, ref)
+			claude_email = blob.get("account_email") if provider == "anthropic" else None
+			if account_id and email:
+				same = (provider, account_id, email)
+			else:
+				same = (provider, (claude_email or ref).lower())
 			row = found.setdefault(
 				same,
 				{
@@ -190,7 +195,11 @@ def _match(accounts: list[dict], answer: dict[str, dict]) -> tuple[list[dict], d
 	for provider, of_provider in groupby(accounts, key=lambda a: a["provider"]):
 		of_provider = list(of_provider)
 		row = answer.get(provider)
-		if row and not row["accounts"] and len(of_provider) > 1:
+		unnamed = row and not row["accounts"] and len(of_provider) > 1
+		if unnamed and provider == "anthropic":
+			# A container has one Claude login and does not say whose: list them, do not guess.
+			row = None
+		elif unnamed:
 			# An agent before contract 1.75 reads one of them and does not say which.
 			name = f"1 of {len(of_provider)} accounts"
 			one = {"key": provider, "provider": provider, "name": name, "refs": [], "expired": False}
