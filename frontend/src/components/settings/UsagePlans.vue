@@ -46,8 +46,19 @@
 					class="mt-1 block text-xs text-ink-gray-6"
 					>Updated {{ timeAgoUtc(p.updatedAt) }}</time
 				>
-				<p v-if="!hasLimits(p)" class="mt-1 text-xs text-ink-gray-6">
-					Limits are not available just now.
+				<div
+					v-if="!hasLimits(p) && p.signInExpired"
+					class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-gray-6"
+				>
+					<span>This sign-in has expired.</span>
+					<Button
+						label="Sign in again"
+						:aria-label="`Sign in again to ${accountTitle(p)}`"
+						@click="$emit('sign-in')"
+					/>
+				</div>
+				<p v-else-if="!hasLimits(p)" class="mt-1 text-xs text-ink-gray-6">
+					Limits are not available for this account.
 				</p>
 				<div
 					v-for="w in normalizeSubscriptionWindows(p)"
@@ -72,11 +83,7 @@
 					<UsageLimitBar
 						class="mt-1.5"
 						:used-pct="w.usedRaw"
-						:aria-label="
-							[usageProviderName(p.provider), p.accountName, w.label]
-								.filter(Boolean)
-								.join(' ')
-						"
+						:aria-label="`${accountTitle(p)} ${w.label}`"
 						:aria-valuetext="`${formatCapacityPct(
 							w.usedRaw
 						)} used, ${formatCapacityPct(w.remainingPct)} remaining`"
@@ -105,6 +112,7 @@
 
 <script setup>
 import { computed } from "vue";
+import { Button } from "frappe-ui";
 import ProviderLogo from "@/components/ProviderLogo.vue";
 import UsageLimitBar from "@/components/settings/UsageLimitBar.vue";
 import { timeAgoUtc } from "@/utils/datetime";
@@ -119,6 +127,7 @@ import {
 const props = defineProps({
 	limits: { type: Array, default: () => [] },
 });
+defineEmits(["sign-in"]);
 
 const sharedUpdatedAt = computed(() => {
 	const stamps = new Set(props.limits.filter(hasLimits).map((p) => p.updatedAt));
@@ -131,6 +140,10 @@ const sharedUpdatedLabel = computed(() =>
 
 function hasLimits(p) {
 	return normalizeSubscriptionWindows(p).length > 0;
+}
+
+function accountTitle(p) {
+	return [usageProviderName(p.provider), p.accountName].filter(Boolean).join(" ");
 }
 
 function remainingClass(status) {

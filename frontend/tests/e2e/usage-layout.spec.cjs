@@ -165,6 +165,7 @@ for (const theme of ["light", "dark"]) {
             plan: null,
             updatedAt: null,
             windows: {},
+            signInExpired: true,
           },
         ],
         refreshing: false,
