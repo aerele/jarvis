@@ -18,10 +18,10 @@
 		</div>
 
 		<ul class="mt-2 border-t border-outline-gray-1 divide-y divide-outline-gray-1">
-			<!-- Connected subscriptions and their limits -->
+			<!-- Each connected account and its limits -->
 			<li
 				v-for="p in limits"
-				:key="p.provider"
+				:key="p.accountKey"
 				class="min-w-0 py-3 last:pb-0"
 				data-testid="subscription-provider"
 			>
@@ -34,10 +34,10 @@
 						>· {{ p.plan }}</span
 					>
 					<span
-						v-if="accountLabel(p)"
+						v-if="p.accountName"
 						class="min-w-0 break-words [overflow-wrap:anywhere] text-xs font-normal text-ink-gray-6"
 					>
-						· {{ accountLabel(p) }}
+						· {{ p.accountName }}
 					</span>
 				</div>
 				<time
@@ -46,6 +46,20 @@
 					class="mt-1 block text-xs text-ink-gray-6"
 					>Updated {{ timeAgoUtc(p.updatedAt) }}</time
 				>
+				<div
+					v-if="!hasLimits(p) && p.signInExpired"
+					class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-gray-6"
+				>
+					<span>This sign-in has expired.</span>
+					<Button
+						label="Sign in again"
+						:aria-label="`Sign in again to ${accountTitle(p)}`"
+						@click="$emit('sign-in')"
+					/>
+				</div>
+				<p v-else-if="!hasLimits(p)" class="mt-1 text-xs text-ink-gray-6">
+					Limits are not available for this account.
+				</p>
 				<div
 					v-for="w in normalizeSubscriptionWindows(p)"
 					:key="w.key"
@@ -69,7 +83,7 @@
 					<UsageLimitBar
 						class="mt-1.5"
 						:used-pct="w.usedRaw"
-						:aria-label="`${usageProviderName(p.provider)} ${w.label}`"
+						:aria-label="`${accountTitle(p)} ${w.label}`"
 						:aria-valuetext="`${formatCapacityPct(
 							w.usedRaw
 						)} used, ${formatCapacityPct(w.remainingPct)} remaining`"
@@ -98,6 +112,7 @@
 
 <script setup>
 import { computed } from "vue";
+import { Button } from "frappe-ui";
 import ProviderLogo from "@/components/ProviderLogo.vue";
 import UsageLimitBar from "@/components/settings/UsageLimitBar.vue";
 import { timeAgoUtc } from "@/utils/datetime";
@@ -112,22 +127,23 @@ import {
 const props = defineProps({
 	limits: { type: Array, default: () => [] },
 });
+defineEmits(["sign-in"]);
 
 const sharedUpdatedAt = computed(() => {
-	const stamps = props.limits.map((p) => p?.updatedAt).filter(Boolean);
-	return stamps.length === props.limits.length && new Set(stamps).size === 1
-		? stamps[0]
-		: undefined;
+	const stamps = new Set(props.limits.filter(hasLimits).map((p) => p.updatedAt));
+	return stamps.size === 1 ? [...stamps][0] : undefined;
 });
 
 const sharedUpdatedLabel = computed(() =>
 	sharedUpdatedAt.value ? timeAgoUtc(sharedUpdatedAt.value) : ""
 );
 
-// With several accounts the limits are those of the one in use.
-function accountLabel(p) {
-	const n = Number(p.accountCountConfigured || 0);
-	return n > 1 ? `1 of ${n} accounts` : "";
+function hasLimits(p) {
+	return normalizeSubscriptionWindows(p).length > 0;
+}
+
+function accountTitle(p) {
+	return [usageProviderName(p.provider), p.accountName].filter(Boolean).join(" ");
 }
 
 function remainingClass(status) {
