@@ -145,7 +145,7 @@ def _asked_at(request: list, wanted: list[str]):
 def _handle(number: str, user: str, request: list) -> None:
 	texts = [r for r in request if r.message_type == "text"]
 	others = [r for r in request if r.message_type != "text"]
-	if frappe.cache().get_value(_rest_key(request)):
+	if frappe.cache().get_value(_rest_key(request), expires=True):
 		return  # it failed a moment ago, and only other people's messages brought us here
 	if _over_limit(user):
 		return _refuse_over_limit(number, user, request)
@@ -254,7 +254,7 @@ def _settled(number: str) -> bool:
 
 def _since(number: str) -> float:
 	"""When the first look at this sender's messages was. Set until they are settled."""
-	since = frappe.cache().get_value(_since_key(number))
+	since = frappe.cache().get_value(_since_key(number), expires=True)
 	if not since:
 		since = time.time()
 		frappe.cache().set_value(_since_key(number), since, expires_in_sec=2 * MAX_WAIT_S)
@@ -267,7 +267,7 @@ def _since_key(number: str) -> str:
 
 def _unsettled() -> list[str]:
 	"""Not everyone with New messages: one without a request can stay New for 15 minutes."""
-	return [n for n in _waiting_senders() if frappe.cache().get_value(_since_key(n))]
+	return [n for n in _waiting_senders() if frappe.cache().get_value(_since_key(n), expires=True)]
 
 
 def _left_s(number: str) -> float:
@@ -400,7 +400,7 @@ def _refuse_over_limit(number: str, user: str, request: list) -> None:
 	from jarvis.whatsapp.assistant import notices
 
 	key = f"jarvis:whatsapp:assistant_limit:{user}"
-	if frappe.cache().get_value(key):
+	if frappe.cache().get_value(key, expires=True):
 		return _ignore(request)
 	frappe.cache().set_value(key, 1, expires_in_sec=3600)
 	notices.over_limit(number, user, request)
@@ -423,7 +423,7 @@ def _retry_or_give_up(number: str, user: str, request: list, reason: str) -> Non
 	from jarvis.whatsapp.assistant import notices
 
 	key = f"jarvis:whatsapp:assistant_attempts:{request[0].name}"
-	attempts = cint(frappe.cache().get_value(key)) + 1
+	attempts = cint(frappe.cache().get_value(key, expires=True)) + 1
 	if attempts < MAX_ATTEMPTS:
 		frappe.cache().set_value(key, attempts, expires_in_sec=86400)
 		frappe.cache().set_value(_rest_key(request), 1, expires_in_sec=RETRY_EVERY_S)
