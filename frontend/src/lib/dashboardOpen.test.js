@@ -1013,7 +1013,7 @@ test("the promotion is validated against the transcript, not the link", () => {
 	// a message that is gone, or never drew html, says so and leaves the builder
 	// as it was
 	assert.match(promote, /if \(!frame\) \{\n\t\tgiveUp\(/);
-	assert.match(promote, /giveUp\(errHtml\(e\)\);/);
+	assert.match(promote, /giveUp\(errHtml\(e, "The dashboard content did not load\."\)\);/);
 	const giveUp = promote.slice(promote.indexOf("const giveUp = "));
 	assert.match(giveUp, /stripPromotionQuery\(\);/);
 	assert.match(giveUp, /if \(fallback\) fallback\(\);/);
@@ -1053,7 +1053,7 @@ test("a promoted artifact whose content is gone says so, and shows nothing", () 
 	const promote = fnBody(pageSrc, "async function promoteFromChat(");
 	const accept = promote.slice(promote.indexOf("const accept = async () => {"));
 	assert.match(accept, /if \(!rendered\) \{\n\t\t\tbuilderHtml\.value = "";/);
-	assert.match(accept, /toast\.error\("Couldn't load that dashboard's content/);
+	assert.match(accept, /toast\.error\(\s*"The dashboard did not load\. It may have expired/);
 	// builderHtml is NOT cleared before the fetch: promotionPending already holds
 	// the pane's restore off, so the only reason to keep the old document up is
 	// to avoid flashing an empty canvas on the way to the new one
@@ -1286,7 +1286,10 @@ test("an adoption whose artifact is gone falls back to the row it adopted", () =
 	assert.match(edit, /canvasMsg\.value = "";/);
 	// a live frame's failure is untouched — it toasts, and there is no stale
 	// identity to fall back from
-	assert.match(onCanvas, /else toast\.error\(errHtml\(e\)\);/);
+	assert.match(
+		onCanvas,
+		/else toast\.error\(errHtml\(e, "The dashboard did not load on the canvas\."\)\);/
+	);
 });
 
 test("a promotion that would cost the user something confirms first", () => {

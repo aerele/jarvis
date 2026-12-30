@@ -7,6 +7,11 @@
 			<JvSpinner label="Loading the wiki note…" />
 		</div>
 
+		<div v-else-if="!note && loadError" role="alert" class="flex items-center gap-3 text-sm">
+			<span class="text-ink-red-5">{{ loadError }}</span>
+			<Button variant="subtle" size="sm" label="Try again" @click="listChanged()" />
+		</div>
+
 		<div v-else-if="!note" role="status" class="text-sm text-ink-gray-6">
 			This wiki note isn't waiting for your review.
 		</div>
@@ -117,6 +122,7 @@ const props = defineProps({
 	name: { type: String, required: true },
 	proposal: { type: Object, default: null },
 	loaded: { type: Boolean, default: false },
+	loadError: { type: String, default: "" }, // the note could not be looked up
 	// Callbacks, not emits: Vue drops an unmounted instance's emits, and switching
 	// rows mid-decision unmounts this detail. `onChanged` asks for a fresh list.
 	onDecided: { type: Function, default: null },

@@ -111,8 +111,8 @@
 				     with no scrollbar. -->
 				<div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
 					<!-- Visited panes stay mounted so switching back is instant instead
-					     of remounting and refetching (jarvis-admin-v2#641). Only the two
-					     data-heavy panes are kept; the rest remount so they still read
+					     of remounting and refetching (jarvis-admin-v2#641). Only these
+					     two panes are kept; the rest remount so they still read
 					     fresh state (AI models, Billing, connectors). The cache dies with
 					     the dialog, so reopening Settings fetches again. GeneralPane and
 					     UsagePane refresh themselves in onActivated once stale. -->
@@ -178,9 +178,6 @@ const PlanBillingPane = defineAsyncComponent(() =>
 	import("@/components/settings/PlanBillingPane.vue")
 );
 const AiModelsPane = defineAsyncComponent(() => import("@/components/settings/AiModelsPane.vue"));
-const UsageAdminPane = defineAsyncComponent(() =>
-	import("@/components/settings/UsageAdminPane.vue")
-);
 const BrandingPane = defineAsyncComponent(() => import("@/components/settings/BrandingPane.vue"));
 const PdfTemplatesPane = defineAsyncComponent(() =>
 	import("@/components/settings/PdfTemplatesPane.vue")
@@ -188,17 +185,18 @@ const PdfTemplatesPane = defineAsyncComponent(() =>
 const ConnectorsPane = defineAsyncComponent(() =>
 	import("@/components/settings/ConnectorsPane.vue")
 );
+const WhatsAppPane = defineAsyncComponent(() => import("@/components/settings/WhatsAppPane.vue"));
 
 // ACCOUNT AND BILLING is the tenant-admin tier (System Manager OR Jarvis Admin,
 // matching the widened require_jarvis_admin endpoints). ADMINISTRATION is
 // is_jarvis_admin, which is true for System Managers too.
 const isSM = !!window.is_system_manager;
 const isAdmin = !!window.is_jarvis_admin;
-// Rail dots for an expired chat sign-in. Admins only: a member has no AI models pane to open, and
+// Rail dot for an expired chat sign-in. Admins only: a member has no AI models pane to open, and
 // the shared reading is only fetched for the seats that can act on it.
 const socket = inject("$socket", null);
 const showExpiredDots = computed(() => (isSM || isAdmin) && subscriptionNotice.expired.length > 0);
-const railDot = (key) => showExpiredDots.value && (key === "aimodels" || key === "general");
+const railDot = (key) => showExpiredDots.value && key === "aimodels";
 let unwatchNotice = () => {};
 onMounted(() => {
 	if (!(isSM || isAdmin)) return;
@@ -219,11 +217,11 @@ const PANES = {
 	activity: ActivityPane,
 	shortcuts: ShortcutsPane,
 	connectors: ConnectorsPane,
+	whatsapp: WhatsAppPane,
 	plan: PlanBillingPane,
 	aimodels: AiModelsPane,
 	branding: BrandingPane,
 	pdftemplates: PdfTemplatesPane,
-	usageadmin: UsageAdminPane,
 };
 
 // Rail labels live here; the header title and description each pane shows are
@@ -248,13 +246,13 @@ const NAV = [
 			{ key: "aimodels", label: "AI models", icon: "cpu" },
 			{ key: "branding", label: "Branding", icon: "image" },
 			{ key: "pdftemplates", label: "PDF Templates", icon: "file-text" },
+			{ key: "whatsapp", label: "WhatsApp", icon: "message-circle" },
 		],
 	},
 	{
 		name: "Administration",
 		gate: () => isAdmin,
 		items: [
-			{ key: "usageadmin", label: __("User usage"), icon: "users" },
 			{ key: "sharedchats", label: __("Shared chats"), icon: "share-2" },
 			// A page, not a pane: it needs the width of the whole window, so the entry closes
 			// this dialog and navigates (see go()).
@@ -288,7 +286,7 @@ const confirmOpen = computed(() => confirmState.value !== null);
 // SETTINGS_DEEP_LINK_KEYS, which must keep "billing" for the ?settings=
 // deep link to reach this alias at all: remove an entry here or there only
 // together.
-const LEGACY_SECTION_ALIASES = { billing: "usage" };
+const LEGACY_SECTION_ALIASES = { billing: "usage", usageadmin: "usage" };
 
 // A section requested by a user without the role for its group (group gate)
 // falls back to General.
@@ -308,7 +306,7 @@ const pane = computed(() => PANES[section.value]);
 // own onUnmounted so it can never stick true) rather than this dialog reading
 // it off a template ref: that way the SAME flag also gates the store's
 // openSettings(), which is a second, independent writer of settingsSection
-// (GeneralPane's "AI models" buttons, UserMenu, ChatView, AppShell's
+// (UserMenu, ChatView, AppShell's
 // ?settings= deep link all go through it, not through go() below). A lock
 // enforced only here would leave every one of those callers free to unmount
 // AiModelsPane mid-apply (jarvis#821 review).

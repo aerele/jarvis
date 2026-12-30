@@ -65,8 +65,8 @@ const sheet = (over = {}) => ({
 });
 
 const hosts = [];
-function host(socket = null) {
-	const Host = defineComponent({ setup: () => useActionRows(), template: "<div/>" });
+function host(socket = null, linked) {
+	const Host = defineComponent({ setup: () => useActionRows(linked), template: "<div/>" });
 	const w = mount(Host, { global: { provide: { $socket: socket } } });
 	hosts.push(w);
 	return w;
@@ -505,5 +505,42 @@ describe("filterActionRows", () => {
 			"held:PA-2",
 		]);
 		expect(actionRowType(rows[1])).toBe("Unclassified");
+	});
+});
+
+describe("approval notices (#3226)", () => {
+	beforeEach(() => {
+		approvals.listPendingActionsLane.mockReset().mockResolvedValue({ rows: [] });
+		api.listWikiWriteProposals.mockReset();
+	});
+
+	it("lists a linked wiki note that is beyond the page, on every reload", async () => {
+		api.listWikiWriteProposals.mockImplementation(async (p) =>
+			p.name ? { rows: [wiki({ name: p.name })], total: 1 } : { rows: [wiki()], total: 150 }
+		);
+		const w = host(null, () => "AR-LATE");
+		await flushPromises();
+		expect(w.vm.rows.map((r) => r.name).sort()).toEqual(["AR-7", "AR-LATE"]);
+		await w.vm.load();
+		expect(w.vm.rows).toHaveLength(2);
+		expect(w.vm.wikiTotal).toBe(150);
+	});
+
+	it("keeps the other notes when the linked one cannot be read, and says so for it", async () => {
+		api.listWikiWriteProposals.mockImplementation(async (p) => {
+			if (p.name) throw new Error("gone");
+			return { rows: [wiki()], total: 1 };
+		});
+		const w = host(null, () => "AR-LATE");
+		await flushPromises();
+		expect(w.vm.rows.map((r) => r.name)).toEqual(["AR-7"]);
+		expect(w.vm.error).toBe("");
+		expect(w.vm.linkedWikiError).toBeTruthy();
+		api.listWikiWriteProposals.mockResolvedValue({
+			rows: [wiki({ name: "AR-LATE" })],
+			total: 1,
+		});
+		await w.vm.load();
+		expect(w.vm.linkedWikiError).toBe("");
 	});
 });

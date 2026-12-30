@@ -101,7 +101,9 @@ def _claim_preparing_unit(run_id: str) -> dict:
 def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 	"""Prepare one reserved ``queued`` turn for dispatch. Idempotent + re-offer-safe;
 	returns a small status dict. Never raises out (a prepare crash must not kill the
-	pump hop; the deadline watchdog reclaims a stuck ``preparing`` turn)."""
+	pump hop): a crash ends the turn with an error and frees its chat slot
+	(``_fail_crashed_prepare``). The deadline watchdog is only the backstop for a job
+	that is killed, and so runs no handler."""
 	from jarvis.chat.collaboration import is_collaborative
 
 	if is_collaborative(frappe.db.get_value(TURN, run_id, "conversation")):
@@ -125,6 +127,19 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 	if not result["claimed"]:
 		return {"ok": True, "skipped": result["skipped"]}
 
+	try:
+		return _prepare_claimed(run_id, relay_target_id, turn)
+	except Exception:
+		# A write conflict too: Frappe would re-run the job, but the re-run finds the turn
+		# already ``preparing``, skips it, and the slot stays held until the watchdog. The
+		# conflicts that the attach, payload and ready steps catch themselves end the
+		# same way (``_after_lost_race``).
+		return _fail_crashed_prepare(run_id, turn)
+
+
+def _prepare_claimed(run_id: str, relay_target_id: str | None, turn: dict) -> dict:
+	"""The body of ``run_prepare`` once it owns the turn (``preparing``, one chat slot
+	held). May raise: the caller turns that into an errored turn and frees the slot."""
 	conversation = turn["conversation"]
 	relay_target_id = relay_target_id or frappe.db.get_value(TURN, run_id, "relay_target_id")
 	version = int(turn["version"]) + 1
@@ -178,7 +193,7 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 		# below, whose placeholder was attached by an EARLIER, already-durable
 		# unit and so still needs an explicit discard on this exhaustion path).
 		txn.report_lost_race(e, title="prepare.attach_placeholder")
-		return {"ok": True, "skipped": "attach_lost"}
+		return _after_lost_race(run_id, turn, "attach_lost")
 	if not won:
 		return {"ok": True, "skipped": "attach_lost"}
 
@@ -377,8 +392,7 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 		)
 	except Exception as e:
 		txn.report_lost_race(e, title="prepare.store_dispatch_payload")
-		_discard_orphan_placeholder(assistant_msg)
-		return {"ok": True, "skipped": "payload_lost"}
+		return _after_lost_race(run_id, turn, "payload_lost", assistant_msg)
 	if not won:
 		_discard_orphan_placeholder(assistant_msg)
 		return {"ok": True, "skipped": "payload_lost"}
@@ -392,8 +406,7 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 		# Lost (a watchdog reclaimed a slow prepare, or a cancel raced). The stale
 		# state wins; do not dispatch — clean the orphan placeholder this prepare made.
 		txn.report_lost_race(e, title="prepare.mark_ready")
-		_discard_orphan_placeholder(assistant_msg)
-		return {"ok": True, "skipped": "ready_lost"}
+		return _after_lost_race(run_id, turn, "ready_lost", assistant_msg)
 	if not won:
 		_discard_orphan_placeholder(assistant_msg)
 		return {"ok": True, "skipped": "ready_lost"}
@@ -532,11 +545,12 @@ def _prepare_error(
 	"Could not prepare the message." would otherwise fall into the mid-run
 	"gateway" default and tell the customer to just retry a bug that a retry
 	will most likely reproduce."""
-	errored = False
+	errored = lost = False
 	try:
-		if assistant_msg:
-			frappe.db.set_value(MSG, assistant_msg, {"streaming": 0, "error": (error or "")[:1000]})
+		# The turn first: the reply row and the user only get the error when this wins.
 		if ts.prepare_errored(run_id, version, error=error):
+			if assistant_msg:
+				frappe.db.set_value(MSG, assistant_msg, {"streaming": 0, "error": (error or "")[:1000]})
 			frappe.db.commit()
 			errored = True
 			# jarvis#1425 review (scoped re-review, 2026-09-27): preparing is an
@@ -544,6 +558,8 @@ def _prepare_error(
 			from jarvis.chat import llm_switch
 
 			llm_switch.apply_if_active(source="prepare._prepare_error")
+		else:
+			lost = True
 	except Exception:
 		try:
 			frappe.db.rollback()
@@ -554,6 +570,10 @@ def _prepare_error(
 		from jarvis.chat import held_sheet_seal
 
 		held_sheet_seal.after_turn(conversation, run_id)
+	if lost:
+		# Stopped or reclaimed in the meantime: whoever moved the turn owns its reply row
+		# and what the user sees. An error here would show on a reply the user stopped.
+		return
 	if not code:
 		try:
 			from jarvis.chat.turn_handler import _classify_error
@@ -575,6 +595,68 @@ def _prepare_error(
 			)
 		except Exception:
 			pass
+
+
+def _fail_crashed_prepare(run_id: str, turn: dict) -> dict:
+	"""End a turn whose prepare raised, so its chat slot is free now and not after
+	``PREPARE_DEADLINE_S``. Does nothing when this prepare no longer owns the turn (it
+	reached ``ready``, or the watchdog or the user moved it on)."""
+	trace = frappe.get_traceback()
+	frappe.db.rollback()  # drop the half-done work; also starts a fresh snapshot
+	try:
+		_error_if_still_preparing(run_id, turn)
+	finally:
+		# After the slot is free: a log insert that fails must not keep it held.
+		try:
+			frappe.log_error(
+				title="prepare.crashed",
+				message=f"run_id={run_id} conversation={turn.get('conversation')}\n{trace}",
+			)
+		except Exception:
+			pass
+	return {"ok": False, "reason": "prepare_crashed"}
+
+
+def _after_lost_race(run_id: str, turn: dict, skipped: str, orphan: str | None = None) -> dict:
+	"""After ``txn.report_lost_race`` at the attach, payload or ready step. Repeated write
+	conflicts are not proof that somebody else moved the turn: when it is still
+	``preparing`` under this prepare it would hold its slot until the watchdog, so it ends
+	with an error like any other crash. Otherwise the turn did move on: drop the reply row
+	this prepare made (``orphan``) and report the lost race."""
+	if _error_if_still_preparing(run_id, turn):
+		return {"ok": False, "reason": "prepare_crashed"}
+	_discard_orphan_placeholder(orphan)
+	return {"ok": True, "skipped": skipped}
+
+
+def _error_if_still_preparing(run_id: str, turn: dict) -> bool:
+	"""``preparing`` -> ``errored`` with the generic text, only while this prepare still
+	owns the turn. Returns whether it did. The caller has rolled back."""
+	version = int(turn["version"]) + 1
+	row = frappe.db.get_value(TURN, run_id, ["state", "version", "assistant_message"], as_dict=True)
+	if not row or row.state != "preparing" or int(row.version) != version:
+		return False
+
+	conversation = turn["conversation"]
+	assistant_msg = row.assistant_message
+	if not assistant_msg:
+		# The error text and its Retry button live on the reply row. Best effort: the
+		# same fault may stop this insert too, and the slot must still be freed.
+		try:
+			_won, assistant_msg = _attach_placeholder_unit(conversation, run_id, version)
+		except Exception:
+			frappe.db.rollback()
+			assistant_msg = None
+	_prepare_error(
+		run_id,
+		version,
+		assistant_msg,
+		conversation,
+		frappe.db.get_value(CONV, conversation, "owner"),
+		"Could not prepare the message.",
+		code="internal",
+	)
+	return True
 
 
 def _load_dispatch_raw(run_id: str) -> dict:

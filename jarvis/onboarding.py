@@ -65,6 +65,12 @@ def _require_admin_url() -> None:
 		)
 
 
+_ADMIN_AUTH_CUSTOMER_MESSAGE = (
+	"Jarvis rejected this site's saved sign-in. "
+	"Open setup and reconnect this site. If it fails again, contact support."
+)
+
+
 def _throw_admin_error(e) -> None:
 	"""Map one already-raised admin_client exception to the clean frappe.throw
 	the onboarding page renders. Extracted from _surface so a caller can inspect
@@ -82,13 +88,17 @@ def _throw_admin_error(e) -> None:
 	if isinstance(e, AdminValidationError):
 		frappe.throw(str(e))
 	if isinstance(e, AdminAuthError):
-		frappe.throw(f"admin authentication failed; check the bench's admin credentials. ({e})")
+		# The customer cannot act on "check the bench's admin credentials": that is an
+		# operator matter. They get a sentence they can act on; the operator detail
+		# goes to the Error Log, and ``error.code`` (stamped above) still reaches the page.
+		frappe.log_error(title="onboarding: admin rejected this bench's credentials", message=str(e))
+		frappe.throw(_ADMIN_AUTH_CUSTOMER_MESSAGE)
 	if isinstance(e, AdminUnreachableError):
-		frappe.throw(f"admin is unreachable right now; try again in a moment. ({e})")
+		frappe.throw("Your ERP could not contact Jarvis. Wait a minute, then try again.")
 	if isinstance(e, AdminRateLimitedError):
 		retry = e.retry_after_seconds or 0
-		retry_str = f"retry in {retry}s" if retry > 0 else "retry shortly"
-		frappe.throw(f"admin rate-limited the request; {retry_str}.")
+		wait = f"Wait {retry} seconds, then try again." if retry > 1 else "Try again later."
+		frappe.throw(f"Jarvis is limiting requests right now. {wait}")
 	raise e
 
 
@@ -103,8 +113,8 @@ def _surface(fn, *args, **kwargs):
 	through and surfaced as raw 500s. Now ALL four are caught:
 
 	- AdminValidationError  -> "<message>"
-	- AdminAuthError        -> "admin authentication failed; check your "
-	                            "site's bench-admin credentials"
+	- AdminAuthError        -> a customer-safe sentence (_ADMIN_AUTH_CUSTOMER_MESSAGE);
+	                            the operator detail goes to the Error Log
 	- AdminUnreachableError -> "admin is unreachable; check network / "
 	                            "service status and try again"
 	- AdminRateLimitedError -> "rate-limited by admin; retry in Ns" where
@@ -141,6 +151,8 @@ def write_connection(data: dict) -> str | None:
 	from jarvis.chat import runtime_profile
 
 	# Serialize authority receipt, connection, and profile as one DB transaction.
+	# The db_set calls below stay plain on purpose: this lock is already held, and they
+	# must land or fail together, so _write_settings_fields' skip/replay does not fit.
 	frappe.db.get_singles_dict("Jarvis Settings", for_update=True)
 	s = frappe.get_single("Jarvis Settings")
 	profile = getattr(data, "runtime_profile", None)
@@ -562,6 +574,8 @@ def _sync_connection(timeout_s: int | None = None, prove: bool = False) -> dict:
 	connector_catalogue.persist_key_overrides_from_connection(data)
 	# Same cadence, same rules: the presets the operator marked "Coming soon".
 	connector_catalogue.persist_coming_soon_from_connection(data)
+	# Same cadence, same rules: Fleet-managed OAuth gateway metadata for static presets.
+	connector_catalogue.persist_fleet_oauth_from_connection(data)
 	# Same cadence: mirror the operator's holiday-touch policy. This is the daily path, the
 	# only one that stamps holiday_policy_synced_at (jarvis.holiday_touch.policy). Never raises.
 	holiday_policy.persist(data, daily=True)
@@ -1049,6 +1063,9 @@ def save_llm_pool(
 	# a single-model config keeps the existing async creds enqueue.
 	idempotency_key = _ensure_idempotency_key(idempotency_key)
 	s.flags.suppress_pool_enqueue = True
+	# The single-model (creds) path is queued from inside save(); hand it this Apply's
+	# key so a retried Apply does not push the same creds to admin twice.
+	s.flags.apply_idempotency_key = idempotency_key
 	s.save(ignore_permissions=True)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before cache bust
 	# The pool this workspace runs on just changed, so the readiness verdict admin
@@ -1259,6 +1276,8 @@ def apply_local_disconnect(settings) -> None:
 	same values.
 	"""
 	_clear_llm_secrets(settings)
+	# Plain db_set, not _write_settings_fields: a replay would roll back the secret
+	# deletions above and leave a row that looks disconnected while __Auth keeps the keys.
 	for field, value in _DISCONNECTED_LLM_FIELDS.items():
 		settings.db_set(field, value, update_modified=False)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before cache bust
@@ -2055,6 +2074,8 @@ def _land_reconnect(data: dict) -> dict:
 	# (review plan 04 P0-5).
 	from jarvis import tenant_authority
 
+	# Plain db_set inside clear() on purpose: a silently lost clear would strand the
+	# reconnect as "older", so a write race must fail the request, not be skipped.
 	tenant_authority.clear(frappe.get_single("Jarvis Settings"))
 	write_connection(
 		{
@@ -2440,9 +2461,11 @@ _WIPE_DOCTYPES = (
 	"Jarvis Chat Message",
 	"Jarvis Chat Turn",
 	"Jarvis Turn Effect",
+	"Jarvis Tool Write",
 	"Jarvis Chat Session",
 	"Jarvis Pending Action Waiter",
 	"Jarvis Pending Action",
+	"Jarvis WhatsApp Inbound",
 	"Jarvis Conversation",
 	"Jarvis Voice Note",
 	# skills
@@ -2466,6 +2489,7 @@ _WIPE_DOCTYPES = (
 	"Jarvis Pattern Detector State",
 	"Jarvis Personalise Question Rule",
 	"Jarvis Personalise Question",
+	"Jarvis Pattern Use",
 	"Jarvis Preference Evidence",
 	"Jarvis Preference Suggestion",
 	"Jarvis User Preference",
@@ -2572,6 +2596,8 @@ def _disconnect_agent_transport(settings, reconnect_llm: bool = False) -> None:
 	from jarvis.account import _bust_chat_gate
 	from jarvis.chat.device import clear_credentials
 
+	# A multi-step teardown that must land or fail as one, so these writes stay plain
+	# db_set rather than _write_settings_fields (which may skip or replay one write).
 	settings.db_set("agent_url", "")
 	clear_settings_password(settings, "agent_token")
 	# The rebuilt container is a new authority generation; forget the accepted
@@ -2815,9 +2841,9 @@ def save_llm_creds(
 		existing_enabled = [m for m in (s.get("models") or []) if m.enabled]
 		if len(existing_enabled) > 1:
 			frappe.throw(
-				"A multi-model LLM pool is configured. Remove the extra models from your LLM settings "
-				"before switching to single-model OAuth.",
-				title="LLM Configuration",
+				"This sign-in works with exactly one AI model. Open Settings > AI models, keep only one, "
+				"then choose sign-in again.",
+				title="Use only one AI model",
 			)
 		s.set("models", [])
 		# Also clear preset so that a stale preset doesn't leave a ghost pool

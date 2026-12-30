@@ -10,10 +10,12 @@ import {
 import { denyOutcome } from "../lib/denyOutcome.js";
 import { keptCardMessage, settledReasonMessage } from "../lib/keptCard.js";
 import Sheet from "./Sheet.vue";
+import { haptic } from "../lib/haptics";
 import PendingCard from "./PendingCard.vue";
 import FailureReference from "./FailureReference.vue";
 import * as api from "../api";
 import { agentName } from "@/branding";
+import { errorText } from "../lib/errorText.js";
 
 // Approve / deny a parked write.
 //
@@ -126,6 +128,14 @@ const previewHtml = computed(() => {
 // the same RPC the desktop SPA's Discard button uses, behind a lightweight
 // native confirm so a mis-tap can't silently veto a write the user meant to
 // approve.
+// Feel the outcome of a decision, not the tap: approved, discarded, or failed.
+watch(state, (now, before) => {
+	if (before !== "busy") return;
+	if (now === "approved") haptic("success");
+	else if (now === "denied") haptic("tap");
+	else if (error.value) haptic("warn");
+});
+
 async function deny() {
 	if (state.value === "busy" || props.streaming) return;
 	const token = props.action?.token;
@@ -150,7 +160,7 @@ async function deny() {
 		if (outcome.resolved) emit("resolved", token, outcome.resolved, conversation, generation);
 	} catch (e) {
 		if (actionIsCurrent(token, conversation, generation)) {
-			error.value = e?.message || "Couldn't discard this action.";
+			error.value = errorText(e, "Could not discard this action.");
 			state.value = "review";
 		}
 	} finally {
@@ -217,7 +227,7 @@ async function approve(mode = "step") {
 					error.value =
 						settledReason ||
 						(pendingExpiry(props.action?.expires_at, Date.now()).expired
-							? `This confirmation expired. Tell ${agentName} the action again to retry it.`
+							? `This confirmation expired. It was left open too long, so nothing ran. Ask ${agentName} to propose the action again.`
 							: `Couldn't confirm. It may have been handled elsewhere. Refresh, or ask ${agentName} to try again.`);
 					state.value = "review";
 				}
@@ -237,7 +247,7 @@ async function approve(mode = "step") {
 		emit("resolved", token, "approved", conversation, generation);
 	} catch (e) {
 		if (actionIsCurrent(token, conversation, generation)) {
-			error.value = e?.message || "Couldn't run this action.";
+			error.value = errorText(e, "Could not confirm that the action ran. Check the record.");
 			state.value = "review";
 		}
 	} finally {
@@ -311,8 +321,8 @@ async function approve(mode = "step") {
 					<PendingCard v-if="card" :card="card" :details="rawDetails" class="jv-dcard" />
 					<div v-else-if="previewHtml" class="jv-dpreview" v-html="previewHtml" />
 					<div v-if="expired" class="jv-dexpired">
-						This confirmation expired. Tell {{ agentName }} the action again to retry
-						it.
+						This confirmation expired. It was left open too long, so nothing ran. Ask
+						{{ agentName }} to propose the action again.
 					</div>
 					<div v-if="error" class="jv-derror">
 						{{ error }}

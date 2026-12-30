@@ -18,6 +18,8 @@ const REFRESH_KINDS = new Set([
 	"approval:new",
 	"action:confirmed",
 	"action:settled",
+	"notice:new",
+	"notice:closed",
 ]);
 // a sheet's apply starting, ending or bouncing (not each progress step)
 const refreshes = (p) =>
@@ -59,7 +61,8 @@ function sheetRow(r) {
 
 function laneRow(r) {
 	if (r.kind === "file_box_sheet") return sheetRow(r);
-	const kind = r.kind === "chat" ? "chat" : "held";
+	const kind = { chat: "chat", whatsapp_draft: "whatsapp" }[r.kind] || "held";
+	const inChat = kind !== "held";
 	const running = r.status === "Executing";
 	const title = r.summary || (kind === "chat" ? "Action waiting" : "New record");
 	return {
@@ -68,11 +71,9 @@ function laneRow(r) {
 		name: r.name,
 		status: r.status,
 		title,
-		meta:
-			kind === "chat"
-				? r.conversation_title || "Chat"
-				: filesWaiting(r.waiters_count) +
-				  (r.for_user ? " · dropped by " + r.for_user : ""),
+		meta: inChat
+			? r.conversation_title || "Chat"
+			: filesWaiting(r.waiters_count) + (r.for_user ? " · dropped by " + r.for_user : ""),
 		document_type: r.document_type || "",
 		created_at: r.created_at || "",
 		badge: running
@@ -125,13 +126,18 @@ export function filterActionRows(rows, { search = "", document_type = "" } = {})
 	);
 }
 
-export function useActionRows() {
+const LINKED_WIKI_FAILED = "This wiki note could not be loaded.";
+
+// `linkedWiki()` names the note a ?wiki= link opens: it is listed even when it is
+// beyond the page.
+export function useActionRows(linkedWiki = () => "") {
 	const socket = inject("$socket", null);
 	const laneRows = ref([]);
 	const wikiRows = ref([]);
 	const wikiTotal = ref(0);
 	const laneError = ref("");
 	const wikiError = ref("");
+	const linkedWikiError = ref(""); // the ?wiki= note could not be looked up
 	const loaded = ref(false); // both sources show an answer: the rail may say "empty"
 	let wikiDenied = false;
 	// Per source: request ids, and the newest one whose answer is on screen. An
@@ -176,9 +182,23 @@ export function useActionRows() {
 		const id = ++wikiReq;
 		try {
 			const res = (await listWikiWriteProposals(WIKI_QUERY)) || {};
+			const found = Array.isArray(res.rows) ? [...res.rows] : [];
+			const linked = linkedWiki();
+			let linkedFailure = "";
+			if (linked && !found.some((r) => r.name === linked)) {
+				// failing to find the linked note must not hide the others: only its own
+				// detail says so
+				try {
+					const one = await listWikiWriteProposals({ ...WIKI_QUERY, name: linked });
+					found.push(...((one && one.rows) || []));
+				} catch (e) {
+					linkedFailure = errMessage(e, LINKED_WIKI_FAILED);
+				}
+			}
 			if (id < wikiOnScreen) return;
 			wikiOnScreen = id;
-			wikiRows.value = undecided((Array.isArray(res.rows) ? res.rows : []).map(wikiRow), id);
+			linkedWikiError.value = linkedFailure;
+			wikiRows.value = undecided(found.map(wikiRow), id);
 			wikiTotal.value = Number(res.total) || wikiRows.value.length;
 			wikiError.value = "";
 		} catch (e) {
@@ -190,8 +210,10 @@ export function useActionRows() {
 				wikiDenied = id === wikiReq;
 				wikiRows.value = [];
 				wikiError.value = "";
+				linkedWikiError.value = "";
 			} else {
 				wikiError.value = errMessage(e, "Wiki notes could not be loaded.");
+				linkedWikiError.value = linkedWiki() ? wikiError.value : "";
 			}
 		}
 	}
@@ -230,5 +252,5 @@ export function useActionRows() {
 		clearTimeout(timer);
 	});
 
-	return { rows, loaded, error, wikiShown, wikiTotal, load, remove };
+	return { rows, loaded, error, linkedWikiError, wikiShown, wikiTotal, load, remove };
 }

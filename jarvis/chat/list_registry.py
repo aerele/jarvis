@@ -474,7 +474,7 @@ _VIEWS: tuple[ListView, ...] = (
 		endpoints=("jarvis.chat.learned_api.list_skill_candidates",),
 		surface="frontend/src/components/learning/SkillCandidates.vue",
 		wave=3,
-		notes="Fixed predicate: surfaced, organisation-level (A). No filters.",
+		notes="Fixed predicate: surfaced, organisation-level (A), not handled by auto-fill. No filters.",
 	),
 	ListView(
 		view_key="skill_candidate_history",
@@ -485,6 +485,16 @@ _VIEWS: tuple[ListView, ...] = (
 		surface="frontend/src/components/learning/SkillCandidates.vue",
 		wave=3,
 		notes="Organisation-level findings a reviewer decided, newest first; paged with Load more. No filters.",
+	),
+	ListView(
+		view_key="autofill_patterns",
+		label="Auto-filling patterns",
+		classification=DOCUMENT_LIST,
+		root_doctype="Jarvis Learned Pattern",
+		endpoints=("jarvis.chat.learned_api.list_autofill_patterns",),
+		surface="frontend/src/components/learning/AutofillList.vue",
+		wave=3,
+		notes="Findings of the fill detectors with their on/off state and use counts. No filters.",
 	),
 	ListView(
 		view_key="learning_runs",

@@ -4,6 +4,7 @@ import { mount } from "@vue/test-utils";
 import { parse } from "postcss";
 import { describe, expect, it } from "vitest";
 import { expandFixture } from "@/api/paymentCalendarV2Stub";
+import AboutReport from "./AboutReport.vue";
 import CalendarDetails from "./CalendarDetails.vue";
 import CalendarGrid from "./CalendarGrid.vue";
 import CalendarHeadlines from "./CalendarHeadlines.vue";
@@ -39,6 +40,27 @@ function grid(book, props = {}) {
 }
 
 describe("calendar grid", () => {
+	it("shows the scroll cue only in the month grid", async () => {
+		const wrapper = grid(calendar("F26"));
+		const hint = wrapper.get(".pcal2-month-scroll-hint");
+		expect(hint.text()).toBe("Scroll sideways to see all days.");
+		expect(hint.attributes("aria-hidden")).toBe("true");
+		await wrapper.setProps({ display: "week" });
+		expect(wrapper.find(".pcal2-month-scroll-hint").exists()).toBe(false);
+		wrapper.unmount();
+	});
+
+	it("reserves the scroll cue space while the month is loading", async () => {
+		const wrapper = grid(undefined);
+		const hint = wrapper.get(".pcal2-month-scroll-hint");
+		expect(hint.isVisible()).toBe(false);
+		const book = { days: [] };
+		await wrapper.setProps({ book, books: [book] });
+		expect(wrapper.get(".pcal2-month-scroll-hint").element).toBe(hint.element);
+		expect(hint.element.style.visibility).toBe("");
+		wrapper.unmount();
+	});
+
 	it.each([
 		["2026-12", 35],
 		["2026-08", 42],
@@ -245,6 +267,14 @@ describe("calendar grid", () => {
 			style.remove();
 		}
 	});
+});
+
+it("explains the customer and supplier access rule in About This Report", () => {
+	const wrapper = mount(AboutReport);
+	expect(wrapper.get("details").text()).toContain(
+		"Items of a customer or supplier that you cannot open are not shown."
+	);
+	wrapper.unmount();
 });
 
 describe("masked figures (contract 4.1 and 4.2)", () => {

@@ -22,25 +22,6 @@ _unrelated(
 )
 
 _unrelated(
-	"jarvis.payment_calendar.api",
-	"Company/report/ledger finance scope and actor-owned snapshots/preferences; shared chat identifiers grant no authority.",
-	"""
-    configure_floor
-    get_bucket_detail
-    get_account_balances_status
-    get_capabilities
-    get_day_detail
-    get_preferences
-    get_snapshot_status
-    get_upcoming
-    request_account_balances
-    request_snapshot
-    set_preferences
-    """,
-)
-
-
-_unrelated(
 	"jarvis.payment_calendar.api_v2",
 	"Company/report/ledger finance scope and actor-owned snapshots/preferences; shared chat identifiers grant no authority.",
 	"""
@@ -81,8 +62,6 @@ _unrelated(
     get_billing_profile
     get_invoices
     get_llm_apply_operation
-    get_llm_connection_health
-    get_llm_connection_status
     get_llm_usage
     get_subscription_status
     is_onboarded
@@ -132,6 +111,14 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.api",
+	"Plugin-signed write-ledger status: the signed session bearer alone selects the conversation, and the call id is looked up only inside it; chat identifiers grant no authority.",
+	"""
+    tool_call_status
+    """,
+)
+
+_unrelated(
 	"jarvis.chat.site_pin",
 	"System Manager action re-checking this site's registration with admin; no conversation data.",
 	"""
@@ -153,6 +140,15 @@ _unrelated(
 	"""
     get_branding
     update_branding
+    """,
+)
+
+_unrelated(
+	"jarvis.notifications.api",
+	"The caller's own Approval Board notices, filtered by session user; no transcript identifier.",
+	"""
+    list_notices
+    mark_notices_read
     """,
 )
 
@@ -251,11 +247,14 @@ _unrelated(
 
 _unrelated(
 	"jarvis.chat.api",
-	"Workspace catalogue/search/prewarm or doctype metadata, not a conversation-directed operation.",
+	"Workspace catalogue/search/prewarm, usage dashboard or doctype metadata, not a conversation-directed operation.",
 	"""
     get_chat_ui_settings
     get_doctype_fields
     get_model_catalog_ui
+    get_provider_balances
+    get_subscription_usage
+    get_usage_dashboard
     list_tools
     search_workspace
     warm_session
@@ -290,6 +289,7 @@ _unrelated(
     set_oauth_client_credentials
     test_connector
     update_connector
+    use_fleet_signin
     """,
 )
 
@@ -408,6 +408,7 @@ _unrelated(
     get_learning_status
     get_review_access
     go_to_chat_context
+    list_autofill_patterns
     list_candidate_history
     list_learned_patterns_page
     list_learning_runs
@@ -420,6 +421,7 @@ _unrelated(
     restore_rejected_pattern
     run_pattern_analysis_now
     set_learning_settings
+    set_pattern_autofill
     snooze_learned_pattern
     trigger_followup_question
     unapprove_learned_pattern
@@ -560,7 +562,9 @@ _unrelated(
 	"jarvis.chat.user_settings_api",
 	"Caller preferences and admin usage controls, separate from conversation access.",
 	"""
+    admin_get_user_usage_report
     admin_list_user_usage
+    admin_reset_user_tokens
     admin_set_user_limit
     admin_set_user_model_limit
     admin_sync_usage
@@ -666,6 +670,24 @@ _unrelated(
     list_mobile_devices
     revoke_all_mobile_devices
     revoke_mobile_device
+    """,
+)
+
+_unrelated(
+	"jarvis.mobile.push",
+	"Current-user browser push subscription and the site's public VAPID key; no transcript identifier, so shared chat identifiers grant no authority.",
+	"""
+    get_push_config
+    subscribe
+    unsubscribe
+    """,
+)
+
+_unrelated(
+	"jarvis.whatsapp.sync",
+	"Data-free ping: queues this site's own pull from admin; identifiers do not grant conversation access.",
+	"""
+    nudge
     """,
 )
 
@@ -817,6 +839,42 @@ _unrelated(
 	"""
     cancel
     get_jobs
+    """,
+)
+
+_unrelated(
+	"jarvis.whatsapp.api",
+	"WhatsApp settings, templates and document sends; System Manager or Jarvis Admin only, keyed by phone number, template or document, no conversation lookup.",
+	"""
+    connect
+    create_template
+    delete_template
+    disconnect
+    get_status
+    prepare_send
+    refresh_templates
+    retry_setup
+    send_document
+    send_test
+    set_default_country_code
+    set_template_mapping
+    """,
+)
+
+_unrelated(
+	"jarvis.whatsapp.assistant_api",
+	"WhatsApp assistant settings and allowed numbers for System Manager or Jarvis Admin, and the caller's own numbers and code; no conversation lookup.",
+	"""
+    add_sender
+    create_code
+    get_assistant
+    my_numbers
+    remove_sender
+    retry_push
+    save_assistant
+    search_users
+    set_sender_enabled
+    set_sender_user
     """,
 )
 
@@ -1000,6 +1058,10 @@ ENDPOINTS.update(
 		},
 		"jarvis.chat.approvals_api.decide_held_action": {
 			"arguments": {"action": "skip", "name": "$pending_action"},
+			"scope": "chat_scoped",
+		},
+		"jarvis.chat.approvals_api.decide_whatsapp_draft": {
+			"arguments": {"action": "reject", "name": "$pending_action"},
 			"scope": "chat_scoped",
 		},
 		"jarvis.chat.approvals_api.discard_sheet": {
@@ -1318,3 +1380,25 @@ _unrelated(
     undo_preference
     """,
 )
+
+
+_unrelated(
+	"jarvis.chat.draft_fills_api",
+	"Save as default on a master the caller can edit, by finding name; no conversation identifier is taken.",
+	"""
+    save_pattern_default
+    """,
+)
+
+# The conversation only tells the fills which values the person typed: it is
+# read only when the caller owns the chat, and never echoed.
+ENDPOINTS["jarvis.chat.draft_fills_api.get_draft_fills"] = {
+	"arguments": {
+		"doctype": "Sales Invoice",
+		"values": "{}",
+		"fields": "[]",
+		"tables": "[]",
+		"conversation": "$conversation",
+	},
+	"scope": "chat_scoped",
+}

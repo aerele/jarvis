@@ -11,38 +11,49 @@ Run: bench --site test_jarvis run-tests --module jarvis.tests.test_pcal_v2_rebui
 
 import dataclasses
 import json
+import time
 from datetime import timedelta
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import frappe
-from frappe.utils import add_days, now_datetime
+from frappe.utils import add_days, get_datetime, now_datetime
 
 from jarvis.payment_calendar.open_index import (
 	bench_slots,
+	build_summary,
 	change_sources,
 	delta,
+	open_selector,
 	purge,
 	rebuild,
 	rebuild_flip,
+	reconcile,
 	state,
 	voucher_build,
 	writer,
 )
 from jarvis.payment_calendar.open_index import lock as lock_mod
 from jarvis.payment_calendar.open_index.constants import (
+	DEFERRED_MARK_MAX_S,
+	DOCTYPE_CANDIDATE,
 	DOCTYPE_OPEN_DAY,
 	DOCTYPE_OPEN_ITEM,
 	DOCTYPE_OUTLIER,
 	INDEX_FORMAT,
+	INDEX_TABLES,
+	present,
 )
 from jarvis.payment_calendar.open_index.lock import writer_lock
+from jarvis.payment_calendar.v2 import schedule, switches
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.test_pcal_v2_rebuild import (
 	ITEM_TABLE,
 	PREFIX,
 	SI,
 	STATE_TABLE,
+	OpenOnlyBase,
 	RebuildBase,
 	_count,
 	_expected_outliers,
@@ -52,10 +63,13 @@ from jarvis.tests.test_pcal_v2_rebuild import (
 	_signature,
 	_sql_set,
 	_state_row,
+	_summary,
+	_wipe,
 )
 
 DAY_TABLE = f"tab{DOCTYPE_OPEN_DAY}"
 OUTLIER_TABLE = f"tab{DOCTYPE_OUTLIER}"
+CANDIDATE_TABLE = f"tab{DOCTYPE_CANDIDATE}"
 OLD_BUILD = 7_300_000_000_000_001
 STALE_BUILD = 7_300_000_000_000_002
 NEW_BUILD = 7_300_000_000_000_003
@@ -133,6 +147,17 @@ class FlipCase(FlipBase):
 		self.assertIsNotNone(row.last_rebuild_at)
 		self.assertGreater(len(_items(self.company, version)), 5)
 		self.assertEqual(row.index_rows, _count(ITEM_TABLE, self.company, version))
+
+	def test_flip_settles_deferred_parties_within_the_job_timeout(self):
+		"""m10: the time for marking deferred parties is the cap, less what the slice has already spent (and the margin)."""
+		row = SimpleNamespace(rebuild_checkpoint=None)
+		for elapsed, expected in ((0, DEFERRED_MARK_MAX_S), (250, 20), (269, 1), (400, 0)):
+			with self.subTest(elapsed=elapsed):
+				self.assertEqual(rebuild_flip._Flip(None, row, elapsed_s=elapsed)._mark_seconds(), expected)
+		self.to_replay()
+		with patch.object(build_summary, "record", wraps=build_summary.record) as record:
+			self.flip()
+		self.assertLessEqual(record.call_args.kwargs["mark_s"], DEFERRED_MARK_MAX_S)
 
 	def test_flip_sets_all_watermarks(self):
 		row = self.to_replay()
@@ -495,9 +520,399 @@ class ReplayDeferredCase(FlipBase):
 		self.assertIs(calls[0].kwargs["full"], False)
 		self.assertEqual(_state_row(self.company).building_version, 0)
 
+	def remember(self, count: int, parties) -> dict:
+		"""What the replay keeps of a deferral: `_remember_deferred` under the writer lock; the checkpoint after."""
+		self.to_replay()
+		replay = rebuild_flip._Replay(self.company, _state_row(self.company).building_version)
+		with writer_lock(self.company) as lock:
+			replay._remember_deferred(lock, count, parties)
+		return _state_row(self.company).rebuild_checkpoint
+
+	def test_deferred_parties_kept_sorted_in_the_select_block(self):
+		checkpoint = self.remember(2, (("Customer", "B"), ("Customer", "A"), ("Customer", "B")))
+		self.assertEqual(checkpoint["deferred"], 2)
+		self.assertEqual(checkpoint["select"]["deferred_parties"], [["Customer", "A"], ["Customer", "B"]])
+		self.assertNotIn("deferred_overflow", checkpoint["select"])
+		replay = rebuild_flip._Replay(self.company, _state_row(self.company).building_version)
+		with writer_lock(self.company) as lock:
+			replay._remember_deferred(lock, 1, (("Customer", "C"), ("Customer", "A")))
+		checkpoint = _state_row(self.company).rebuild_checkpoint
+		self.assertEqual(checkpoint["deferred"], 3)
+		self.assertEqual(
+			checkpoint["select"]["deferred_parties"],
+			[["Customer", "A"], ["Customer", "B"], ["Customer", "C"]],
+		)
+
+	def test_deferred_overflow_is_incomplete(self):
+		with patch.object(rebuild_flip, "DEFERRED_PARTIES_MAX", 2):
+			checkpoint = self.remember(3, (("Customer", "C"), ("Customer", "A"), ("Customer", "B")))
+		select = checkpoint["select"]
+		self.assertEqual(select["deferred_parties"], [["Customer", "A"], ["Customer", "B"]])
+		self.assertIs(select["deferred_overflow"], True)
+		self.assertEqual(checkpoint["deferred"], 3)  # the count (and the reconcile after the flip) stay whole
+		self.assertEqual(build_summary.verdict(checkpoint, 0), "incomplete")
+
+	def test_busy_lock_on_a_time_only_save_keeps_the_run(self):
+		"""The time of a replay run alone is not worth a busy retry: it waits for the next save, the parties stay."""
+		self.to_replay()
+		replay = rebuild_flip._Replay(self.company, _state_row(self.company).building_version)
+		with patch.object(rebuild_flip, "writer_lock", side_effect=lock_mod.WriterBusy("held")):
+			replay._remember_deferred(None, 0, (), 5)  # no raise
+		self.assertEqual(replay.pending_ms, 5)
+		replay._remember_deferred(None, 1, (("Customer", "A"),), 7)
+		checkpoint = _state_row(self.company).rebuild_checkpoint
+		self.assertEqual(replay.pending_ms, 0)
+		self.assertEqual(checkpoint["phase_ms"]["replay"], 12)
+		self.assertEqual(checkpoint["select"]["deferred_parties"], [["Customer", "A"]])
+
+	def test_busy_lock_on_a_deferral_is_retried_then_raised(self):
+		self.to_replay()
+		replay = rebuild_flip._Replay(self.company, _state_row(self.company).building_version)
+		real, calls = rebuild_flip.writer_lock, []
+
+		def flaky(company):
+			calls.append(1)
+			if len(calls) < rebuild_flip._SAVE_TRIES:
+				raise lock_mod.WriterBusy("held")
+			return real(company)
+
+		with patch.object(rebuild_flip, "writer_lock", flaky):
+			replay._remember_deferred(None, 1, (("Customer", "B"),))
+		self.assertEqual(len(calls), rebuild_flip._SAVE_TRIES)
+		select = _state_row(self.company).rebuild_checkpoint["select"]
+		self.assertEqual(select["deferred_parties"], [["Customer", "B"]])
+		with (
+			patch.object(rebuild_flip, "writer_lock", side_effect=lock_mod.WriterBusy("held")),
+			self.assertRaises(lock_mod.WriterBusy),
+		):
+			replay._remember_deferred(None, 1, (("Customer", "C"),))
+
+	def test_deferred_without_a_select_block_keeps_the_count_only(self):
+		with patch.object(switches, "open_selector_mode", return_value="off"):
+			checkpoint = self.remember(1, (("Customer", "A"),))
+		self.assertEqual(checkpoint["deferred"], 1)
+		self.assertNotIn("select", checkpoint)
+
+	def test_replay_time_is_kept_for_a_shadow_build(self):
+		self.to_replay()
+		self.assertNotIn("replay", _state_row(self.company).rebuild_checkpoint.get("phase_ms", {}))
+		spy = MagicMock()
+		real = build_summary.record
+
+		def record(row, checkpoint, *args, **kwargs):
+			spy(dict(checkpoint.get("phase_ms", {})))
+			return real(row, checkpoint, *args, **kwargs)
+
+		with patch.object(build_summary, "record", record):
+			self.flip()
+		self.assertGreater(spy.call_args.args[0]["replay"], 0)
+
 	def test_nothing_deferred_queues_no_reconcile(self):
 		self.flip_with_deferred(0)
 		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_maintenance_on_flip_skips_reconcile_enqueue_too(self):
+		self.to_replay()
+		real = delta.run_delta
+
+		def run(*args, **kwargs):
+			return dataclasses.replace(real(*args, **kwargs), deferred=2)
+
+		self.enqueue.reset_mock()
+		with (
+			patch.object(delta, "run_delta", side_effect=run),
+			patch.object(switches, "maintenance_on", return_value=True),
+		):
+			row = self.flip()
+		self.assertEqual(row.building_version, 0)
+		self.assertEqual(self.enqueued("janitor_job"), [])
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+
+class DeferredReconcileDueCase(FlipBase):
+	"""The deferred reconcile is not lost when maintenance mode keeps the flip from queueing it."""
+
+	prefix_tag = "dfdue"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=0)
+
+	def flip_marked_fresh(self, deferred: int, *, maintenance: bool) -> state.IndexState:
+		self.to_replay()
+		stamp = now_datetime().replace(microsecond=0)
+		_sql_set(self.company, last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		self.assertEqual(state.reconcile_due(_state_row(self.company), now_datetime()), "none")
+		real = delta.run_delta
+
+		def run(*args, **kwargs):
+			return dataclasses.replace(real(*args, **kwargs), deferred=deferred)
+
+		self.enqueue.reset_mock()
+		with (
+			patch.object(delta, "run_delta", side_effect=run),
+			patch.object(switches, "maintenance_on", return_value=maintenance),
+		):
+			return self.flip()
+
+	def test_maintenance_flip_with_deferred_parties_leaves_the_reconcile_due(self):
+		row = self.flip_marked_fresh(2, maintenance=True)
+		self.assertEqual(self.enqueued("job_reconcile"), [])  # `job_reconcile` would no-op in maintenance
+		self.assertIsNone(row.last_reconcile_at)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "partial")
+
+	def test_flip_with_deferred_parties_keeps_last_reconcile_at_when_maintenance_is_off(self):
+		"""Outside maintenance the reconcile is queued: a NULL mark would blank the overview ("preparing")."""
+		row = self.flip_marked_fresh(2, maintenance=False)
+		self.assertEqual(len(self.enqueued("job_reconcile")), 1)
+		self.assertIsNotNone(row.last_reconcile_at)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
+
+	def test_flip_without_deferred_parties_keeps_last_reconcile_at(self):
+		row = self.flip_marked_fresh(0, maintenance=True)
+		self.assertIsNotNone(row.last_reconcile_at)  # untouched: the stamp the test set before the flip
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
+
+
+class OnFlipReconcileCase(FlipBase, OpenOnlyBase):
+	"""After the flip of an `on` build whose open pass ran, one full reconcile re-proves it, and no older run serves."""
+
+	prefix_tag = "onrec"
+
+	@classmethod
+	def build_data(cls) -> None:
+		cls.fx.invoice(terms=2)
+		cls.fx.payment_entry(cls.fx.invoice(terms=0), amount=100)
+
+	def flip_build(self, *, maintenance: bool = False) -> state.IndexState:
+		"""Run the started build to the replay, clear the queue record, flip."""
+		self.run_full()
+		self.enqueue.reset_mock()
+		with patch.object(switches, "maintenance_on", return_value=maintenance):
+			return self.flip()
+
+	def stopped_full_reconcile(self) -> dict:
+		"""A full reconcile of the current build that stopped part way: its cursor, as the state holds it."""
+		with (
+			patch.object(reconcile, "CHUNK_START", 1),
+			patch.object(reconcile, "CHUNK_MAX", 1),
+			patch.object(reconcile, "DELTA_SLICE_S", -1),
+			patch.object(reconcile.jobs, "enqueue_reconcile"),
+		):
+			outcome = reconcile.run_reconcile(self.company, full=True)
+		self.assertEqual(outcome.status, "continue")
+		cursor = _state_row(self.company).reconcile_mark["cursor"]
+		self.assertTrue(cursor["full"])
+		return cursor
+
+	def second_build_with_stopped_reconcile(self) -> tuple[dict, state.IndexState]:
+		"""A first build flipped, a full reconcile of it stopped, a second build flipped: (the old cursor, the state)."""
+		self.started_on()
+		self.run_full()
+		self.flip()
+		cursor = self.stopped_full_reconcile()
+		self.started(reason="periodic")
+		return cursor, self.flip_build()
+
+	def test_on_flip_queues_one_full_reconcile(self):
+		self.started_on()
+		self.flip_build()
+		calls = self.enqueued("job_reconcile")
+		self.assertEqual(len(calls), 1)
+		self.assertIs(calls[0].kwargs["full"], True)
+		self.assertEqual(len(self.enqueued("janitor_job")), 1)
+
+	def test_on_flip_with_deferred_parties_queues_the_partial_alone(self):
+		"""The daily full reconcile is the re-proof then: a deferred party's repair would be no miss of the selector."""
+		self.started_on()
+		self.run_full()
+		real = delta.run_delta
+
+		def run(*args, **kwargs):
+			return dataclasses.replace(real(*args, **kwargs), deferred=2)
+
+		self.enqueue.reset_mock()
+		with patch.object(delta, "run_delta", side_effect=run):
+			self.flip()
+		self.assertEqual([call.kwargs["full"] for call in self.enqueued("job_reconcile")], [False])
+
+	def test_shadow_and_off_flips_queue_no_full_reconcile(self):
+		for key in ("shadow", "off"):
+			with self.subTest(key=key):
+				_wipe(self.company)
+				self.key = key
+				self.started()
+				self.flip_build()
+				self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_on_build_that_ended_as_a_shadow_build_queues_none(self):
+		"""The key lowered the mode during the build: the full pass ran, the open pass did not."""
+		self.started_on()
+		self.key = "shadow"
+		self.flip_build()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_on_build_that_fell_back_after_an_error_queues_none(self):
+		self.started_on()
+		with patch.object(open_selector, "select_unit", side_effect=ValueError("x")):
+			self.flip_build()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_on_build_that_fell_back_during_the_open_pass_queues_none(self):
+		"""The open pass ran for a while and then lost its candidates: the full pass built the calendar."""
+		version = self.started_on()
+		with patch.object(rebuild, "VOUCHERS_PER_TXN", 2):
+			self.run_open_units(1)
+			self.drop_candidate(version, last=True)
+			self.flip_build()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_summary_keeps_the_ledger_watermark_the_build_started_at(self):
+		"""The re-proof reads `ple_start` of the flipped build: the flip must write it before it clears `rebuild_start`."""
+		version = self.started_on()
+		start = _state_row(self.company).rebuild_start["ple"]
+		self.flip_build()
+		self.assertEqual(
+			get_datetime(_summary(self.company, version)["counters"]["ple_start"]), get_datetime(start)
+		)
+
+	def test_version_bump_during_open_pass_queues_no_reconcile(self):
+		"""The constant moved while the open pass ran: the full pass built the calendar, so nothing is re-proved."""
+		self.started_on()
+		with patch.object(rebuild, "VOUCHERS_PER_TXN", 2):
+			self.run_open_units(1)
+			self.bump_version()
+			self.flip_build()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+
+	def test_key_lowered_during_open_pass_queues_no_reconcile(self):
+		version = self.started_on()
+		with patch.object(rebuild, "VOUCHERS_PER_TXN", 2):
+			self.run_open_units(1)
+			self.key = "shadow"
+			self.flip_build()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+		self.assertEqual(_summary(self.company, version)["counters"]["open_fallback"], "config")
+
+	def test_key_off_during_the_replay_does_not_stop_the_build(self):
+		"""The key is read by the units of phase 2 only: a build that is in its replay flips as `on` and is re-proved."""
+		version = self.started_on()
+		self.run_full()
+		self.key = "off"
+		self.enqueue.reset_mock()
+		row = self.flip()
+		self.assertEqual(row.build_version, version)
+		self.assertEqual(_summary(self.company, version)["mode_effective"], "on")
+		self.assertEqual([call.kwargs["full"] for call in self.enqueued("job_reconcile")], [True])
+
+	def test_on_flip_in_maintenance_marks_the_full_reconcile_due(self):
+		"""A reconcile job does nothing in maintenance: the full run is marked due, for the tick to queue after it.
+
+		Only the full mark moves: a NULL `last_reconcile_at` would blank the overview ("preparing")."""
+		self.started_on()
+		self.run_full()
+		stamp = now_datetime().replace(microsecond=0)
+		_sql_set(self.company, last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		self.enqueue.reset_mock()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			row = self.flip()
+		self.assertEqual(self.enqueued("job_reconcile"), [])
+		self.assertIsNone(row.last_full_reconcile_at)
+		self.assertIsNotNone(row.last_reconcile_at)
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "full")
+
+	def test_on_flip_in_maintenance_with_deferred_parties_leaves_the_partial_due_only(self):
+		self.started_on()
+		self.run_full()
+		stamp = now_datetime().replace(microsecond=0)
+		_sql_set(self.company, last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		real = delta.run_delta
+
+		def run(*args, **kwargs):
+			return dataclasses.replace(real(*args, **kwargs), deferred=2)
+
+		with (
+			patch.object(delta, "run_delta", side_effect=run),
+			patch.object(switches, "maintenance_on", return_value=True),
+		):
+			row = self.flip()
+		self.assertIsNone(row.last_reconcile_at)
+		self.assertIsNotNone(row.last_full_reconcile_at)
+
+	def test_shadow_flip_in_maintenance_marks_nothing_due(self):
+		self.key = "shadow"
+		self.started()
+		self.run_full()
+		stamp = now_datetime().replace(microsecond=0)
+		_sql_set(self.company, last_reconcile_at=stamp, last_full_reconcile_at=stamp)
+		with patch.object(switches, "maintenance_on", return_value=True):
+			row = self.flip()
+		self.assertEqual(state.reconcile_due(row, now_datetime()), "none")
+
+	def test_on_flip_drops_the_full_cursor_of_an_older_run(self):
+		"""A full run that started before the flip read the old build: it must not serve as the re-proof."""
+		_, row = self.second_build_with_stopped_reconcile()
+		self.assertNotIn("cursor", row.reconcile_mark)
+		self.assertEqual(len(self.enqueued("job_reconcile")), 1)
+
+	def test_the_full_run_after_the_flip_starts_after_it(self):
+		"""The cursor that spanned the flip is gone: the queued full run starts fresh, so it is the re-proof."""
+		cursor, row = self.second_build_with_stopped_reconcile()
+		flipped = row.last_rebuild_at
+		with patch.object(reconcile.jobs, "enqueue_reconcile"):
+			outcome = reconcile.run_reconcile(self.company, full=True)
+		self.assertEqual(outcome.status, "done")
+		started = get_datetime(_state_row(self.company).reconcile_mark["ple"])
+		self.assertGreater(started, get_datetime(cursor["started"]))
+		self.assertGreaterEqual(started, flipped)
+
+	def test_shadow_flip_keeps_the_full_cursor(self):
+		"""Only a build that the open pass built drops it: another flip leaves a run that is under way alone."""
+		self.key = "shadow"
+		self.started()
+		self.run_full()
+		self.flip()
+		cursor = self.stopped_full_reconcile()
+		self.started(reason="periodic")
+		row = self.flip_build()
+		self.assertEqual(row.reconcile_mark["cursor"]["started"], cursor["started"])
+
+	def test_on_flip_keeps_a_partial_cursor(self):
+		"""Only the full cursor spans the flip wrongly: a partial run that is under way is left alone."""
+		self.started_on()
+		self.run_full()
+		self.flip()
+		with (
+			patch.object(reconcile, "CHUNK_START", 1),
+			patch.object(reconcile, "CHUNK_MAX", 1),
+			patch.object(reconcile, "DELTA_SLICE_S", -1),
+			patch.object(reconcile.jobs, "enqueue_reconcile"),
+		):
+			outcome = reconcile.run_reconcile(self.company, full=False)
+		self.assertEqual(outcome.status, "continue")
+		cursor = _state_row(self.company).reconcile_mark["cursor"]
+		self.assertFalse(cursor["full"])
+		self.started(reason="periodic")
+		row = self.flip_build()
+		self.assertEqual(row.reconcile_mark["cursor"]["started"], cursor["started"])
+
+	def test_on_flip_keeps_the_other_marks_of_the_last_run(self):
+		"""Only the cursor goes: the marks of the last finished run (`ple`, `patch_log`, `tz`) stay."""
+		self.started_on()
+		self.run_full()
+		self.flip()
+		with patch.object(reconcile.jobs, "enqueue_reconcile"):
+			reconcile.run_reconcile(self.company, full=True)
+		before = _state_row(self.company).reconcile_mark
+		self.assertIn("ple", before)
+		self.stopped_full_reconcile()
+		self.started(reason="periodic")
+		row = self.flip_build()
+		self.assertNotIn("cursor", row.reconcile_mark)
+		self.assertEqual(
+			{key: row.reconcile_mark.get(key) for key in ("unreconcile", "patch_log", "tz")},
+			{key: before.get(key) for key in ("unreconcile", "patch_log", "tz")},
+		)
 
 
 class ReplayHeartbeatCase(FlipBase):
@@ -749,8 +1164,25 @@ class JanitorBase(FlipBase):
 	def rows(self, company: str, version: int) -> int:
 		return sum(_count(table, company, version) for table in (ITEM_TABLE, DAY_TABLE, OUTLIER_TABLE))
 
+	def seed_candidates(self, company: str, version: int, rows: int = 3) -> None:
+		"""`rows` Open Candidate rows of the build (the janitor only looks at company, build_version and name)."""
+		stamp = now_datetime()
+		frappe.db.bulk_insert(
+			DOCTYPE_CANDIDATE,
+			["name", "company", "build_version", "voucher_type", "voucher_no", "reason", "creation", "modified", "modified_by", "owner"],
+			[
+				(f"{company}-{version}-c{n}", company, version, "Sales Invoice", f"SINV-{n}", "open", stamp, stamp, "Administrator", "Administrator")
+				for n in range(rows)
+			],
+		)  # fmt: skip
+		frappe.db.commit()
+
+	def candidates(self, company: str, version: int) -> int:
+		return _count(CANDIDATE_TABLE, company, version)
+
 	def state_with(self, company: str, **columns) -> None:
-		state.create(company)
+		with patch.object(state, "company_exists", return_value=True):  # a phantom company has no document
+			state.create(company)
 		frappe.db.commit()
 		_sql_set(company, **columns)
 
@@ -779,6 +1211,83 @@ class JanitorCase(JanitorBase):
 		self.assertEqual(len([s for s in sizes if s]), 9)  # 5 rows of each table: 3 chunks of 2, 2, 1
 		self.assertEqual(self.rows(self.company, OLD_BUILD), 0)
 		self.assertEqual(self.rows(self.company, NEW_BUILD), 6)
+
+	def test_janitor_deletes_old_build_candidates(self):
+		self.state_with(self.company, build_version=NEW_BUILD, building_version=STALE_BUILD)
+		self.seed_candidates(self.company, OLD_BUILD, rows=5)
+		self.seed_candidates(self.company, STALE_BUILD, rows=2)
+		with patch.object(purge, "DELETE_CHUNK", 2):
+			self.assertEqual(rebuild_flip.janitor_company(self.company), 5)
+		self.assertEqual(self.candidates(self.company, OLD_BUILD), 0)
+		self.assertEqual(self.candidates(self.company, STALE_BUILD), 2)  # the building build keeps its rows
+
+	def test_janitor_deletes_the_candidates_of_the_flipped_build(self):
+		"""m4: after the flip the candidate rows of the current build have served; the Build Summary holds the evidence."""
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed_candidates(self.company, NEW_BUILD, rows=5)
+		self.seed(self.company, NEW_BUILD, rows=2)  # the index rows of the current build are never touched
+		with patch.object(purge, "DELETE_CHUNK", 2):
+			self.assertEqual(rebuild_flip.janitor_company(self.company), 5)
+		self.assertEqual(self.candidates(self.company, NEW_BUILD), 0)
+		self.assertEqual(self.rows(self.company, NEW_BUILD), 6)
+
+	def test_janitor_sparing_a_version_is_per_table(self):
+		self.assertEqual(rebuild_flip._live_versions(False, 5, 7), {5, 7})
+		self.assertEqual(rebuild_flip._live_versions(True, 5, 7), {7})
+
+	def test_orphan_sweep_deletes_candidates_of_a_company_without_state(self):
+		orphan = self.orphan_company()
+		self.seed_candidates(orphan, OLD_BUILD, rows=3)
+		self.assertGreaterEqual(rebuild_flip.sweep_orphans(), 3)
+		self.assertEqual(self.candidates(orphan, OLD_BUILD), 0)
+
+	def test_daily_requeue_sees_candidate_rows(self):
+		"""A company whose only rows of a dead build, or of the flipped build, are candidates still gets its janitor."""
+		stale, clean, flipped = (self.orphan_company() for _ in range(3))
+		self.state_with(stale, build_version=NEW_BUILD)
+		self.seed_candidates(stale, OLD_BUILD, rows=1)  # in no live build, and no other table holds a row
+		self.state_with(clean, build_version=NEW_BUILD, building_version=STALE_BUILD)
+		self.seed_candidates(clean, STALE_BUILD, rows=1)  # the building build keeps its candidates
+		self.state_with(flipped, build_version=NEW_BUILD)
+		self.seed_candidates(
+			flipped, NEW_BUILD, rows=1
+		)  # m4: the janitor of the flip did not run (maintenance)
+		listed = set(rebuild_flip.companies_with_orphaned_builds())
+		self.assertEqual({stale, clean, flipped} & listed, {stale, flipped})
+		self.enqueue.reset_mock()
+		schedule._requeue_janitors()
+		queued = {call.kwargs["company"] for call in self.enqueued("janitor_job")}
+		self.assertEqual({stale, clean, flipped} & queued, {stale, flipped})
+
+	def test_present_skips_missing_table(self):
+		"""Pre-migrate code on a site without the candidate table: no query touches it, so no 1146 (C1-DEP-1)."""
+		stale, orphan = self.orphan_company(), self.orphan_company()
+		self.state_with(stale, build_version=NEW_BUILD)
+		self.seed_candidates(stale, OLD_BUILD, rows=2)
+		self.seed_candidates(orphan, OLD_BUILD, rows=2)
+		self.seed(orphan, OLD_BUILD, rows=1)  # an Open Item row too: the sweep reaches its table loop
+		real = frappe.db.table_exists
+
+		def table_exists(doctype, *args, **kwargs):
+			return doctype != DOCTYPE_CANDIDATE and real(doctype, *args, **kwargs)
+
+		with (
+			patch.object(frappe.db, "table_exists", side_effect=table_exists),
+			patch.object(frappe.db, "sql", wraps=frappe.db.sql) as sql,
+		):
+			self.assertNotIn(CANDIDATE_TABLE, present(INDEX_TABLES))
+			self.assertEqual(present(INDEX_TABLES), tuple(t for t in INDEX_TABLES if t != CANDIDATE_TABLE))
+			rebuild_flip.companies_with_orphaned_builds()
+			rebuild_flip.janitor_company(stale)
+			rebuild_flip.sweep_orphans()
+			purge.purge_rows_job(orphan, [OLD_BUILD])
+			purge.purge_in_transaction(stale)
+			frappe.db.rollback()
+		touched = [str(call.args[0]) for call in sql.call_args_list if CANDIDATE_TABLE in str(call.args[0])]
+		self.assertEqual(touched, [])
+		self.assertEqual(
+			self.candidates(stale, OLD_BUILD) + self.candidates(orphan, OLD_BUILD), 4
+		)  # left alone
 
 	def test_janitor_never_touches_current_or_building(self):
 		self.state_with(self.company, build_version=NEW_BUILD, building_version=OLD_BUILD)
@@ -835,6 +1344,31 @@ class JanitorCase(JanitorBase):
 		self.assertEqual(self.rows(orphan, OLD_BUILD), 13)
 		self.assertEqual([call.kwargs["company"] for call in self.enqueued("janitor_job")], [orphan])
 
+	def test_requeue_janitors_queues_only_companies_with_rows_in_a_dead_build(self):
+		"""The daily pass on real Index State rows and real index rows (no query mock)."""
+		stale, clean, building, no_state = (self.orphan_company() for _ in range(4))
+		self.state_with(stale, build_version=NEW_BUILD)
+		self.seed(stale, NEW_BUILD, rows=1)
+		self.seed(stale, OLD_BUILD, rows=1)  # in no live build
+		self.state_with(clean, build_version=NEW_BUILD)
+		self.seed(clean, NEW_BUILD, rows=1)
+		self.state_with(building, build_version=NEW_BUILD, building_version=OLD_BUILD)
+		self.seed(building, NEW_BUILD, rows=1)
+		self.seed(building, OLD_BUILD, rows=1)  # the building build is live too
+		self.seed(no_state, OLD_BUILD, rows=1)  # no Index State: `sweep_orphans` takes it, not this pass
+		ours = {stale, clean, building, no_state}
+		with patch.object(frappe.db, "sql", wraps=frappe.db.sql) as sql:
+			self.assertEqual(ours & set(rebuild_flip.companies_with_orphaned_builds()), {stale})
+		selects = [str(call.args[0]) for call in sql.call_args_list if str(call.args[0]).startswith("SELECT")]
+		self.assertEqual(len(selects), 5)  # the Index State rows, then one query per index table, no loop
+		self.enqueue.reset_mock()
+		schedule._requeue_janitors()
+		self.assertEqual(ours & {call.kwargs["company"] for call in self.enqueued("janitor_job")}, {stale})
+		self.enqueue.reset_mock()
+		with patch.object(switches, "maintenance_on", return_value=True):
+			schedule._requeue_janitors()
+		self.assertEqual(self.enqueued("janitor_job"), [])
+
 	def test_janitor_deletes_orphans_after_purge(self):
 		orphan = self.orphan_company()
 		self.seed(orphan, OLD_BUILD)
@@ -887,3 +1421,181 @@ class JanitorCase(JanitorBase):
 			rebuild_flip.sweep_orphans()
 		self.assertEqual(self.rows(orphan, OLD_BUILD), 6)  # one table was cleared before the state came back
 		self.assertEqual(len(calls), 1)
+
+
+class MaintenanceStopCase(JanitorBase):
+	"""D1: janitor and purge stop in place in maintenance mode and queue nothing."""
+
+	prefix_tag = "mnt"
+
+	def on(self):
+		return patch.object(switches, "maintenance_on", return_value=True)
+
+	def after_first_chunk(self, module):
+		"""Maintenance turns on once the first chunk delete ran. Return (patcher, calls)."""
+		real = module.delete_build_chunk
+		calls = []
+
+		def spy(table, company, version):
+			calls.append(table)
+			return real(table, company, version)
+
+		return (
+			calls,
+			patch.object(module, "delete_build_chunk", spy),
+			patch.object(switches, "maintenance_on", side_effect=lambda: bool(calls)),
+		)
+
+	def test_janitor_company_stops_after_one_chunk_without_requeue(self):
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD, rows=5)
+		with patch.object(purge, "DELETE_CHUNK", 2), self.on():
+			self.assertEqual(rebuild_flip.janitor_company(self.company), 2)
+		self.assertEqual(self.rows(self.company, OLD_BUILD), 13)
+		self.assertEqual(self.enqueued("janitor_job"), [])
+
+	def test_janitor_company_busy_lock_in_maintenance_queues_nothing(self):
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD)
+		with writer_lock(self.company), self.on():
+			self.assertEqual(rebuild_flip.janitor_company(self.company), 0)
+		self.assertEqual(self.enqueued("janitor_job"), [])
+
+	def test_sweep_orphans_stops_after_one_chunk_without_requeue(self):
+		orphan = self.orphan_company()
+		self.seed(orphan, OLD_BUILD, rows=5)
+		with patch.object(purge, "DELETE_CHUNK", 2), self.on():
+			self.assertEqual(rebuild_flip.sweep_orphans(), 2)
+		self.assertEqual(self.rows(orphan, OLD_BUILD), 13)
+		self.assertEqual(self.enqueued("janitor_job"), [])
+
+	def test_janitor_job_in_maintenance_returns_before_the_retry_sleep(self):
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD)
+		with patch.object(purge.time, "sleep") as sleep, self.on():
+			self.assertEqual(purge.janitor_job(self.company, retry=True), 0)
+		sleep.assert_not_called()
+		self.assertEqual(self.rows(self.company, OLD_BUILD), 9)
+		self.assertEqual(self.enqueued("janitor_job"), [])
+
+	def test_janitor_job_stopped_mid_chunk_skips_the_sweep_and_the_retry(self):
+		orphan = self.orphan_company()
+		self.seed(orphan, OLD_BUILD, rows=2)
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD, rows=5)
+		calls, spy, switch = self.after_first_chunk(rebuild_flip)
+		with (
+			patch.object(purge, "DELETE_CHUNK", 2),
+			patch.object(rebuild_flip, "JANITOR_SLICE_S", 0),
+			spy,
+			switch,
+		):
+			self.assertEqual(purge.janitor_job(self.company), 2)
+		self.assertEqual(self.rows(orphan, OLD_BUILD), 6)  # the sweep did not run
+		self.assertEqual(self.enqueued("janitor_job"), [])  # no retry, although the budget was spent
+
+	def test_janitor_job_skips_the_retry_when_maintenance_starts_before_the_check(self):
+		"""The budget path still calls `requeue`; if maintenance turns on by then, the retry must not go out."""
+		self.state_with(self.company, build_version=NEW_BUILD)
+
+		def budget_spent(company, requeue):
+			requeue(company)
+			return 0
+
+		with (
+			patch.object(rebuild, "janitor_company", side_effect=budget_spent),
+			patch.object(rebuild, "sweep_orphans", return_value=0),
+			patch.object(switches, "maintenance_on", side_effect=[False, False, True]),
+			patch.object(purge.jobs, "enqueue_janitor_retry") as retry,
+		):
+			self.assertEqual(purge.janitor_job(self.company), 0)
+		retry.assert_not_called()  # `more` was set by the budget path, but maintenance turned on by the retry check
+
+	def purge_job(self, company, **patches):
+		return (
+			patch.object(purge, "purge_redis", return_value=0),
+			patch.object(purge.jobs, "enqueue_purge_rows"),
+			patch.object(purge.metrics, "metrics_line"),
+		)
+
+	def test_maintenance_is_checked_once_per_run_not_once_per_chunk(self):
+		"""One `MaintenanceCheck` per run: 15 chunk deletes, one `maintenance_on` call.
+
+		The clock of `switches` is frozen: the 1 s throttle never lapses, however slow the runner is."""
+		cases = {
+			"janitor_company": (lambda: self.stale_company(), rebuild_flip.janitor_company),
+			"sweep_orphans": (lambda: self.orphan_with_rows(), lambda company: rebuild_flip.sweep_orphans()),
+			"purge._delete_rows": (
+				lambda: self.orphan_with_rows(),
+				lambda company: purge._delete_rows(company, [OLD_BUILD], time.monotonic())[0],
+			),
+		}
+		for name, (make_company, run) in cases.items():
+			with self.subTest(name):
+				company = make_company()
+				with (
+					patch.object(purge, "DELETE_CHUNK", 2),
+					patch.object(switches, "monotonic", return_value=100.0),
+					patch.object(switches, "maintenance_on", return_value=False) as on,
+				):
+					self.assertEqual(run(company), 30)  # 10 rows x 3 tables
+				self.assertEqual(on.call_count, 1)
+				self.assertEqual(self.enqueued("janitor_job"), [])
+
+	def stale_company(self) -> str:
+		self.state_with(self.company, build_version=NEW_BUILD)
+		self.seed(self.company, OLD_BUILD, rows=10)
+		return self.company
+
+	def orphan_with_rows(self) -> str:
+		company = self.orphan_company()
+		self.seed(company, OLD_BUILD, rows=10)
+		return company
+
+	def test_purge_rows_job_entry_in_maintenance_logs_a_metrics_line(self):
+		company = self.orphan_company()
+		self.seed(company, OLD_BUILD, rows=3)
+		redis, again, _ = self.purge_job(company)
+		line = MagicMock()
+		with self.on(), redis as redis, again as again, patch.object(purge.metrics, "metrics_line", line):
+			self.assertEqual(purge.purge_rows_job(company, [OLD_BUILD]), 0)
+		redis.assert_not_called()
+		again.assert_not_called()
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "purge")
+		self.assertEqual((fields["rows"], fields["requeued"], fields["reason"]), (0, False, "maintenance"))
+		self.assertEqual(self.rows(company, OLD_BUILD), 9)
+
+	def test_purge_rows_job_mid_loop_maintenance_stop_logs_reason(self):
+		company = self.orphan_company()
+		self.seed(company, OLD_BUILD, rows=5)
+		calls, spy, switch = self.after_first_chunk(purge)
+		redis, again, _ = self.purge_job(company)
+		line = MagicMock()
+		with (
+			patch.object(purge, "DELETE_CHUNK", 2),
+			spy,
+			switch,
+			redis,
+			again as again,
+			patch.object(purge.metrics, "metrics_line", line),
+		):
+			self.assertEqual(purge.purge_rows_job(company, [OLD_BUILD]), 2)
+		again.assert_not_called()
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "purge")
+		self.assertEqual((fields["requeued"], fields["reason"]), (False, "maintenance"))
+
+	def test_purge_rows_job_finished_normally_has_no_maintenance_reason(self):
+		company = self.orphan_company()
+		self.seed(company, OLD_BUILD, rows=2)
+		redis, again, _ = self.purge_job(company)
+		line = MagicMock()
+		with (
+			patch.object(switches, "maintenance_on", return_value=False),
+			redis,
+			again as again,
+			patch.object(purge.metrics, "metrics_line", line),
+		):
+			self.assertEqual(purge.purge_rows_job(company, [OLD_BUILD]), 6)
+		again.assert_not_called()
+		fields = next(call.kwargs for call in line.call_args_list if call.args[0] == "purge")
+		self.assertNotIn("reason", fields)

@@ -16,7 +16,9 @@ const routes = [
 		component: () => import("./views/ChatView.vue"),
 		props: { id: "new" },
 	},
-	{ path: "/", name: "Chats", component: ChatsView },
+	// Opening the app lands on a fresh chat, ready to type. The list lives one tab away.
+	{ path: "/", redirect: "/c/new" },
+	{ path: "/chats", name: "Chats", component: ChatsView },
 	{ path: "/login", name: "Login", component: () => import("./views/LoginView.vue") },
 	{ path: "/c/new", name: "NewChat", component: () => import("./views/NewChatView.vue") },
 	{ path: "/c/:id", name: "Chat", component: () => import("./views/ChatView.vue"), props: true },
@@ -52,7 +54,7 @@ const router = createRouter({
 router.beforeEach((to) => {
 	const signedIn = !!sessionUser();
 	if (!signedIn && to.name !== "Login") return { name: "Login" };
-	if (signedIn && to.name === "Login") return { name: "Chats" };
+	if (signedIn && to.name === "Login") return { name: "NewChat" };
 	return true;
 });
 

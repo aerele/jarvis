@@ -34,8 +34,11 @@
 		"body.jarvis-immersive .page-head{display:none!important}" +
 		"body.jarvis-immersive .main-section{padding-top:0!important}";
 
+	// A page-change can fire while the document has no head or body yet (or no longer):
+	// Desk error reports show both reads failing. Nothing to style then; the next
+	// page-change or ready call does it.
 	function ensureStyle() {
-		if (document.getElementById("jarvis-immersive-style")) return;
+		if (!document.head || document.getElementById("jarvis-immersive-style")) return;
 		const s = document.createElement("style");
 		s.id = "jarvis-immersive-style";
 		s.textContent = CSS;
@@ -55,7 +58,9 @@
 			return;
 		}
 
-		document.body.classList.toggle("jarvis-immersive", ROUTES.indexOf(head) !== -1);
+		if (document.body) {
+			document.body.classList.toggle("jarvis-immersive", ROUTES.indexOf(head) !== -1);
+		}
 	}
 
 	if (window.frappe && frappe.router && frappe.router.on) {

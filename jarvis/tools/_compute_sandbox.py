@@ -104,6 +104,19 @@ from jarvis.tools._compute_guards import (
 	internal_import,
 	short_text,
 )
+from jarvis.tools._secret_guard import (
+	SECRET_NAME,
+	TEXT_FIELDTYPES,
+	is_secret_doctype,
+	strip_secret_fields,
+)
+from jarvis.tools._secret_guard import secret_fields as _shared_secret_fields
+
+
+def _secret_fields(doctype: str) -> frozenset:
+	"""compute reads the wide tier: credentials and the payload fields."""
+	return _shared_secret_fields(doctype, wide=True)
+
 
 try:  # Frappe 15 and 16: the policy safe_exec compiles with (allows the name ``_dict``)
 	from frappe.utils.safe_exec import FrappeTransformer as _BasePolicy
@@ -1398,37 +1411,6 @@ def _link_condition(tables, cond, what: str) -> list:
 	return [last[0], last[1], "in", condition[0][2]]
 
 
-# Core doctypes that hold sign-in tokens and keys, or whole mails, request payloads,
-# deleted records and tracebacks (where tokens, keys and password-reset links end up).
-# (Every doctype of the jarvis app is refused by rule, see _is_private_doctype.)
-_SECRET_DOCTYPES = frozenset(
-	{
-		"Error Log",
-		"Email Queue",
-		"Email Queue Recipient",
-		"Unhandled Email",
-		"Deleted Document",
-		"Webhook Request Log",
-		"Recorder",
-		"System Console",
-		"OAuth Bearer Token",
-		"OAuth Authorization Code",
-		"OAuth Client",
-		"OAuth Client Role",
-		"OAuth Scope",
-		"OAuth Settings",
-		"OAuth Provider Settings",
-		"Token Cache",
-		"Connected App",
-		"Social Login Key",
-		"Social Login Keys",
-		"User Social Login",
-		"LDAP Settings",
-		"LDAP Group Mapping",
-	}
-)
-
-
 def _is_private_doctype(doctype: str) -> bool:
 	"""Never read through compute, whatever the user's roles: every doctype of the
 	jarvis app (conversations, memory, skills, settings, MCP OAuth clients and tokens,
@@ -1436,7 +1418,7 @@ def _is_private_doctype(doctype: str) -> bool:
 	canonical name. A Password field alone does not make a doctype private: its value is
 	stored outside the row and never comes back from a read. The dedicated tools read
 	Jarvis's own records with their own scope checks (recall, find_skills, get_skill ...)."""
-	if doctype in _SECRET_DOCTYPES or doctype.casefold().startswith("jarvis "):
+	if is_secret_doctype(doctype, wide=True) or doctype.casefold().startswith("jarvis "):
 		return True
 	try:
 		meta = frappe.get_meta(doctype)
@@ -1459,52 +1441,6 @@ def _refuse_private(doctype: str):
 		)
 
 
-# Fields that hold credentials or one-time keys, on doctypes compute otherwise reads: a
-# System Manager reads User, but its password-reset key is a login. Never selected,
-# filtered, sorted or grouped on, and stripped from records and report rows. Besides
-# these, every Password field and every text field named like a secret (_SECRET_NAME).
-_SECRET_FIELDS = {
-	"User": frozenset({"reset_password_key", "api_key", "api_secret"}),
-	"Document Share Key": frozenset({"key"}),
-	"User Invitation": frozenset({"key"}),
-	"Web Form Request": frozenset({"key"}),
-	"Webhook Header": frozenset({"value"}),
-	"Website Settings": frozenset({"indexing_authorization_code"}),
-	# Query parameters sent to the exchange-rate service: the API key is one of them.
-	"Currency Exchange Settings Details": frozenset({"value"}),
-	# Payloads and headers of calls to outside services carry tokens and keys.
-	"Integration Request": frozenset(
-		{"data", "output", "error", "url", "request_headers", "response_headers"}
-	),
-	# Serialized documents and exported pages (a Version can record an api_key change).
-	"Version": frozenset({"data"}),
-	"Access Log": frozenset({"page", "filters"}),
-	# One-time codes sent by SMS for two-factor sign-in.
-	"SMS Log": frozenset({"message"}),
-	# India Compliance: GST portal sign-in (password and api_secret are Password fields).
-	"GST Credential": frozenset({"username", "session_key", "auth_token", "app_key", "session_ip"}),
-}
-_SECRET_NAME = re.compile(
-	r"secret|password|passwd|passcode|private_key|(?:^|_)(?:token|api_key|access_key|otp|nonce|session_id)$",
-	re.IGNORECASE,
-)
-# Field types that can hold a secret (a Check or a Date named "password_..." cannot).
-_TEXT_FIELDTYPES = frozenset(
-	{"Data", "Small Text", "Text", "Long Text", "Code", "Password", "Read Only", "JSON", "Text Editor"}
-)
-
-
-def _secret_fields(doctype: str) -> frozenset:
-	"""The fields of ``doctype`` that hold credentials or one-time keys."""
-	names = set(_SECRET_FIELDS.get(doctype, ()))
-	for df in frappe.get_meta(doctype).fields:
-		if df.fieldtype == "Password" or (
-			df.fieldtype in _TEXT_FIELDTYPES and df.fieldname and _SECRET_NAME.search(df.fieldname)
-		):
-			names.add(df.fieldname)
-	return frozenset(names)
-
-
 def _secret_fields_reachable(doctype: str) -> frozenset:
 	"""Secret fields of ``doctype`` and of its child tables (a filter can name a child
 	table's field)."""
@@ -1524,23 +1460,15 @@ def _refuse_secret_fields(doctype: str, names) -> None:
 
 
 def _strip_secret_fields(doctype: str, record: dict) -> dict:
-	"""``record`` (a document or a row) without its secret fields, child rows included."""
-	for name in _secret_fields(doctype):
-		record.pop(name, None)
-	for df in frappe.get_meta(doctype).get_table_fields():
-		if _is_private_doctype(df.options):  # a private child table (User Social Login)
-			record.pop(df.fieldname, None)
-			continue
-		for child in record.get(df.fieldname) or ():
-			if isinstance(child, dict):
-				_strip_secret_fields(df.options, child)
-	return record
+	"""``record`` (a document or a row) without its secret fields, child rows included;
+	a private child table (User Social Login) is dropped whole."""
+	return strip_secret_fields(doctype, record, hidden=_is_private_doctype, wide=True)
 
 
 def _secret_column(column: dict) -> bool:
 	name = column.get("fieldname") or ""
 	fieldtype = column.get("fieldtype") or "Data"
-	return bool(_SECRET_NAME.search(name)) and fieldtype in _TEXT_FIELDTYPES
+	return bool(SECRET_NAME.search(name)) and fieldtype in TEXT_FIELDTYPES
 
 
 def _json_arg(name: str, value):

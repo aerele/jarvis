@@ -125,6 +125,32 @@ class VoucherBuildCase(FrappeTestCase):
 		row.db_insert()
 		return ("Journal Entry", voucher_no)
 
+	def untyped_row(self, voucher_no, amount, against_type, against_no, voucher_type="Journal Entry"):
+		"""A hand-inserted Receivable row of `voucher_no` with an empty against type and a set (or empty) against no."""
+		fx = self.fx
+		frappe.get_doc(
+			{
+				"doctype": "Payment Ledger Entry",
+				"name": frappe.generate_hash(length=12),
+				"company": self.company,
+				"posting_date": fx.today,
+				"account_type": "Receivable",
+				"account": fx.receivable,
+				"account_currency": "INR",
+				"party_type": "Customer",
+				"party": fx.customer,
+				"voucher_type": voucher_type,
+				"voucher_no": voucher_no,
+				"against_voucher_type": against_type,
+				"against_voucher_no": against_no,
+				"amount": amount,
+				"amount_in_account_currency": amount,
+				"due_date": fx.today,
+				"delinked": 0,
+			}
+		).db_insert()
+		return (voucher_type, voucher_no)
+
 	def insert_open_item(self, voucher_type, voucher_no, return_against, build_version=BUILD):
 		"""A bare Open Item row, as the writer would leave it: only the keys the closure reads matter."""
 		now = frappe.utils.now()
@@ -374,6 +400,34 @@ class TestBuildInvoices(VoucherBuildCase):
 
 
 class TestBuildOthers(VoucherBuildCase):
+	def test_row_without_an_against_type_counts_on_its_writer(self) -> None:
+		"""F4: a row with a NULL or '' against type and a set no has no target; the build keeps it on its writer.
+
+		It gives the rows of a row with no against no at all, and no key `(None, no)` reaches a `sorted`.
+		"""
+		for against_type in (None, ""):
+			with self.subTest(against_type=against_type):
+				plain = self.untyped_row(self.fx._next_name("PLAIN"), D(40), None, None)
+				odd = self.untyped_row(
+					self.fx._next_name("ODD"), D(40), against_type, self.fx._next_name("NOWHERE")
+				)
+				result = self.build(keys=[plain, odd])
+				self.assertEqual(sorted(result.voucher_keys), sorted([plain, odd]))
+				opens = {
+					key: sum(
+						r["open_company"] for r in result.items if (r["voucher_type"], r["voucher_no"]) == key
+					)
+					for key in (plain, odd)
+				}
+				self.assertEqual(opens, {plain: D(40), odd: D(40)})
+
+	def test_keys_without_a_type_do_not_break_the_build(self) -> None:
+		"""F4: `build` and `closure` drop a key with no type or no no, and do not sort it against a `(str, str)` key."""
+		journal = self.untyped_row(self.fx._next_name("KEEP"), D(10), None, None)
+		keys = [(None, "X-1"), ("", "X-2"), ("Journal Entry", ""), ("Journal Entry", None), journal]
+		self.assertEqual(voucher_build.closure(self.company, BUILD, keys).batch, [journal])
+		self.assertEqual(self.build(keys=keys).voucher_keys, (journal,))
+
 	def test_unallocated_payment_adjustment(self) -> None:
 		"""BN-1: an unallocated payment is one negative adjustment on the side."""
 		payment = self.fx.payment_entry(amount=D(30), side="Payable")

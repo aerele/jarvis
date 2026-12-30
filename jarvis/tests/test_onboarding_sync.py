@@ -2371,3 +2371,29 @@ class TestCredentialChangeBustsTheTokenCache(FrappeTestCase):
 
 		reset_onboarding()
 		self.assertIsNone(self._cached())
+
+
+class TestAdminAuthErrorCopy(FrappeTestCase):
+	"""A bench the admin service does not recognise is an operator problem. The
+	customer-facing page must not tell the customer to check "the bench's admin
+	credentials"; the detail goes to the Error Log instead."""
+
+	def _raise(self, detail):
+		from jarvis.admin_client import AdminAuthError
+
+		with patch("jarvis.onboarding.frappe.log_error") as log:
+			with self.assertRaises(frappe.ValidationError) as ctx:
+				onboarding._throw_admin_error(AdminAuthError(detail))
+		return str(ctx.exception), log
+
+	def test_customer_sees_an_actionable_sentence_without_operator_wording(self):
+		message, _log = self._raise("401 bad key abc123")
+		self.assertEqual(message, onboarding._ADMIN_AUTH_CUSTOMER_MESSAGE)
+		self.assertNotIn("bench", message.lower())
+		self.assertNotIn("credentials", message.lower())
+		self.assertNotIn("abc123", message, "the raw admin detail must not reach the customer")
+
+	def test_the_operator_detail_is_logged(self):
+		_message, log = self._raise("401 bad key abc123")
+		log.assert_called_once()
+		self.assertIn("abc123", log.call_args.kwargs["message"])

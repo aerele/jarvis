@@ -233,6 +233,11 @@ class TestMonthBookSite(TestCase):
 				if doctype == "Sales Invoice" and has_lending:
 					# Lending installs value_date with search_index enabled.
 					expected.add(("value_date", False, ("value_date",)))
+				if doctype == "Purchase Invoice":
+					# ERPNext indexes it from frappe/erpnext#71529 (Dec 2026); older ERPNext does not.
+					reference = frappe.get_meta(doctype).get_field("inter_company_invoice_reference")
+					if reference and reference.search_index:
+						expected.add((reference.fieldname, False, (reference.fieldname,)))
 				if doctype == "Payment Ledger Entry":
 					for column in ("voucher_no", "against_voucher_no"):
 						type_column = column.removesuffix("_no") + "_type"

@@ -1,11 +1,91 @@
 import json
+from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 import frappe
 from frappe.utils import add_months, get_first_day, get_last_day, nowdate
 
+from jarvis.exceptions import PermissionDeniedError
 from jarvis.payment_calendar import scope
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
+
+
+class TestBankAccountValidation(TestCase):
+	def setUp(self):
+		self.account = frappe._dict(
+			name="Bank", company="Company", is_group=0, disabled=0, account_type="Bank"
+		)
+		self.get_value = Mock(return_value=self.account)
+		self.enterContext(patch_local("db", SimpleNamespace(get_value=self.get_value)))
+		self.enterContext(patch.object(scope, "require_company"))
+		self.enterContext(patch.object(scope, "assert_ledger_readable"))
+		self.in_scope = self.enterContext(patch.object(scope, "assert_gl_balance_in_scope"))
+		self.can_read = self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+
+	def test_invalid_ledger_accounts_are_refused(self):
+		for field, value in (
+			("disabled", 1),
+			("is_group", 1),
+			("account_type", "Receivable"),
+			("company", "Other"),
+		):
+			self.get_value.return_value = frappe._dict({**self.account, field: value})
+			with (
+				self.subTest(field=field),
+				self.assertRaisesRegex(frappe.ValidationError, "enabled bank or cash"),
+			):
+				scope.validate_bank_accounts("Company", ["Bank"])
+
+	def test_unreadable_account_raises_permission_error_before_reading_the_row(self):
+		self.can_read.return_value = False
+		with self.assertRaisesRegex(frappe.PermissionError, "selected account is unavailable"):
+			scope.validate_bank_accounts("Company", ["Bank"])
+		self.can_read.assert_called_once_with("Account", "read", doc="Bank")
+		self.get_value.assert_not_called()
+
+	def test_ledger_scope_refusal_propagates_before_the_account_permission_check(self):
+		self.in_scope.side_effect = PermissionDeniedError("GL dimension is restricted")
+		with self.assertRaises(PermissionDeniedError):
+			scope.validate_bank_accounts("Company", ["Bank"])
+		self.in_scope.assert_called_once_with("Bank", None)
+		self.can_read.assert_not_called()
+		self.get_value.assert_not_called()
+
+	def test_legacy_preference_scope_reports_a_clear_permission_error_for_ledger_refusal(self):
+		self.get_value.return_value = "Company"
+		self.in_scope.side_effect = PermissionDeniedError("GL dimension is restricted")
+		with self.assertRaisesRegex(frappe.PermissionError, "Selected bank balances are outside"):
+			scope.normalize_scope("Company", ["Bank"])
+
+	def test_scope_refuses_malformed_account_json(self):
+		with self.assertRaisesRegex(frappe.ValidationError, "Select bank or cash accounts"):
+			scope.normalize_scope("Company", "[")
+		self.get_value.assert_not_called()
+
+	def test_scope_treats_null_accounts_as_an_empty_selection(self):
+		self.get_value.return_value = "Company"
+		with (
+			patch_local("session", SimpleNamespace(user="calendar-user@example.test")),
+			patch.object(scope, "nowdate", return_value="2026-03-01"),
+		):
+			for value in (None, "null"):
+				with self.subTest(value=value):
+					self.assertEqual(scope.normalize_scope("Company", value)["accounts"], [])
+		self.in_scope.assert_not_called()
+		self.can_read.assert_not_called()
+
+	def test_the_account_cap_is_one_constant(self):
+		self.assertEqual(scope.MAX_BANK_ACCOUNTS, 50)
+		names = ["Bank"] * 3
+		with patch.object(scope, "MAX_BANK_ACCOUNTS", 2), self.assertRaises(frappe.ValidationError):
+			scope.validate_bank_accounts("Company", names)
+		self.in_scope.assert_not_called()
+		self.assertEqual(scope.validate_bank_accounts("Company", names), ["Bank"])
+
+	def test_case_variants_return_one_canonical_name(self):
+		self.assertEqual(scope.validate_bank_accounts("Company", ["BANK", "Bank"]), ["Bank"])
 
 
 class TestPaymentCalendarScope(TestCase):

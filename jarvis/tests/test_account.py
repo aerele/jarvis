@@ -1384,6 +1384,27 @@ class TestEstablishedWorkspaceStaysInAppMidApply(FrappeTestCase):
 		self.assertFalse(out["ready"])
 		self.assertEqual(out["reason"], "llm_apply_stuck")
 
+	def test_stuck_apply_names_why_it_stopped_without_the_status_text(self):
+		"""A stuck apply whose last status says the account service was unreachable
+		carries the closed token ``unreachable``. The status text itself (it ends
+		with the exception text) never reaches the reply: any user can read it."""
+		raw = account._settings_raw(account._GATE_STATE_FIELDS)
+		stale = frappe.utils.add_to_date(
+			frappe.utils.now_datetime(), seconds=-(account._APPLYING_SOFT_WINDOW_S + 60)
+		)
+		self._write(
+			{
+				"chat_was_ready_at": "2026-01-01 00:00:00",
+				"chat_ready_authority": account._authority_anchor(raw),
+				"last_sync_requested_at": frappe.utils.get_datetime_str(stale),
+				"last_sync_status": "failed: admin unreachable: boom",
+			}
+		)
+		out = account.is_ready_for_chat()
+		self.assertEqual(out["reason"], "llm_apply_stuck")
+		self.assertEqual(out["apply_state"], "unreachable")
+		self.assertNotIn("boom", str(out))
+
 	def test_established_tenant_with_no_apply_on_record_gates_to_setup(self):
 		"""(e) jarvis#825 guard: an established workspace (durable marker set, anchor
 		still matches) but whose last_sync_requested_at is ABSENT has no apply to be

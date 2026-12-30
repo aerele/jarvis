@@ -13,6 +13,7 @@ from jarvis.exceptions import (
 )
 from jarvis.tools import _prepared_reports
 from jarvis.tools._report_scope import attach_scope, resolve_scope
+from jarvis.whatsapp.assistant import privacy
 
 
 def run_report(report_name: str, filters: dict | str | None = None) -> dict:
@@ -32,6 +33,7 @@ def run_report(report_name: str, filters: dict | str | None = None) -> dict:
 	return _run_report(report_name, filters)
 
 
+@privacy.for_report
 def _run_report(
 	report_name: str,
 	filters: dict | str | None = None,

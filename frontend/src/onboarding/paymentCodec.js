@@ -35,6 +35,11 @@ import { CODES } from "./paymentCodes.js";
 export const CLIENT_OFFLINE = "CLIENT_OFFLINE";
 /** An answer we could not read a code out of. Honestly unknown - never a decline. */
 export const CLIENT_UNREADABLE = "CLIENT_UNREADABLE";
+/**
+ * The browser's login lapsed (401/403 with no session cookie and no coded answer).
+ * Says nothing about the payment: the call never reached the contract.
+ */
+export const CLIENT_SESSION_EXPIRED = CODES.CLIENT_SESSION_EXPIRED;
 
 // The one exception class stable all the way back to the v2 fork: every admin
 // throws frappe.DuplicateEntryError for a duplicate signup, and its 409 rides
@@ -79,7 +84,7 @@ function verdict(over) {
 }
 
 /**
- * @param {{status?: number, body?: object|null, networkError?: boolean}} res
+ * @param {{status?: number, body?: object|null, networkError?: boolean, sessionExpired?: boolean}} res
  */
 export function decode(res) {
 	res = res || {};
@@ -88,9 +93,16 @@ export function decode(res) {
 	if (res.networkError || status === 0) {
 		return verdict({
 			code: CLIENT_OFFLINE,
-			message: "We could not reach the payment service.",
+			message:
+				"We could not reach the payment service. Check your internet connection, then try again.",
 			httpStatus: status,
 		});
+	}
+
+	// The transport saw a 401/403 on a lapsed session, with no coded answer. Re-polling
+	// would fail identically, so say so instead of showing the unreadable catch-all.
+	if (res.sessionExpired) {
+		return verdict({ code: CLIENT_SESSION_EXPIRED, httpStatus: status });
 	}
 
 	const body = res.body;

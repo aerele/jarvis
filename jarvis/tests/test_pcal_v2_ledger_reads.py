@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 from itertools import pairwise
+from sqlite3 import connect
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -9,12 +10,32 @@ import frappe
 
 from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.open_index import constants as c
-from jarvis.payment_calendar.open_index import ledger_reads, metrics
+from jarvis.payment_calendar.open_index import ledger_reads, metrics, voucher_build
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
 
 PLE_AGAINST_INDEX = "against_voucher_no_against_voucher_type_index"
 PLE_VOUCHER_INDEX = "voucher_no_voucher_type_index"
 BIG = "123456789012.123456789"  # 21 significant digits: a float cannot hold it
+
+
+REPORT_LINE_CASES = (
+	("Employee", "Receivable", "Employee", False),
+	("NullPartyType", "Receivable", None, False),
+	("EmptyPartyType", "Receivable", "", True),
+	("PayableEmployee", "Payable", "Employee", True),
+	("Customer", "Receivable", "Customer", True),
+	("NullAccountType", None, "Employee", True),
+)
+
+
+class ReportLinesCase(TestCase):
+	def test_report_lines_predicate(self):
+		db = connect(":memory:")
+		self.addCleanup(db.close)
+		db.execute("CREATE TABLE ple (name TEXT, account_type TEXT, party_type TEXT)")
+		db.executemany("INSERT INTO ple VALUES (?, ?, ?)", [row[:3] for row in REPORT_LINE_CASES])
+		rows = db.execute(f"SELECT name FROM ple WHERE {ledger_reads.REPORT_LINES}")
+		self.assertEqual({name for (name,) in rows}, {name for name, _, _, kept in REPORT_LINE_CASES if kept})
 
 
 class LedgerReadsCase(TestCase):
@@ -41,6 +62,62 @@ class LedgerReadsCase(TestCase):
 
 	def tearDown(self):
 		frappe.db.rollback()
+
+	def test_report_lines_apply_to_each_ledger_read(self):
+		fx = self.a
+		target = fx.prefix + "Target"
+		names = set()
+		expected = set()
+		parties = []
+		for suffix, side, party_type, kept in REPORT_LINE_CASES:
+			name = fx.prefix + suffix
+			names.add(name)
+			if kept:
+				expected.add(name)
+			parties.append((party_type, name))
+			fx.voucher_lines(
+				"Journal Entry",
+				name,
+				[
+					{
+						"suffix": suffix,
+						"amount": 10,
+						"account_type": side,
+						"party_type": party_type,
+						"party": name,
+						"against_voucher_type": "Sales Invoice",
+						"against_voucher_no": target,
+					}
+				],
+			)
+
+		company = fx.company
+		invoice_key = ("Sales Invoice", target)
+		keys = [("Journal Entry", name) for name in names]
+		with self.subTest(read="invoice"):
+			rows = ledger_reads.ple_for_invoices(company, "Receivable", [target]).get(target, [])
+			self.assertEqual({row.name for row in rows}, expected)
+		with self.subTest(read="voucher"):
+			self.assertEqual({name for _, name in ledger_reads.ple_for_vouchers(company, keys)}, expected)
+		with self.subTest(read="against"):
+			rows = ledger_reads.ple_for_vouchers(company, [invoice_key], by="against").get(invoice_key, [])
+			self.assertEqual({row.name for row in rows}, expected)
+		with self.subTest(read="presence"):
+			self.assertEqual({row[1] for row in ledger_reads.ple_keys_any_state(company, keys)}, expected)
+		with self.subTest(read="balances"):
+			self.assertEqual({row.party for row in ledger_reads.party_balances(company, parties)}, expected)
+
+		employee_key = ("Journal Entry", fx.prefix + "Employee")
+		writer = frappe._dict(
+			voucher_type="Payment Entry",
+			voucher_no=fx.prefix + "Writer",
+			against_voucher_type=employee_key[0],
+			against_voucher_no=employee_key[1],
+		)
+		self.assertEqual(
+			voucher_build._targets_without_rows(company, {("Payment Entry", writer.voucher_no): [writer]}),
+			{employee_key},
+		)
 
 	def plant_foreign_ple(self, suffix="Foreign", **extra):
 		"""A ledger row of company B that points at company A's invoice and party."""
@@ -465,9 +542,9 @@ class LedgerReadsCase(TestCase):
 		with patch.object(
 			frappe.db,
 			"has_index",
-			lambda table, index: ()
-			if (table, index) == ("tabPurchase Invoice", "return_against")
-			else real(table, index),
+			lambda table, index: (
+				() if (table, index) == ("tabPurchase Invoice", "return_against") else real(table, index)
+			),
 		):
 			found = ledger_reads.returns_against(
 				self.a.company, "Purchase Invoice", [self.inv_a], by="original"

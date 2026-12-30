@@ -104,7 +104,8 @@
 										v-if="supportErr"
 										class="mt-3"
 										type="error"
-										:message="`We couldn't file that for you (${supportErr}). Please email ${SUPPORT_EMAIL} and include the details above.`"
+										title="Your help request was not filed"
+										:message="`${supportErr} You can also email ${SUPPORT_EMAIL} with the details above.`"
 									/>
 								</div>
 								<div
@@ -3739,7 +3740,7 @@ async function loadPlans() {
 // a failed load, and the intro-tour prefetch.
 function loadPlansSafe() {
 	loadPlans().catch((e) => {
-		state.plansErr = errMsg(e);
+		state.plansErr = errMsg(e, "Could not load the plans.");
 	});
 }
 // Feature list parsing matches desk's renderPlan card body verbatim.
@@ -5004,7 +5005,7 @@ async function sendSupport() {
 	} catch (e) {
 		// Filing failed. Fall back to the address, visibly, so the customer is never
 		// left with a dead button again - which was the whole point of this change.
-		supportErr.value = errMsg(e);
+		supportErr.value = errMsg(e, "Could not file your help request.");
 	} finally {
 		supportBusy.value = false;
 	}
@@ -5449,6 +5450,49 @@ async function startReconnect() {
 // Small awaitable delay used by the controller's bounded readiness/resume loops.
 function _sleep(ms) {
 	return new Promise((r) => setTimeout(r, ms));
+}
+
+// Track active readiness-wait sleepers so unmount cancels any pending timer and
+// visibilitychange listener cleanly.
+const _activeWaitCleanups = new Set();
+function _sleepUntilVisible(ms) {
+	return new Promise((resolve) => {
+		let settled = false;
+		let timer = null;
+		const finish = () => {
+			if (settled) return;
+			settled = true;
+			if (timer) clearTimeout(timer);
+			if (typeof document !== "undefined") {
+				document.removeEventListener("visibilitychange", onVisibility);
+			}
+			_activeWaitCleanups.delete(finish);
+			resolve();
+		};
+		const onVisibility = () => {
+			if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+				finish();
+			}
+		};
+		_activeWaitCleanups.add(finish);
+		timer = setTimeout(finish, ms);
+		if (typeof document !== "undefined") {
+			document.addEventListener("visibilitychange", onVisibility);
+		}
+	});
+}
+
+// Wait at most `intervalMs` (or until `deadlineAt` if earlier). If a user switches
+// back to the tab BEFORE `intervalMs` elapsed, keep waiting the remainder so rapid
+// tab switches cannot burn through attempt counts prematurely; once past the target
+// (e.g. after background timer throttling), return on the first wakeup.
+async function _waitPoll(intervalMs, deadlineAt) {
+	const targetAt = Math.min(Date.now() + intervalMs, deadlineAt);
+	while (!preflightDisposed.value) {
+		const remaining = targetAt - Date.now();
+		if (remaining <= 0) return;
+		await _sleepUntilVisible(remaining);
+	}
 }
 
 const poolRef = ref(null);
@@ -6025,7 +6069,12 @@ function noteReadiness(o) {
 
 const CHAT_READY_ATTEMPTS = 40;
 const CHAT_READY_INTERVAL_MS = 3000;
-async function waitForChatReadiness() {
+async function _pollReadinessWait({
+	attempts,
+	intervalMs,
+	forgetMemo = false,
+	sleepAfterLast = true,
+}) {
 	// What this run actually observed, so the exhaustion message below can say
 	// exactly that and nothing more (jarvis#708) - see readinessWaitExhaustedMessage.
 	let sawVerdict = false;
@@ -6047,8 +6096,14 @@ async function waitForChatReadiness() {
 	// A new wait starts from "nothing observed yet", so a stale phase from an
 	// earlier attempt is never the first thing this one renders.
 	readinessSeen.value = null;
-	for (let i = 0; i < CHAT_READY_ATTEMPTS; i++) {
-		if (navigated.value) return;
+	// Anchor the ceiling to wall-clock time (matching llmOperation.js's deadlineMs)
+	// so browser background-tab timer throttling cannot stretch a ~2 min wait into
+	// 20+ minutes. If a sleep wakes past the deadline, run at most one final check
+	// (so a workspace that finished while backgrounded still navigates) and exit
+	// immediately if still not ready.
+	const deadlineAt = Date.now() + attempts * intervalMs;
+	for (let i = 0; i < attempts; i++) {
+		if (navigated.value || preflightDisposed.value) return;
 		// No pre-tick "blocked" guard: a blocked verdict is set by noteReadiness only
 		// alongside stage.stop, and this loop already returns on stage.stop in the same
 		// tick that observes it (below), so it can never sleep and re-enter here blocked.
@@ -6056,15 +6111,15 @@ async function waitForChatReadiness() {
 		// wait is about the configuration they just left behind, so its ceiling must not
 		// fire and pull them back out of the form.
 		if (!state.finishing) return;
-		// The memoized verdict is what the router guard will read moments from now, so
-		// it has to be dropped before each probe or this loop polls a cached answer.
-		forgetReady();
+		const pastDeadline = i > 0 && Date.now() >= deadlineAt;
+		if (forgetMemo) forgetReady();
 		let r = null;
 		try {
 			r = await isReadyForChat();
 		} catch (e) {
 			// A readiness call that throws is not a verdict. Keep waiting.
 		}
+		if (preflightDisposed.value || navigated.value || !state.finishing) return;
 		if (r) {
 			sawVerdict = true;
 			if (r.detail) lastDetail = r.detail;
@@ -6073,7 +6128,7 @@ async function waitForChatReadiness() {
 			navigateToChat();
 			return;
 		}
-		// Render what THIS poll saw. Previously every one of these 40 answers was
+		// Render what THIS poll saw. Previously every one of these answers was
 		// discarded except the last detail, so the screen showed one fixed
 		// sentence for two minutes and a customer could not tell a workspace
 		// being built from one that was stuck.
@@ -6090,8 +6145,12 @@ async function waitForChatReadiness() {
 		// its own. `stage.stop` is exactly this set, so it replaces the older
 		// connectPhase/editable pair without altering their behaviour.
 		if (stage.stop) return;
-		await _sleep(CHAT_READY_INTERVAL_MS);
+		if (pastDeadline || Date.now() >= deadlineAt) break;
+		if (sleepAfterLast || i < attempts - 1) {
+			await _waitPoll(intervalMs, deadlineAt);
+		}
 	}
+	if (preflightDisposed.value || navigated.value || !state.finishing) return;
 	state.finishing = true;
 	state.connectPhase = "retry";
 	// jarvis#709: built from what this run OBSERVED, never from elapsed time.
@@ -6109,6 +6168,15 @@ async function waitForChatReadiness() {
 	// unable to answer (readiness_unconfirmed) - only Retry and support are honest.
 	connectModelChangeOffered.value = sawNamedSubject;
 	state.retryAfter = 0;
+}
+
+async function waitForChatReadiness() {
+	await _pollReadinessWait({
+		attempts: CHAT_READY_ATTEMPTS,
+		intervalMs: CHAT_READY_INTERVAL_MS,
+		forgetMemo: true,
+		sleepAfterLast: true,
+	});
 }
 
 // The terminal handler for a followed operation. READY → navigate once; every other
@@ -6318,56 +6386,12 @@ async function followLegacyReadiness(result) {
 	state.finishing = true;
 	state.connectPhase = "working";
 	state.finishSubtitle = "We'll take you to chat as soon as your setup is done.";
-	// What this run actually observed, so the exhaustion message below can say
-	// exactly that and nothing more (jarvis#708) - see readinessWaitExhaustedMessage.
-	let sawVerdict = false;
-	// See waitForChatReadiness for why the model-change offer is gated on a NAMED
-	// subject and not on sawVerdict (jarvis#727 review round).
-	let sawNamedSubject = false;
-	let lastDetail = "";
-	readinessSeen.value = null;
-	for (let i = 0; i < attempts; i++) {
-		if (navigated.value) return;
-		// No pre-tick "blocked" guard - see waitForChatReadiness: stage.stop below ends
-		// the wait in the same tick a blocked/stop verdict is observed.
-		// The jarvis#727 / slice-4b escape took the customer back to the editor - see
-		// waitForChatReadiness for why this wait must not outlive it.
-		if (!state.finishing) return;
-		let r = null;
-		try {
-			r = await isReadyForChat();
-		} catch (e) {
-			// transient: a readiness call that throws is not a verdict - keep polling
-		}
-		if (r) {
-			sawVerdict = true;
-			if (r.detail) lastDetail = r.detail;
-		}
-		if (r && r.ready) {
-			navigateToChat();
-			return;
-		}
-		// Same per-poll phase projection as waitForChatReadiness: this wait is just
-		// as long and was just as silent.
-		const stage = noteReadiness({
-			answered: !!r,
-			reason: r && r.reason,
-			detail: r && r.detail,
-		});
-		if (stage.kind !== PHASE_KIND.NONE) sawNamedSubject = true;
-		// See waitForChatReadiness: stage.stop is every verdict waiting cannot resolve
-		// (blocked stops, jarvis#757's editable, slice 4b's reconnect).
-		if (stage.stop) return;
-		if (i < attempts - 1) await _sleep(LEGACY_READY_INTERVAL_MS);
-	}
-	state.finishing = true;
-	state.connectPhase = "retry";
-	state.connectMessage = readinessWaitExhaustedMessage({ sawVerdict, detail: lastDetail });
-	state.connectTitle = connectHeadline("retry", { fromReadinessCeiling: true });
-	state.connectSupportOffered = true;
-	// Same ceiling, same rule as waitForChatReadiness (jarvis#727).
-	connectModelChangeOffered.value = sawNamedSubject;
-	state.retryAfter = 0;
+	await _pollReadinessWait({
+		attempts,
+		intervalMs: LEGACY_READY_INTERVAL_MS,
+		forgetMemo: false,
+		sleepAfterLast: false,
+	});
 }
 
 // A save that was REFUSED before any operation opened. A rate-limit carries a cooldown
@@ -6893,6 +6917,7 @@ onMounted(async () => {
 onUnmounted(() => {
 	if (opController) opController.abort();
 	stopRetryCountdown();
+	for (const finish of [..._activeWaitCleanups]) finish();
 });
 </script>
 

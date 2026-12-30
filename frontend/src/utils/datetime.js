@@ -11,6 +11,12 @@ export function timeAgo(d) {
 	return d ? dayjsLocal(String(d)).fromNow() : "";
 }
 
+// For a time that carries its own zone ("2026-12-28T07:59:00Z"). timeAgo would read
+// it on the site's clock: hours wrong on any site that is not on UTC.
+export function timeAgoUtc(d) {
+	return d ? dayjs(String(d)).fromNow() : "";
+}
+
 export function exactDate(d) {
 	return d ? dayjsLocal(String(d)).format("ddd, MMM D, YYYY h:mm A") : "";
 }

@@ -174,6 +174,11 @@ class TestRoutes(Base):
 		self.assertEqual(row.label, "Create macro")
 		self.assertEqual(row.actor_name, frappe.db.get_value("User", USER, "full_name"))
 
+	def test_a_token_reset_records_whose_tokens(self):
+		self.call(_path("jarvis.chat.user_settings_api.admin_reset_user_tokens"), form={"user": OTHER})
+		row = self.one()
+		self.assertEqual((row.actor, row.ref_doctype, row.ref_name), (USER, "User", OTHER))
+
 	def test_v1_prefix_path(self):
 		self.call(f"/api/v1/method/{CREATE_MACRO}")
 		self.assertEqual(self.one().method, CREATE_MACRO)
@@ -562,11 +567,9 @@ class TestReadsAndExports(Base):
 		keys = [
 			"jarvis.chat.dashboards_api.run_dashboard_source",
 			"jarvis.chat.dashboards_api.preview_dashboard_source",
-			"jarvis.payment_calendar.api.request_snapshot",
-			"jarvis.payment_calendar.api.request_account_balances",
-			"jarvis.payment_calendar.api.get_day_detail",
-			"jarvis.payment_calendar.api.get_bucket_detail",
-			"jarvis.payment_calendar.api.get_upcoming",
+			"jarvis.payment_calendar.api_v2.get_calendar",
+			"jarvis.payment_calendar.api_v2.get_list",
+			"jarvis.payment_calendar.api_v2.get_overview",
 		]
 		for key in keys:
 			self.call(_path(key))
@@ -605,8 +608,7 @@ class TestReadsAndExports(Base):
 			"jarvis.chat.actions_api.get_doctype_form_meta",
 			"jarvis.chat.docmeta_api.get_docmeta",
 			"jarvis.chat.user_settings_api.get_my_settings",
-			"jarvis.payment_calendar.api.get_preferences",
-			"jarvis.payment_calendar.api.get_snapshot_status",
+			"jarvis.payment_calendar.api_v2.get_preferences",
 		):
 			self.call(_path(key))
 		self.assertEqual(self.rows(), [])
@@ -960,7 +962,7 @@ def _read_keys(n):
 	return [k for k, v in activity_actions.CLASSIFICATION.items() if v[0] == "LOGGED" and v[2] == "read"][:n]
 
 
-READ = "jarvis.payment_calendar.api.get_upcoming"  # LOGGED read, no id
+READ = "jarvis.payment_calendar.api_v2.get_calendar"  # LOGGED read, no id
 DELETE_PAGE = "jarvis.chat.wiki.delete_wiki_page"  # LOGGED action, no id
 
 

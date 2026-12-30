@@ -1,8 +1,11 @@
 """Reads and window helpers of the full rebuild (design 4.2; plan T11, T12): no writes, no locks.
 
 Used by `rebuild` (phases 1 and 2) and `rebuild_flip` (the window recompute of BN-31), so the two never import
-each other's private names. The K-44 terms rule (BN-21) lives here once: the lag histogram and the outlier terms
-read the same invoices by the same rule.
+each other's private names. The K-44 terms rule (BN-21) is written in three forms that must stay in step:
+`_K44` with `_SCHEDULE_TERMS` and `_ZERO_TERMS` (raw SQL: the lag histogram and `outlier_rows`),
+`_terms_range_queries` (`frappe.qb`: the set-based phase 1b, `outlier_terms_range`) and `voucher_build.writes_ledger`
+(Python). A change to the rule goes into all three; `OutlierParityCase` (set-based against per-invoice rows) and the
+oracle tests fail when they differ.
 
 An empty side (no K-44 term) holds the window columns `EMPTY_SIDE` = (1, 0), a pair no real window has
 (lmin <= lmax); see `rebuild`.
@@ -10,9 +13,13 @@ An empty side (no K-44 term) holds the window columns `EMPTY_SIDE` = (1, 0), a p
 
 import hashlib
 from datetime import date
+from typing import NamedTuple
 
 import frappe
+from frappe.query_builder import CustomFunction
+from frappe.query_builder.functions import Coalesce, Max
 from frappe.utils import getdate
+from pypika.terms import Case, ExistsCriterion, ValueWrapper
 
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE, SIDES, VOUCHERS_PER_TXN
 from jarvis.payment_calendar.open_index.window import choose_window, is_outlier
@@ -44,6 +51,18 @@ _ZERO_TERMS = (
 	"AND {k44} AND (inv.is_return = 1 OR NOT EXISTS (SELECT 1 FROM `tabPayment Schedule` ps "
 	"WHERE ps.parent = inv.name AND ps.parenttype = %(doctype)s)) AND {scope} {tail}"
 )
+
+
+_DATEDIFF = CustomFunction("DATEDIFF", ["later", "earlier"])
+
+
+class OutlierTerm(NamedTuple):
+	"""One term of a K-44 invoice, as `_outlier_row` reads it."""
+
+	invoice: str
+	idx: int
+	due_date: date
+	posting_date: date
 
 
 # -- reads ------------------------------------------------------------------------
@@ -85,6 +104,102 @@ def outlier_rows(company: str, build_version: int, side: str, names: list, windo
 			if is_outlier((getdate(term.due_date) - getdate(term.posting_date)).days, lmin, lmax):
 				rows.append(_outlier_row(company, build_version, side, term))
 	return rows
+
+
+def invoice_upper_bound(company: str, doctype: str, after: str, n: int) -> str | None:
+	"""The name of the `n`-th submitted invoice of the company after `after`, by primary key.
+
+	Fewer than `n` left: the last one. None: no invoice is left after `after`. The range `(after, upper]` holds
+	the same invoices as the next `n` rows of `invoice_page` (the cursor of phase 1b moves to `upper`).
+	"""
+	inv = frappe.qb.DocType(doctype)
+	page = (
+		frappe.qb.from_(inv)
+		.select(inv.name)
+		.where((inv.company == company) & (inv.docstatus == 1) & (inv.name > after))
+		.orderby(inv.name)
+		.limit(n)
+	).as_("page")
+	return frappe.qb.from_(page).select(Max(page.name)).run()[0][0]
+
+
+def outlier_terms_range(company: str, side: str, window, after: str, upper: str) -> list[OutlierTerm]:
+	"""The terms outside `window` of the K-44 invoices in `(after, upper]`, in one pass (Design 10).
+
+	The same rule as `outlier_rows` (`_SCHEDULE_TERMS`, `_ZERO_TERMS`, BN-21), with the window test in SQL.
+	"""
+	return [
+		OutlierTerm(*row)
+		for query in _terms_range_queries(company, INVOICE_DOCTYPE[side], window, after, upper)
+		for row in query.run()
+	]
+
+
+def _terms_range_queries(company: str, doctype: str, window, after: str, upper: str) -> tuple:
+	"""The schedule terms and the zero terms of a range, each as a `frappe.qb` query (see `_SCHEDULE_TERMS`).
+
+	A schedule row with no due date is no term: its lag is NULL, so the window test drops it (same as
+	`ps.due_date IS NOT NULL` in `_SCHEDULE_TERMS`).
+	"""
+	lmin, lmax = window
+	inv = frappe.qb.DocType(doctype)
+	ps = frappe.qb.DocType("Payment Schedule")
+	rounded = (Coalesce(inv.rounding_adjustment, 0) != 0) & (Coalesce(inv.rounded_total, 0) != 0)
+	total = Case().when(rounded, inv.rounded_total).else_(inv.grand_total)
+	internal = (Coalesce(inv[_INTERNAL_FLAG[doctype]], 0) != 0) & (
+		Coalesce(inv.represents_company, "") == company
+	)
+	scope = (
+		(inv.company == company)
+		& (inv.docstatus == 1)
+		& (Coalesce(total, 0) != 0)  # K-44 (design 2.4): the invoice writes ledger rows
+		& ~internal
+		& (inv.name > after)
+		& (inv.name <= upper)
+	)
+
+	def outside(lag):
+		return (lag < lmin) | (lag > lmax)
+
+	due_term_0 = (
+		Case().when(inv.is_return == 1, inv.posting_date).else_(Coalesce(inv.due_date, inv.posting_date))
+	)
+	# The range on `ps.parent` holds the same rows as `ps.parent = inv.name` and keeps the planner from
+	# materializing the whole Payment Schedule table for every unit (EXPLAIN on the playground).
+	schedule_row = (
+		frappe.qb.from_(ps)
+		.select(1)
+		.where(
+			(ps.parent == inv.name) & (ps.parenttype == doctype) & (ps.parent > after) & (ps.parent <= upper)
+		)
+	)
+	schedule = (
+		frappe.qb.from_(inv)
+		.join(ps)
+		.on((ps.parent == inv.name) & (ps.parenttype == doctype))
+		.select(inv.name, ps.idx, ps.due_date, inv.posting_date)
+		.where(scope & (inv.is_return == 0) & outside(_DATEDIFF(ps.due_date, inv.posting_date)))
+	)
+	zero = (
+		frappe.qb.from_(inv)
+		.select(inv.name, ValueWrapper(0), due_term_0, inv.posting_date)
+		.where(
+			scope
+			& ((inv.is_return == 1) | ExistsCriterion(schedule_row).negate())
+			& outside(_DATEDIFF(due_term_0, inv.posting_date))
+		)
+	)
+	return schedule, zero
+
+
+def outlier_rows_range(
+	company: str, build_version: int, side: str, window, after: str, upper: str
+) -> list[dict]:
+	"""The Outlier Term rows of `outlier_terms_range`, built by the same `_outlier_row` as the page path."""
+	return [
+		_outlier_row(company, build_version, side, term)
+		for term in outlier_terms_range(company, side, window, after, upper)
+	]
 
 
 def _outlier_row(company: str, build_version: int, side: str, term) -> dict:

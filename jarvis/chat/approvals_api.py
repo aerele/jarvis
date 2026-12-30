@@ -23,6 +23,7 @@ from jarvis.chat import approval_reviewers, filebox_skills
 from jarvis.chat.collaboration import is_collaborative
 from jarvis.chat.safe_text import LEAD_IN_CAP, decision_value, safe_line
 from jarvis.jarvis.doctype.jarvis_approval_request import jarvis_approval_request as _ar
+from jarvis.notifications import trigger as notices
 from jarvis.permissions import (
 	JARVIS_ADMIN_ROLES,
 	message_origin,
@@ -160,15 +161,16 @@ def _parse_options(raw: str | None) -> list[str]:
 			return []
 
 
-def _may_act_on(conversation: str | None) -> bool:
-	# SM, or the owner of the linked conversation.
+def _may_act_on(conversation: str | None, user: str | None = None) -> bool:
+	# SM, or the owner of the linked conversation. ``user`` defaults to the session user.
+	user = user or frappe.session.user
 	if is_collaborative(conversation):
 		return False
-	if "System Manager" in frappe.get_roles():
+	if "System Manager" in frappe.get_roles(user):
 		return True
 	if not conversation:
 		return False
-	return frappe.db.get_value("Jarvis Conversation", conversation, "owner") == frappe.session.user
+	return frappe.db.get_value("Jarvis Conversation", conversation, "owner") == user
 
 
 def _require_cycle_count_plan_read(doc) -> None:
@@ -234,7 +236,7 @@ def list_approvals(status: str = "Pending", limit: int = 50) -> list[dict]:
 	cannot consume an otherwise visible page.
 	"""
 	if status not in ("Pending", "Approved", "Rejected", "Answered", "Dismissed", "Decided", "All"):
-		frappe.throw("Invalid status filter")
+		frappe.throw("That status filter is not accepted. Pick a status from the list.")
 	a = frappe.qb.DocType(APPROVAL)
 	query = frappe.qb.from_(a).select(
 		a.name,
@@ -354,7 +356,7 @@ def _load_filters(filters, allowed: set) -> dict:
 	out: dict = {}
 	for k, v in raw.items():
 		if k not in allowed:
-			frappe.throw(f"Unknown filter: {k}")
+			frappe.throw(f"This page does not accept the filter {k}. Remove it, then try again.")
 		if v in (None, ""):
 			continue
 		out[k] = v
@@ -435,7 +437,7 @@ def list_approvals_page(
 	base.append(_approval_visibility(a, me, legacy_access))
 	status = f.get("status") or "Pending"
 	if status not in _APPROVAL_STATUSES:
-		frappe.throw("Invalid status filter")
+		frappe.throw("That status filter is not accepted. Pick a status from the list.")
 	if status == "Decided":
 		base.append(a.status.isin(("Approved", "Rejected")))
 	elif status != "All":
@@ -539,6 +541,9 @@ def list_approvals_page(
 	return out
 
 
+_WHATSAPP_WAITS_DAYS = 6
+
+
 def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict]:
 	"""Conversations OWNED by ``me`` whose ball is in the user's court:
 	the last message is an assistant turn that ENDED cleanly (not
@@ -563,6 +568,23 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 		if _ar.sheet_ready()
 		else ""
 	)
+	# A WhatsApp request without a draft always waits for its owner, who may not have the
+	# chat open: also when the reply asks nothing or the turn failed. Bounded below the 7
+	# days after which a decided draft is purged, or every old request would come back.
+	from jarvis.whatsapp.assistant.chat import flag_ready
+
+	assistant_waits = (
+		"""(c.whatsapp_assistant = 1 AND m.creation > %(wa_since)s AND NOT EXISTS (SELECT 1 FROM `tabJarvis Pending Action` wp
+		                WHERE wp.conversation = c.name AND wp.kind = 'whatsapp_draft'
+		                AND wp.status IN ('Pending', 'Executing', 'Executed', 'Discarded'))
+		    -- answered on WhatsApp: only a turn that failed still waits here
+		    AND (COALESCE(m.error, '') != '' OR NOT EXISTS (SELECT 1 FROM `tabJarvis WhatsApp Message` wm
+		                WHERE wm.reference_doctype = 'Jarvis Conversation' AND wm.reference_name = c.name
+		                AND wm.creation >= m.creation
+		                AND wm.status IN ('Queued', 'Sent', 'Delivered', 'Read'))))"""
+		if flag_ready()
+		else "0"
+	)
 	rows = frappe.db.sql(
 		"""SELECT c.name AS conversation, c.title, c.origin_page,
 		m.content, m.creation AS last_at
@@ -579,7 +601,9 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 		AND m.role = 'assistant'
 		AND m.streaming = 0
 		AND COALESCE(m.recovering, 0) = 0
-		AND COALESCE(m.error, '') = ''
+		AND ("""
+		+ assistant_waits
+		+ """ OR (COALESCE(m.error, '') = ''
 		-- a structured jarvis-ask fence always qualifies (a deliberate agent
 		-- question). A bare "?" only qualifies with real work depth — a tool
 		-- call or a genuine back-and-forth (>=2 user turns) — otherwise every
@@ -595,7 +619,7 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 		                WHERE um.conversation = c.name AND um.role = 'user') >= 2
 		        )
 		    )
-		)
+		)))
 		AND NOT EXISTS (SELECT 1 FROM `tabJarvis Approval Request` ar
 		                WHERE ar.conversation = c.name
 		                AND ar.status = 'Pending' AND ar.source = 'Chat')
@@ -604,7 +628,12 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 		+ """
 		ORDER BY m.creation DESC
 		LIMIT 10""",
-		{"me": me, "fence": "%```jarvis-ask%", "qmark": "%?%"},
+		{
+			"me": me,
+			"fence": "%```jarvis-ask%",
+			"qmark": "%?%",
+			"wa_since": frappe.utils.add_days(frappe.utils.now_datetime(), -_WHATSAPP_WAITS_DAYS),
+		},
 		as_dict=True,
 	)
 	return [
@@ -612,7 +641,7 @@ def _awaiting_reply(me: str, parked: dict[str, dict] | None = None) -> list[dict
 			"conversation": r.conversation,
 			"title": r.title or "",
 			"origin_page": r.origin_page or "",
-			"question_excerpt": question_excerpt(r.content),
+			"question_excerpt": question_excerpt(r.content) or "Open the chat to continue.",
 			"last_at": str(r.last_at or ""),
 		}
 		for r in rows
@@ -792,7 +821,10 @@ def get_approval(name: str) -> dict:
 			)
 		)
 	):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You do not have access to this approval. Ask your workspace admin for access.",
+			frappe.PermissionError,
+		)
 	count_entry = 0
 	if doc.agent == "cycle-count-planner-operator" and doc.status == "Approved":
 		from jarvis.chat.cycle_count_entry import can_record_count_plan
@@ -867,6 +899,7 @@ def pending_count() -> int:
 		_ar_pending_count()
 		+ _held_pending_count(me, "System Manager" in frappe.get_roles())
 		+ _chat_pending_count(me)
+		+ _whatsapp_pending_count(me)
 	)
 
 
@@ -1000,7 +1033,9 @@ def decide(name: str, decision: str, approve: int = 1) -> dict:
 	elif approval_reviewers.is_chat(doc):
 		approval_reviewers.check(doc)
 	elif not _may_act_on(doc.conversation):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You cannot decide this approval. Ask your workspace admin for access.", frappe.PermissionError
+		)
 	_refuse_if_linked(doc)
 	if doc.status != "Pending":
 		frappe.throw(f"Approval {name} is already {doc.status}")
@@ -1194,7 +1229,7 @@ def _refusal_text(res: dict) -> str:
 	# send_message refuses with a sentence or a bare code (usage_limit, site_is_copy...)
 	reason = str(res.get("message") or res.get("reason") or "")
 	if not reason or " " not in reason:
-		return "The chat cannot accept the decision right now. Try again later."
+		return "The chat cannot accept the decision right now. Wait a minute, then try again."
 	return reason
 
 
@@ -1304,7 +1339,7 @@ def continue_approval_chat(name: str) -> dict:
 	# No row lock here: the send locks the conversation first and this row last (claim).
 	doc = frappe.get_doc(APPROVAL, name)
 	if not approval_reviewers.is_chat(doc) or approval_reviewers.requester(doc) != frappe.session.user:
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw("Only the person who asked for this approval can continue it.", frappe.PermissionError)
 	require_legacy_conversation(doc.conversation)
 	if not approval_reviewers.resume_tracked():
 		frappe.throw("Sending a decision to the chat needs a site migration.")
@@ -1362,7 +1397,9 @@ def dismiss_approval(name: str) -> dict:
 	elif approval_reviewers.is_chat(doc):
 		approval_reviewers.check(doc, manage=True)
 	elif not _may_act_on(doc.conversation):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You cannot dismiss this approval. Ask your workspace admin for access.", frappe.PermissionError
+		)
 	_refuse_if_linked(doc)
 	if doc.status != "Pending":
 		frappe.throw(f"Approval {name} is already {doc.status}")
@@ -1382,6 +1419,7 @@ def dismiss_approval(name: str) -> dict:
 		frappe.throw(f"Approval {name} was decided concurrently")
 	doc.status = "Dismissed"
 	approval_reviewers.queue_settled(doc)
+	notices.approval_changed(name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before resuming agent
 	result = {"ok": True, "status": "Dismissed", "resumed": False}
 	if doc.get("routing"):
@@ -1411,7 +1449,9 @@ def restore_approval(name: str) -> dict:
 	elif approval_reviewers.is_chat(doc):
 		approval_reviewers.check(doc, manage=True)
 	elif not _may_act_on(doc.conversation):
-		frappe.throw("Not permitted", frappe.PermissionError)
+		frappe.throw(
+			"You cannot restore this approval. Ask your workspace admin for access.", frappe.PermissionError
+		)
 	_refuse_if_linked(doc)
 	if doc.get("routing"):
 		frappe.throw("A dismissed routing question was answered 'Skip this file': re-run the file instead.")
@@ -1430,6 +1470,7 @@ def restore_approval(name: str) -> dict:
 		frappe.throw(f"Approval {name} was changed concurrently")
 	doc.status = "Pending"
 	approval_reviewers.queue_settled(doc)
+	notices.approval_changed(name)
 	return {"ok": True, "status": "Pending"}
 
 
@@ -1506,7 +1547,11 @@ def _dropper_of(doc) -> str | None:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def list_wiki_write_proposals(
-	status: str = "Actionable", start: int = 0, page_length: int = 20, order: str = "newest"
+	status: str = "Actionable",
+	start: int = 0,
+	page_length: int = 20,
+	order: str = "newest",
+	name: str | None = None,
 ) -> dict:
 	"""Wiki-write proposals for the reviewer lane, newest first by default. Reviewer-gated:
 	these are org-wide wiki writes, visible to the reviewer set regardless of who
@@ -1518,10 +1563,11 @@ def list_wiki_write_proposals(
 	Pending (approve/reject) OR Approved-but-not-landed (retry). The explicit
 	``Pending``/``Approved``/``Rejected``/``All`` values scope to that status.
 	``order`` = ``newest`` (default) or ``oldest`` first (the board leads with the
-	notes that waited longest). Envelope ``{rows, total, has_more, start, page_length}``."""
+	notes that waited longest). ``name`` narrows to one proposal, for a link to a note
+	beyond the page the board loads. Envelope ``{rows, total, has_more, start, page_length}``."""
 	require_skill_reviewer()
 	if status not in ("Actionable", "Pending", "Approved", "Rejected", "All"):
-		frappe.throw("Invalid status filter")
+		frappe.throw("That status filter is not accepted. Pick a status from the list.")
 	if order not in ("newest", "oldest"):
 		frappe.throw("Invalid order")
 	start, pl = _clamp_page(start, page_length)
@@ -1535,6 +1581,8 @@ def list_wiki_write_proposals(
 		)
 	elif status != "All":
 		where &= a.status == status
+	if name:
+		where &= a.name == str(name)
 	total = frappe.qb.from_(a).select(Count("*")).where(where).run()[0][0]
 	rows = (
 		frappe.qb.from_(a)
@@ -1664,6 +1712,7 @@ def _land_and_record(name: str, doc, dropper: str | None) -> dict:
 			token,
 		),
 	)
+	notices.approval_changed(name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before settle
 	return {
 		"ok": True,
@@ -1777,6 +1826,7 @@ def reject_wiki_write(name: str) -> dict:
 		(name, me),
 	):
 		frappe.throw(f"Proposal {name} was decided concurrently")
+	notices.approval_changed(name)
 	return {"ok": True, "name": name, "status": "Rejected"}
 
 
@@ -1806,13 +1856,14 @@ def _held_refusal(reason_code: str, message: str, **extra) -> dict:
 # A chat card is on its conversation until then; the board lists it at once (decision 4).
 BOARD_BADGE_DELAY_S = 600
 CHAT = "chat"
+WHATSAPP = "whatsapp_draft"
 
 
 def _badge_cutoff():
 	return frappe.utils.add_to_date(frappe.utils.now_datetime(), seconds=-BOARD_BADGE_DELAY_S)
 
 
-def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
+def _safe_chat_badge_rows(me: str, *, before=None, after=None, strict: bool = False) -> list:
 	"""The chat rows that may truthfully contribute to an approval badge.
 
 	The lane already hides a Pending chat action unless its close-fence map is
@@ -1820,6 +1871,8 @@ def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
 	a hidden stale card sends a person to an empty board and can keep refreshing
 	forever after a capped close cleanup.  Older schemas lack the fence field, so
 	they intentionally produce no chat badge until the close migration is ready.
+	``strict`` raises when the fences cannot be read, for a caller to whom "no rows"
+	means "answered".
 	"""
 	from jarvis.chat.agent_closure import (
 		PENDING_ACTION_FENCE_FIELD,
@@ -1837,6 +1890,8 @@ def _safe_chat_badge_rows(me: str, *, before=None, after=None) -> list:
 	try:
 		expected_fences = expected_confirmation_fences()
 	except Exception as exc:
+		if strict:
+			raise
 		frappe.logger("jarvis.pending_confirm").error(
 			"pending action badge fence read failed: %s", type(exc).__name__
 		)
@@ -1896,6 +1951,15 @@ def _held_pending_count(me: str, is_sm: bool) -> int:
 	)[0][0]
 
 
+def _whatsapp_pending_count(me: str) -> int:
+	"""WhatsApp drafts badge at once: their owner is not looking at the chat."""
+	from jarvis.chat.pending_actions._store import table_ready
+
+	if not table_ready():
+		return 0
+	return frappe.db.count("Jarvis Pending Action", {"kind": WHATSAPP, "status": "Pending", "owner_user": me})
+
+
 def _waiters_count(name: str) -> int:
 	return frappe.db.count(
 		"Jarvis Pending Action Waiter", {"parent": name, "parenttype": "Jarvis Pending Action"}
@@ -1944,7 +2008,7 @@ def list_pending_actions_lane() -> dict:
 	# makes those chat rows fail closed below rather than showing a stale card.
 	fence_column = f", pa.`{PENDING_ACTION_FENCE_FIELD}`" if pending_action_fences_ready() else ""
 	# One capped query per kind: an SM's backlog of held rows never crowds out their own cards.
-	for kind, any_owner in ((HELD, sm), (CHAT, 0)):
+	for kind, any_owner in ((HELD, sm), (CHAT, 0), (WHATSAPP, 0)):
 		rows += frappe.db.sql(
 			"""SELECT pa.name, pa.kind, pa.status, pa.summary, pa.card, pa.owner_user, pa.creation"""
 			+ fence_column
@@ -2008,7 +2072,7 @@ def list_pending_actions_lane() -> dict:
 			"created_at": str(r.creation),
 			"age": _age_s(r.creation),
 		}
-		if r.kind == CHAT:
+		if r.kind in (CHAT, WHATSAPP):
 			row.update(_chat_link(r.conversation, r.conversation_title, r.origin_page))
 		else:
 			row.update(waiters_count=int(r.waiters_count or 0), for_user=_for_user(r.owner_user, me))
@@ -2096,6 +2160,30 @@ def _chat_detail(row) -> dict:
 			if code == "safety_update"
 			else ""
 		),
+	}
+
+
+def _whatsapp_detail(row) -> dict:
+	"""A WhatsApp draft for its owner: the card with the reply, then what came of both."""
+	from jarvis.chat.pending_actions._store import PENDING, REASON_TEXT
+	from jarvis.whatsapp.assistant import reply
+
+	title = frappe.db.get_value("Jarvis Conversation", row.conversation, "title")
+	return {
+		"name": row.name,
+		"kind": row.kind,
+		"status": row.status,
+		"summary": row.summary or "",
+		"card": json.loads(row.card) if row.card else None,
+		"created_at": str(row.creation),
+		"age": _age_s(row.creation),
+		**_chat_link(row.conversation, title, ""),
+		"can_act": int(row.status == PENDING),
+		"reason_code": row.reason_code or "",
+		"reason": REASON_TEXT.get(row.reason_code, ""),
+		"result_doctype": row.result_doctype or "",
+		"result_name": row.result_name or "",
+		"reply_status": reply.status_of(row.name),
 	}
 
 
@@ -2216,7 +2304,7 @@ def get_pending_action(name: str, slim: int | str | None = None) -> dict:
 	from jarvis.chat.pending_actions._store import TERMINAL, get_row
 
 	me = authenticated_user()
-	row = _authorized_held(name, me, kinds=(HELD, CHAT, SHEET), acting=False)
+	row = _authorized_held(name, me, kinds=(HELD, CHAT, SHEET, WHATSAPP), acting=False)
 	if not row:
 		frappe.throw(_HELD_NOT_FOUND, frappe.DoesNotExistError)
 	if row.status in TERMINAL and not row.settled:
@@ -2224,6 +2312,8 @@ def get_pending_action(name: str, slim: int | str | None = None) -> dict:
 		row = get_row(row.name)
 	if row.kind == CHAT:
 		return _chat_detail(row)
+	if row.kind == WHATSAPP:
+		return _whatsapp_detail(row)
 	if row.kind == SHEET:
 		from jarvis.chat import held_sheet_board
 
@@ -2503,6 +2593,27 @@ def decide_held_action(name: str, action: str, use_existing: str | None = None) 
 		"reason_code": res.get("reason_code") or ("created" if res.get("ok") else ""),
 		"waiters_count": waiting,
 	}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def decide_whatsapp_draft(name: str, action: str, reply: str | None = None) -> dict:
+	"""Decide a draft that came from WhatsApp (its owner only). ``approve`` creates the
+	draft, then sends ``reply``, the text the person left on the card. ``reject`` saves and
+	sends nothing."""
+	from jarvis._session import authenticated_user
+	from jarvis.whatsapp.assistant import decide as whatsapp_decide
+
+	refuse_in_tool_dispatch()
+	action = str(action or "").strip()
+	if action not in ("approve", "reject"):
+		frappe.throw("Unknown action")
+	row = _authorized_held(name, authenticated_user(), kinds=(WHATSAPP,))
+	if not row:
+		return _held_refusal("not_found", _HELD_NOT_FOUND)
+	if action == "reject":
+		return whatsapp_decide.reject(row.name)
+	return whatsapp_decide.approve(row.name, reply)
 
 
 _EDITED_REASON = "Created on the Approval Board with edited values."

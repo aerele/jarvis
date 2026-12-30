@@ -60,12 +60,18 @@ def poll_oauth_refresh_status() -> None:
 	except admin_client.AdminAuthError as e:
 		# Bench credentials problem - flag in last_sync_status separately
 		# from oauth_expired so the operator can tell them apart.
-		settings.db_set(
+		# Through the deadlock guard: db_set's pre-read locks every Jarvis Settings
+		# row, so this hourly stamp could lose a race with an unrelated write and
+		# fail the job.
+		from jarvis.jarvis.doctype.jarvis_settings.jarvis_settings import _write_settings_fields
+
+		_write_settings_fields(
+			settings,
 			{
 				"last_sync_status": f"failed: auth: {e}",
 				"last_sync_attempt_error": "",
 				"last_sync_at": frappe.utils.now(),
-			}
+			},
 		)
 		frappe.log_error(
 			title="oauth_refresh_poll: admin auth failed",
@@ -105,13 +111,16 @@ def poll_oauth_refresh_status() -> None:
 	# UI can show a reconnect banner. Clear the cached account email
 	# so the "Connected as <email>" UI element flips off.
 	current_status = settings.last_sync_status or ""
-	settings.db_set(
+	from jarvis.jarvis.doctype.jarvis_settings.jarvis_settings import _write_settings_fields
+
+	_write_settings_fields(
+		settings,
 		{
 			"last_sync_status": _LAST_SYNC_OAUTH_EXPIRED,
 			"last_sync_attempt_error": "",
 			"last_sync_at": frappe.utils.now(),
 			"llm_oauth_account_email": "",
-		}
+		},
 	)
 	frappe.logger().info(
 		"oauth_refresh_poll: container reports auth profile absent; flipped last_sync_status %r -> %r",

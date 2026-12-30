@@ -874,6 +874,31 @@ class TestDispatchOutcomes(_PumpTestCase):
 		amsg = self._val(rid, "assistant_message")
 		self.assertEqual(int(frappe.db.get_value(MSG, amsg, "recovering") or 0), 1)
 
+	def _hand_off_with_ack_out(self, rid, transcript, **waits):
+		self._seed_ready(self._mk_conv(), rid)
+		double = self._double()
+		double.arm(rid, transcript)
+		deps = self._deps(double=double)
+		ctx = self._make_ctx(deps)
+		pump._dispatch_ready(ctx)
+		self.assertEqual(self._state(rid), "dispatching")
+		with patch.multiple(pump, **waits):
+			pump._handoff(ctx)
+		self.assertEqual(deps.enqueue_pump_job.count, 1, "the next hop is always queued")
+		return ctx
+
+	def test_handoff_reads_an_ack_that_comes_a_little_late(self):
+		"""A send made in the last slice: its ack is read before the lease moves, or no later
+		hop could apply the answer."""
+		self._hand_off_with_ack_out("pmp_ho_late", "ack-timeout", HANDOFF_ACK_WAIT_S=8.0)
+		self.assertEqual(self._state("pmp_ho_late"), "streaming")
+
+	def test_handoff_does_not_wait_forever_for_an_ack(self):
+		t0 = time.monotonic()
+		self._hand_off_with_ack_out("pmp_ho_none", "ack-timeout", HANDOFF_ACK_WAIT_S=0.3)
+		self.assertLess(time.monotonic() - t0, 2.5)
+		self.assertEqual(self._state("pmp_ho_none"), "dispatching", "left for the next hop to adopt")
+
 	def test_ws_drop_outstanding_ack_immediate_sentinel_parks(self):
 		"""PANEL 9: a WS drop while a chat.send ack is outstanding fails the future
 		immediately (OAR-10 sentinel) -> the pump parks recovering, no dead-wait."""
@@ -2061,6 +2086,15 @@ class TestCreditLifecycle(_PumpTestCase):
 		)
 		self.assertEqual(self._state(rid), "finalizing")
 		self.assertEqual(pump._pump_local_reservations(self._target), 0, "credit released at settlement")
+
+	def test_finished_turn_never_holds_a_credit(self):
+		"""A finished turn left with ``reserved=1`` must not use up a slot."""
+		conv = self._mk_conv()
+		rid = "pmp_aged"
+		self._mk_turn(conv, rid, self._mk_msg(conv), "queued", version=1, reserved=1)
+		self.assertEqual(pump._pump_local_reservations(self._target), 1)
+		frappe.db.set_value(TURN, rid, "state", "cancelled")
+		self.assertEqual(pump._pump_local_reservations(self._target), 0)
 
 	def test_cross_conversation_over_admit_at_promote(self):
 		"""PANEL 1: two queued turns on DIFFERENT conversations of the SAME shard

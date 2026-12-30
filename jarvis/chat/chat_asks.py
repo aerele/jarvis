@@ -37,6 +37,7 @@ import frappe
 from jarvis.chat.events import publish_to_user
 from jarvis.chat.latency import get_logger
 from jarvis.chat.safe_text import LEAD_IN_CAP, safe_line
+from jarvis.notifications import trigger as notices
 
 APPROVAL = "Jarvis Approval Request"
 CONV = "Jarvis Conversation"
@@ -96,15 +97,59 @@ def _nested_field(value):
 	return value if value.get("doctype") or value.get("fieldname") else None
 
 
+# Frappe fieldtypes a model writes in a ``fields`` form (chatAsk.js FORM_TYPES).
+_FORM_TYPES = {"check": "yesno"}
+
+# Types whose ``options`` string is a list of choices; elsewhere it is a setting
+# (chatAsk.js CHOICE_TYPES).
+_CHOICE_TYPES = ("single", "multi", "yesno", "boolean", "select")
+
+
+def _form_question(f: dict, lead: str) -> dict:
+	"""Port of chatAsk.js ``formQuestion``: one entry of a ``fields`` form as a
+	question. Frappe writes a Select's choices as one newline-separated string, and
+	a Link's DocType in the same ``options`` key."""
+	raw = next((f[key] for key in ("type", "kind", "fieldtype") if f.get(key) is not None), "")
+	raw = str(raw).strip().lower()
+	options = f.get("options")
+	text = options if isinstance(options, str) else ""
+	is_list = isinstance(options, list) or (not raw and "\n" in text)
+	qtype = _FORM_TYPES.get(raw)
+	if not qtype:
+		qtype = raw if raw in _ASK_KINDS else ("single" if is_list else "text")
+	if _nested_field(f.get("field")):
+		qtype = "field"
+	question = {**f, "type": qtype, "q": lead or _ask_text(f) or humanize_fieldname(f.get("fieldname"))}
+	if qtype == "link":
+		question["doctype"] = f.get("doctype") or f.get("link") or text
+	elif text and qtype in _CHOICE_TYPES:
+		question["options"] = text.split("\n")
+	return question
+
+
+def _form_items(parsed: dict) -> list[dict] | None:
+	"""Port of chatAsk.js ``formItems``: ``{question, fields: [...]}`` is one question
+	per field; with a single field the form's own question is the text."""
+	fields = parsed.get("fields")
+	if not isinstance(fields, list) or isinstance(parsed.get("options"), list):
+		return None
+	fields = [f for f in fields if isinstance(f, dict)]
+	lead = _ask_text(parsed) if len(fields) == 1 else ""
+	return [_form_question(f, lead) for f in fields] or None
+
+
 def _ask_items(parsed):
-	"""Port of chatAsk.js ``askItems``: a bare list, ``{questions: [...]}``, or
-	one question object on its own (a list of one)."""
+	"""Port of chatAsk.js ``askItems``: a bare list, ``{questions: [...]}``, a
+	``{fields: [...]}`` form, or one question object on its own (a list of one)."""
 	if isinstance(parsed, list):
 		return parsed
 	if not isinstance(parsed, dict):
 		return None
 	if "questions" in parsed:
 		return parsed["questions"]
+	form = _form_items(parsed)
+	if form:
+		return form
 	return [parsed] if _ask_text(parsed) or parsed.get("type") or parsed.get("kind") else None
 
 
@@ -157,8 +202,8 @@ def parse_ask(content: str | None) -> list[dict]:
 	the LAST ```jarvis-ask``` fence in ``content``, or ``[]``.
 
 	Mirrors chatAsk.js ``parseAsk`` exactly: JSON body is a list,
-	``{questions: [...]}`` or one question object; the text is the first of
-	``q``/``question``/``label``/``title``/``prompt``, the type is ``type`` else
+	``{questions: [...]}``, a ``{question, fields: [...]}`` form or one question
+	object; the text is the first of ``q``/``question``/``label``/``title``/``prompt``, the type is ``type`` else
 	a known ``kind``, and a nested ``field: {doctype, fieldname}`` makes a
 	``field`` question; at most 6 questions; ``type`` normalized
 	("boolean" -> "yesno", unknown -> "single"); at most 8 options as text (an object option shows its label, else its value)
@@ -466,6 +511,7 @@ def materialize_from_turn(conversation: str, assistant_content: str) -> str | No
 			"conversation_id": conversation,
 			"origin_page": conversation_meta.origin_page or "",
 			"name": doc.name,
+			"link": f"/jarvis/approvals/{doc.name}",
 			"question": question_text,
 		},
 	)
@@ -536,6 +582,8 @@ def resolve_on_user_message(conversation: str, seed_message: str | None = None) 
 			"names": tuple(rows),
 		},
 	)
+	for name in rows:
+		notices.approval_changed(name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before realtime publish
 	from jarvis.chat.approval_reviewers import log_bounded, notify_settled
 

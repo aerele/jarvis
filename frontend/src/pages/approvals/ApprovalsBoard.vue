@@ -256,7 +256,7 @@
 											:label="KIND_LABEL[a.kind]"
 										/>
 										<Badge
-											v-if="a.kind === 'held' || a.kind === 'chat'"
+											v-if="['held', 'chat', 'whatsapp'].includes(a.kind)"
 											variant="subtle"
 											theme="gray"
 											:label="actionRowType(a)"
@@ -453,12 +453,20 @@
 							ref="actionDetail"
 							:name="selectedName"
 							:proposal="selectedAction ? selectedAction.raw : null"
-							:loaded="actionsLoaded"
+							:loaded="actionsLoaded && !askingWiki"
+							:load-error="linkedWikiError"
 							:on-decided="settleSelected"
 							:on-changed="loadActions"
 						/>
 						<PendingChatDetail
 							v-else-if="selectedKind === 'chat'"
+							:key="selectedKey"
+							ref="actionDetail"
+							:name="selectedName"
+							:on-decided="settleSelected"
+						/>
+						<WhatsappDraftDetail
+							v-else-if="selectedKind === 'whatsapp'"
 							:key="selectedKey"
 							ref="actionDetail"
 							:name="selectedName"
@@ -938,6 +946,7 @@ import {
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import PendingActionDetail from "@/pages/approvals/PendingActionDetail.vue";
 import PendingChatDetail from "@/pages/approvals/PendingChatDetail.vue";
+import WhatsappDraftDetail from "@/pages/approvals/WhatsappDraftDetail.vue";
 import SheetDetail from "@/pages/approvals/SheetDetail.vue";
 import WikiProposalDetail from "@/pages/approvals/WikiProposalDetail.vue";
 import IntakeReviewDetail from "@/pages/approvals/IntakeReviewDetail.vue";
@@ -1062,18 +1071,20 @@ const {
 	rows: actionRows,
 	loaded: actionsLoaded,
 	error: actionsError,
+	linkedWikiError,
 	wikiShown,
 	wikiTotal,
 	load: loadActions,
 	remove: removeAction,
-} = useActionRows();
+} = useActionRows(() => (actionLink()?.wiki ? actionLink().name : ""));
 const KIND_LABEL = {
 	held: "New record",
 	sheet: "Approval sheet",
 	chat: "Chat action",
+	whatsapp: "WhatsApp draft",
 	wiki: "Wiki note",
 };
-const KIND_THEME = { held: "gray", sheet: "gray", chat: "blue", wiki: "gray" };
+const KIND_THEME = { held: "gray", sheet: "gray", chat: "blue", whatsapp: "green", wiki: "gray" };
 const actionsOpen = ref(true);
 const isPending = computed(() => (filters.status || "Pending") === "Pending");
 // Pending view only; search narrows the rows (and their type counts), then the type
@@ -1200,7 +1211,7 @@ const railRows = computed(() => {
 // the seed sits outside the server's filtered total - count it explicitly
 const railTotal = computed(() => total.value + (railRows.value.length - rows.value.length));
 
-// A decision row's selection: "held:<pa>" | "sheet:<pa>" | "chat:<pa>" | "wiki:<ar>".
+// A decision row's selection: "held:<pa>" | "sheet:<pa>" | "chat:<pa>" | "whatsapp:<pa>" | "wiki:<ar>".
 // selectedId stays AR-only, so a PA name never reaches get_approval, docmeta or
 // comments.
 const selectedKey = ref("");
@@ -1249,10 +1260,21 @@ function actionLink() {
 // of it (a sheet's reopens as one), and a later refresh that lists it as a chat
 // card or a sheet reopens it as one.
 let guessedHeld = "";
+let askedWiki = "";
+const askingWiki = ref(false); // its detail waits, instead of saying it isn't there
 function syncActionFromRoute() {
 	const link = actionLink();
 	if (!link) return;
-	if (link.wiki) return selectAction("wiki:" + link.name);
+	if (link.wiki) {
+		const listed = actionRows.value.some((r) => r.key === "wiki:" + link.name);
+		if (!listed && actionsLoaded.value && askedWiki !== link.name) {
+			// a note beyond the loaded page, linked while the board was already open
+			askedWiki = link.name;
+			askingWiki.value = true;
+			loadActions().finally(() => (askingWiki.value = false));
+		}
+		return selectAction("wiki:" + link.name);
+	}
 	if (selectedKey.value && selectedKind.value !== "wiki" && selectedName.value === link.name)
 		return;
 	if (!actionsLoaded.value) return;
@@ -1616,7 +1638,7 @@ async function submitDecide(approve) {
 			: "Rejected";
 		if (res.reason === "source_unavailable") {
 			toast.warning(
-				"Decision saved. The source file is unavailable. Select a source file, then send a new message to continue."
+				"Your decision was saved, but the source file is gone. Upload it again if needed, then send a new message."
 			);
 		} else if (wasScoped && delivery === "done") {
 			toast.success(
@@ -1728,7 +1750,7 @@ async function submitDismiss() {
 		}
 		if (res.reason === "source_unavailable") {
 			toast.warning(
-				"Decision saved. The source file is unavailable. Select a source file, then send a new message to continue."
+				"Your decision was saved, but the source file is gone. Upload it again if needed, then send a new message."
 			);
 		} else {
 			toast.success("Ignored. The assistant was not notified");
@@ -1845,13 +1867,16 @@ const ACCESS_KINDS = new Set([
 	"approval:untagged",
 	"action:settled",
 	"approval:continuation_failed",
+	"notice:new",
+	"notice:closed",
 ]);
 let syncing = false;
 let syncAgain = false;
 let syncSelected = false;
 async function onAccessEvent(p) {
 	if (!p || !ACCESS_KINDS.has(p.kind)) return;
-	if (!p.name || p.name === selectedId.value) syncSelected = true;
+	const name = p.name || p.item_name;
+	if (!name || name === selectedId.value) syncSelected = true;
 	if (syncing) {
 		syncAgain = true;
 		return;

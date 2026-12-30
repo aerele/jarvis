@@ -24,7 +24,7 @@ from rq.timeouts import JobTimeoutException
 from werkzeug.exceptions import Forbidden
 from werkzeug.test import EnvironBuilder
 
-from jarvis.payment_calendar import access, api_v2, lifecycle, pcal_gate, permissions, read_log
+from jarvis.payment_calendar import access, api_v2, lifecycle, pcal_gate, permissions, read_log, visibility
 from jarvis.payment_calendar.open_index import metrics
 from jarvis.payment_calendar.v2 import args, constants, errors, export, export_job, jobs, keys, restricted
 from jarvis.tests._frappe_local import patch_local
@@ -34,7 +34,7 @@ from jarvis.tests.test_pcal_v2_ledger_scope import PLE, REFUSED, LedgerScopeCase
 
 TEMPORARY = {"ok": False, "state": "unavailable", "code": "temporarily_unavailable", "retryable": True}
 EXPORT_REFUSAL = (
-	"This export is not available. Your User Permissions limit the ledger entries that you can see."
+	"Your User Permissions limit access to the ledger entries for this export. Ask your administrator."
 )
 LIST_ARGS = {"kind": "open_bucket", "side": "receivable", "bucket": "this_month"}
 PERMISSION_INSERT = """
@@ -498,14 +498,18 @@ class TestLedgerScopeAPI(LedgerScopeCase, TestCase):
 		export_id = self.status()
 		self.permission("Cost Center", self.fx.cost_center)
 		frappe.db.commit()
-		self.run_worker(export_id)
+		with patch.object(export_job._ExportRun, "publish", autospec=True) as publish:
+			self.run_worker(export_id)
+		publish.assert_not_called()
 		self.assert_export_refusal(export_id)
 
 	def test_running_export_rechecks_committed_permission(self):
 		export_id = self.status()
-		change = self.insert_from_other_connection
-		self.run_worker(export_id, after_snapshot=change)
+		with patch.object(export_job._ExportRun, "publish", autospec=True) as publish:
+			self.run_worker(export_id, after_snapshot=self.insert_from_other_connection)
+		publish.assert_not_called()
 		self.assert_export_refusal(export_id)
+		self.assertEqual(len(self.files), 1)
 		self.assertEqual(list(self.stage.iterdir()), [])
 		for path in self.files:
 			self.assertFalse(path.exists())
@@ -527,17 +531,6 @@ class TestLedgerScopeAPI(LedgerScopeCase, TestCase):
 			self.change_role(name, "Accounts User")
 
 	def test_running_export_rechecks_export_role_on_second_connection(self):
-		role = frappe.get_doc(
-			doctype="Has Role",
-			name=f"{self.fx.prefix}-export-role",
-			parent=self.user,
-			parenttype="User",
-			parentfield="roles",
-			role="System Manager",
-		)
-		role.set_user_and_timestamp()
-		role.db_insert()
-		frappe.db.commit()
 		export_id = self.status()
 		write = export_job._ExportRun.write
 
@@ -548,7 +541,7 @@ class TestLedgerScopeAPI(LedgerScopeCase, TestCase):
 			self.change_role(role.name, "Desk User")
 			return count
 
-		try:
+		with self.invoice_export_role() as role:
 			with patch.object(export_job._ExportRun, "write", remove_export_role):
 				self.run_worker(export_id)
 			self.assertEqual(
@@ -558,11 +551,6 @@ class TestLedgerScopeAPI(LedgerScopeCase, TestCase):
 			self.assertEqual(len(self.files), 1)
 			self.assertFalse(self.files[0].exists())
 			self.assertFalse(frappe.db.exists("File", {"file_name": self.files[0].name}))
-		finally:
-			frappe.db.rollback()
-			frappe.db.delete("Has Role", {"name": role.name})
-			frappe.db.commit()
-			frappe.cache.hdel("roles", self.user)
 
 	def test_retained_exports_revoked_after_commit_for_both_users(self):
 		scoped = self.permission("Customer", self.fx.customer, "Sales Invoice")
@@ -619,8 +607,9 @@ class TestLedgerScopeAPI(LedgerScopeCase, TestCase):
 	def test_company_scope_revokes_other_company_and_legacy_exports(self):
 		peer = self.peer_company
 		export_id = self.status()
-		self.run_worker(export_id, after_snapshot=lambda: None)
-		self.assertEqual(self.status_field(export_id, "state"), "complete")
+		with self.invoice_export_role():
+			self.run_worker(export_id, after_snapshot=lambda: None)
+		self.assert_export_complete(export_id)
 		allowed = frappe.get_doc("File", {"file_url": self.status_field(export_id, "file_url")})
 		allowed_path = Path(frappe.get_site_path("private", "files", allowed.file_name))
 		limited, limited_path = self.retained_file(self.user, company=peer)
@@ -873,7 +862,11 @@ class TestLedgerScopeAPI(LedgerScopeCase, TestCase):
 		real_gate = pcal_gate.require_ledger
 		locked = False
 		future = None
-		with closing(frappe.db.get_connection()) as writer, ThreadPoolExecutor(max_workers=1) as pool:
+		with (
+			self.invoice_export_role(),
+			closing(frappe.db.get_connection()) as writer,
+			ThreadPoolExecutor(max_workers=1) as pool,
+		):
 
 			def require(*pos, **kwargs):
 				nonlocal locked
@@ -911,9 +904,9 @@ class TestLedgerScopeAPI(LedgerScopeCase, TestCase):
 				finally:
 					frappe.db.sql(restore, (isolation,))
 					frappe.db.rollback()
-			self.assertIsNotNone(future)
+			self.assertIsNotNone(future, export_job._record(export_id))
 			future.result(timeout=6)
-		self.assertEqual(self.status_field(export_id, "state"), "complete")
+		self.assert_export_complete(export_id)
 
 	def test_query_counts_on_overview_status_and_refusal(self):
 		file, _ = self.retained_file(self.user)
@@ -932,14 +925,23 @@ class TestLedgerScopeAPI(LedgerScopeCase, TestCase):
 				- sum("tabUser Permission" in sql for sql in baseline),
 				extra,
 			)
-		self.permission("Cost Center", self.fx.cost_center)
-		frappe.db.commit()
-		with self.fx.as_mask_user(self.user):
-			get_user_permissions(self.user)  # Match filters on v15 also query DocShare.
+		with self.fx.as_mask_user(self.user), patch_local("pcal_boot_ledger_scope", {}):
+			# The request keeps its boot decision. The company gate must read the new rule.
+			self.assertFalse(visibility._ledger_scope_blocks_boot(self.user))
+			self.assertFalse(get_user_permissions(self.user))
+			self.insert_from_other_connection()
+			frappe.db.rollback()
+			self.assertFalse(visibility._ledger_scope_blocks_boot(self.user))
+			self.assertFalse(get_user_permissions(self.user))
+			frappe.get_meta(PLE)
 			with patch.object(frappe.db, "sql", wraps=frappe.db.sql) as sql:
-				self.assertTrue(pcal_gate.ledger_scoped(self.company, self.user))
-		self.assertEqual(len(sql.call_args_list), 2)
-		self.assertFalse(any("tabDocShare" in str(call.args[0]) for call in sql.call_args_list))
+				with self.assertRaises(errors.LedgerScoped):
+					pcal_gate.require_ledger(self.company, self.user)
+		# A matching ledger link ends the check before it reads Party Type.
+		sql.assert_called_once()
+		query, parameters = sql.call_args.args
+		self.assertIn("`tabUser Permission`", query)
+		self.assertEqual(parameters, (self.user,))
 
 	def record_queries(self, method, *details):
 		with patch.object(frappe.db, "sql", wraps=frappe.db.sql) as sql:
@@ -996,7 +998,35 @@ class TestLedgerScopeAPI(LedgerScopeCase, TestCase):
 	def assert_export_refusal(self, export_id):
 		self.assertEqual(self.status_field(export_id, "state"), "failed")
 		self.assertEqual(self.status_field(export_id, "code"), "ledger_scope")
+		self.assertEqual(self.status_field(export_id, "cause"), "ledger_scope")
+		self.assertFalse(self.status_field(export_id, "file_url"))
 		self.notice.assert_called_once_with(self.user, EXPORT_REFUSAL)
+
+	def assert_export_complete(self, export_id):
+		record = export_job._record(export_id)
+		self.assertEqual(record["state"], "complete", (record.get("code"), record.get("cause")))
+
+	@contextmanager
+	def invoice_export_role(self):
+		# Accounts User can read Sales Invoice but cannot export it.
+		role = frappe.get_doc(
+			doctype="Has Role",
+			name=f"{self.fx.prefix}-export-role",
+			parent=self.user,
+			parenttype="User",
+			parentfield="roles",
+			role="System Manager",
+		)
+		role.set_user_and_timestamp()
+		role.db_insert()
+		try:
+			frappe.db.commit()
+			yield role
+		finally:
+			frappe.db.rollback()
+			frappe.db.delete("Has Role", {"name": role.name})
+			frappe.db.commit()
+			frappe.cache.hdel("roles", self.user)
 
 	def mark_permission(self):
 		name = f"{self.fx.prefix}-UP-{uuid4().hex[:12]}"

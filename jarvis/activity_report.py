@@ -102,6 +102,7 @@ _TOOL_VERBS = {
 	"run_import": "import",
 	"apply_workflow_action": "workflow",
 	"send_email": "email",
+	"send_whatsapp": "whatsapp",
 	"add_comment": "comment",
 	"update_comment": "comment",
 	"share_doc": "share",
@@ -1210,7 +1211,10 @@ def _date_arg(value, name):
 	try:
 		return str(getdate(text))
 	except Exception:
-		frappe.throw(_("{0} is not a valid date.").format(frappe.bold(name)), frappe.ValidationError)
+		frappe.throw(
+			_("{0} is not a valid date. Enter it as YYYY-MM-DD.").format(frappe.bold(name)),
+			frappe.ValidationError,
+		)
 
 
 @frappe.whitelist(methods=["POST"])

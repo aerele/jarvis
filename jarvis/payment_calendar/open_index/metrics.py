@@ -40,6 +40,8 @@ ALERT_KINDS = (
 	"export_failed",
 	"export_revoke_failed",
 	"ledger_scope_failed",
+	"ledger_rule_withheld",
+	"ledger_rule_stale_rows",
 	"updating_cap",
 	"compute_failed",
 	"precision_excess",
@@ -61,6 +63,18 @@ ALERT_KINDS = (
 	"slot_wait",
 	"duck_parity_retry_expired",
 	"duck_publish_retry_expired",
+	"open_selector_failed",  # Fix B: the set-based phase 1b (c2) or the open selector failed; the build goes on
+	"open_selector_miss",  # Fix B: the shadow build missed a voucher or an outlier row (queued at the flip, once per build)
+	# Fix B: the flip could not write the Build Summary row (no evidence). Its own kind: one alert is kept per kind and
+	# company in a run, so a select, c2, compare or mark alert of the same build cannot hide this one.
+	"open_selector_summary_failed",
+	# Their own kinds, because one alert is kept per kind and company in a run and a day: a canary miss of an `on`
+	# build must not hide (or be hidden by) a shadow miss, and a reconcile miss is a different event again.
+	"open_selector_canary_miss",  # the outlier canary of an `on` build found a difference (queued at the flip)
+	"open_selector_reconcile_miss",  # a full reconcile repaired a voucher of a company whose newest build ran `on`
+	# The hold of a company could not be read at the start of a build: the build ran `on`. Its own kind, so that the
+	# `mode_unknown` alert of the same build (`open_selector_failed`) cannot hide it.
+	"open_selector_hold_read_failed",
 )
 TITLE_PREFIX = "jarvis.payment_calendar."
 # One Error Log row per (kind, company digest) in one day.
@@ -83,8 +97,10 @@ def error_title(op: str) -> str:
 	return f"{TITLE_PREFIX}{op}"
 
 
-def metrics_line(op: str, company: str, **fields) -> None:
+def metrics_line(op: str, company: str, *, level: str = "info", **fields) -> None:
 	"""One INFO line of a finished run: op, company digest, then the fields the caller measured.
+
+	`level="error"` writes the line at ERROR, which production keeps (the INFO lines are not written there).
 
 	The fields are whatever the caller passes (for example rows, ms, build_version, sources: a name or a
 	sequence of names); none is required and a name or value that is not plain words is written as `unknown`.
@@ -96,11 +112,25 @@ def metrics_line(op: str, company: str, **fields) -> None:
 		for name, value in fields.items():
 			if _FIELD_NAME.fullmatch(name) and name not in _RESERVED:
 				parts.append(f"{name}={_value(value, company)}")
-		frappe.logger("payment_calendar").info("pcal2_metrics " + " ".join(parts))
+		getattr(frappe.logger("payment_calendar"), level)("pcal2_metrics " + " ".join(parts))
 	except TIMEOUTS:
 		raise
 	except Exception:
 		pass
+
+
+def error_detail(exc: BaseException) -> str:
+	"""`class=<Name>`, and for a database error ` errno=<number>`: the part of an alert that names a failure.
+
+	The text of an error is never in it: a database error text holds the query, and a query holds a company name.
+	The number tells a lock wait (1205) from a deadlock (1213), a missing table (1146) or a full disk (1114) when
+	the file log is not read: the production log level (ERROR) never writes the `pcal2_*` warning lines.
+	"""
+	number = exc.args[0] if exc.args and type(exc.args[0]) is int else None
+	text = f"class={type(exc).__name__}"
+	return (
+		f"{text} errno={number}" if number is not None and isinstance(exc, guard.database_errors()) else text
+	)
 
 
 def queue_alert(kind: str, company: str, message: str, build_version: int | None = None) -> None:

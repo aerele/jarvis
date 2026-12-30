@@ -52,8 +52,8 @@ describe("owner Share entry", () => {
 		expect(chatShareTarget.value).toEqual({ name: "C1", title: "Invoice review" });
 		w.unmount();
 	});
-	it("never offers sharing for File Box chats", () => {
-		const w = mount(ConversationRow, { props: { conv: { name: "C1", file_box: 1 } } });
+	it.each(["file_box", "whatsapp_assistant"])("never offers sharing for %s chats", (flag) => {
+		const w = mount(ConversationRow, { props: { conv: { name: "C1", [flag]: 1 } } });
 		expect(w.findAll("button").some((b) => b.text() === "Share…")).toBe(false);
 		w.unmount();
 	});

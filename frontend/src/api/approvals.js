@@ -22,6 +22,10 @@ export const decideHeldAction = (name, action, useExisting) =>
 		action,
 		...(useExisting ? { use_existing: useExisting } : {}),
 	});
+// A draft that came from WhatsApp (owner only). Approve creates the draft, then sends
+// `reply`; answers with `reply_status` (Sent, Failed, Queued = not known yet).
+export const decideWhatsappDraft = (name, action, reply) =>
+	call("jarvis.chat.approvals_api.decide_whatsapp_draft", { name, action, reply });
 // Edit & create (PR-2d): `values` = one patch per record over the proposed values
 // (only what the approver changed). Answers like decideHeldAction, plus `errors`
 // ([{doc_index, fieldname, parentfield?, idx?, label, message}]) on a refusal.

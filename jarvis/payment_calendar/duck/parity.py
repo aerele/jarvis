@@ -41,7 +41,7 @@ from jarvis.payment_calendar.open_index import jobs as index_jobs
 from jarvis.payment_calendar.open_index.change_sources import RAL
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE, OVERLAP, SIDES
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
-from jarvis.payment_calendar.v2 import book_sources, due_book, month_book
+from jarvis.payment_calendar.v2 import book_sources, due_book, month_book, switches
 from jarvis.payment_calendar.v2.constants import STATEMENT_MAX_S
 from jarvis.payment_calendar.v2.money import nadd, nsub
 from jarvis.payment_calendar.v2.month_book import BookSums
@@ -62,7 +62,7 @@ def check(
 	if retry_until is None:
 		retry_until = time() + WRITER_RETRY_FOR_S
 	started = monotonic()
-	stats = _Stats(RowMeter(None))
+	stats = _Stats(RowMeter(None), build_id=build_id if target == "candidate" else None)
 	outcome = "incomplete"
 	with build._job_transaction():
 		try:
@@ -93,7 +93,15 @@ def check(
 							if not build._save(company, selected.matches, heartbeat):
 								outcome = "stale_target"
 								return outcome
+					if _maintenance_stop(company, stats):
+						outcome = "stopped"
+						return outcome
 					outcome = _compare(company, selected, stats)
+					# Maintenance ends the check before it writes anything: `attempt`, the saved result
+					# and the parity job stay as they are. Recovery re-queues the check later.
+					if outcome == "stopped" or _maintenance_stop(company, stats):
+						outcome = "stopped"
+						return outcome
 				outcome = _apply(company, selected, outcome, attempt, check_slot, retry_until)
 			return outcome
 		except bench_slots.SlotLost:
@@ -196,6 +204,7 @@ class _Stats:
 	meter: RowMeter
 	months: int = 0
 	repost_keys: int = 0
+	build_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -333,6 +342,10 @@ def _compare(company, target, stats):
 		return "incomplete"
 
 
+def _maintenance_stop(company, stats) -> bool:
+	return switches.stop_for_maintenance(company, "duck", stats.build_id)
+
+
 def _compare_live(company, row, posting, due_months, block, changed, reposts, stats):
 	posting_months = set()
 	for side in SIDES:
@@ -343,6 +356,8 @@ def _compare_live(company, row, posting, due_months, block, changed, reposts, st
 	for side in SIDES:
 		if gate.stopped():
 			return "incomplete"
+		if _maintenance_stop(company, stats):
+			return "stopped"
 		updates = sorted(name for key_side, name in changed if key_side == side)
 		busy = sorted(name for key_side, name in reposts if key_side == side)
 		window = due_book._stored_window(row, side)
@@ -365,6 +380,8 @@ def _compare_live(company, row, posting, due_months, block, changed, reposts, st
 		for month in due_months:
 			if gate.stopped():
 				return "incomplete"
+			if _maintenance_stop(company, stats):
+				return "stopped"
 			end = book_sources.month_range(month.isoformat()[:7])[1]
 			if not _matches_live(
 				file_due[month],

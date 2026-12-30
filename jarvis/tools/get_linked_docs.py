@@ -18,6 +18,7 @@ import frappe
 
 from jarvis.exceptions import InvalidArgumentError
 from jarvis.tools import require_doctype_and_name
+from jarvis.tools._secret_guard import is_secret_doctype, refuse_secret_doctype
 
 
 def get_linked_docs(doctype: str, name: str) -> dict:
@@ -26,12 +27,18 @@ def get_linked_docs(doctype: str, name: str) -> dict:
 	that the current user can read.
 	"""
 	require_doctype_and_name(doctype, name)
+	refuse_secret_doctype(doctype)
 	if not frappe.db.exists(doctype, name):
 		raise InvalidArgumentError(f"unknown {doctype}: {name}")
 
 	from frappe.desk.form.linked_with import get as _get_linked
 
-	linked = _get_linked(doctype=doctype, docname=name)
+	# Names of credentials doctypes (an OAuth Bearer Token is named by its token) are not listed.
+	linked = {
+		dt: rows
+		for dt, rows in (_get_linked(doctype=doctype, docname=name) or {}).items()
+		if not is_secret_doctype(dt)
+	}
 	return {
 		"linked": linked or {},
 		"doctype": doctype,

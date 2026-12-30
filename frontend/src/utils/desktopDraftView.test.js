@@ -71,7 +71,6 @@ function harness() {
 			},
 		},
 		applyActionPayload: (_model, payload) => payload,
-		keptActionFills: () => [],
 		draftSaveOutcome: () => ({ kind: "saved" }),
 		brand: { agentName: "Jarvis" },
 		closeDraftPanel: () => effects.push("close"),

@@ -35,6 +35,7 @@ from jarvis.chat.pending_actions._store import (
 	REASON_TEXT,
 	SHEET,
 	TERMINAL,
+	WHATSAPP,
 	_terminal_update,
 	claim,
 	clear_undo,
@@ -44,7 +45,7 @@ from jarvis.chat.pending_actions._store import (
 from jarvis.connectors.outcome import connector_reason
 from jarvis.permissions import is_valid_unattended_owner, refuse_in_tool_dispatch
 
-_PROVENANCE = {"chat": "chat", "file_box_held": "approval", SHEET: "approval"}
+_PROVENANCE = {"chat": "chat", "file_box_held": "approval", SHEET: "approval", WHATSAPP: "approval"}
 # Kinds a System Manager may act on for another user (the File Box dropper's).
 _SM_KINDS = frozenset({"file_box_held", SHEET})
 _SYSTEM_MANAGER = "System Manager"
@@ -374,15 +375,21 @@ def _dispatch(
 	deadlock = False
 	try:
 		with impersonate(user or row.exec_user):
-			# allow_risky: a human approved this row, so the write-risk guard admits
-			# the sensitive records its arguments name (and nothing else).
-			result = api.dispatch_confirmed(
-				row.tool,
-				args,
-				provenance=_PROVENANCE[row.kind],
-				provenance_name=row.name if row.kind != "chat" else "",
-				allow_risky=allow_risky,
-			)
+			from jarvis.learning import draft_fills
+
+			fills = draft_fills.card_fills(row.get("card"))
+			with draft_fills.confirmed_fills_context(
+				fills, row.get("conversation"), (args or {}).get("values"), row.get("creation")
+			):
+				# allow_risky: a human approved this row, so the write-risk guard admits
+				# the sensitive records its arguments name (and nothing else).
+				result = api.dispatch_confirmed(
+					row.tool,
+					args,
+					provenance=_PROVENANCE[row.kind],
+					provenance_name=row.name if row.kind != "chat" else "",
+					allow_risky=allow_risky,
+				)
 			api._apply_run_method_read_filter(row.tool, result)
 	except Exception as e:
 		# InnoDB's own rollback after a deadlock drops the savepoint too: not a commit.
@@ -468,6 +475,9 @@ def _result_ref(args: dict, result) -> tuple[str, str]:
 	return doctype or "", name or ""
 
 
+_UNVERIFIABLE_LABELS = ("key", "missing")
+
+
 def _fail_unrun(row, approver: str, code: str, binding: str = "", *, batch_id=None, defer=False) -> dict:
 	"""Step 5: a seal or staleness failure ends the row without dispatching. In a typed
 	batch it joins the batch and waits for ``settle_batch`` (ONE continuation)."""
@@ -486,7 +496,11 @@ def _fail_unrun(row, approver: str, code: str, binding: str = "", *, batch_id=No
 		turn_message_binding.end_skill_autorun_if_open(row.conversation, "card_failed")
 	if not defer:
 		settle(row.name)
-	return _refusal(code, REASON_TEXT[code], pa_status=FAILED, outcome="failed")
+	# Why a card cannot be verified, for the person who owns it. Only these two labels
+	# leave the server: any other binding (a tamper check names the column it failed)
+	# stays in the Error Log.
+	label = {"binding": binding} if code == "unverifiable" and binding in _UNVERIFIABLE_LABELS else {}
+	return _refusal(code, REASON_TEXT[code], pa_status=FAILED, outcome="failed", **label)
 
 
 def _cancel_unrun_safety_update(row, approver: str, *, batch_id=None, defer=False) -> dict:
@@ -721,11 +735,19 @@ def _claim_and_run(
 	if code == "failed" and row.tool == "call_connector" and not crash_tb:
 		# A refusal raised before the app was called reads "nothing changed", not "unknown".
 		code = connector_reason(result)
+	if code and row.tool == "send_whatsapp":
+		from jarvis.tools.send_whatsapp import may_have_sent
+
+		# Its audit row is committed on purpose, so a commit says nothing. Its own error
+		# does: an unknown outcome reads "unknown" (MAY_HAVE_EXTERNAL_EFFECT), anything
+		# else was refused before or by WhatsApp and nothing was sent. A crash says
+		# nothing either way, so it is unknown too.
+		code = "failed" if crash_tb or may_have_sent(result) else "not_sent"
 	outcome = outcome_for(status, code, row.tool)
 	if crash_tb:
 		result = api._error(
 			"InternalError",
-			"the confirmed action failed unexpectedly and was not saved"
+			"the confirmed action crashed and was not saved"
 			if outcome == "failed"
 			else "the confirmed action may have partly run; check before retrying",
 		)

@@ -138,15 +138,14 @@ describe("SkillCandidates", () => {
 	});
 });
 
-describe("Review tab: the History button sits on the tab row", () => {
-	// ReviewTab is too large to mount here, so read its template.
+describe("Behavioural learning tab: the History button sits on the tab row", () => {
 	const src = fs.readFileSync(
-		path.resolve(__dirname, "../../pages/skills/ReviewTab.vue"),
+		path.resolve(__dirname, "../../pages/skills/AnalysisTab.vue"),
 		"utf8"
 	);
 
 	it("is in the same row as the queue tabs, pushed right", () => {
-		const row = src.slice(src.indexOf("setQueueType('promotions')"), src.indexOf("<SyncPill"));
+		const row = src.slice(src.indexOf('label="Auto-filling"'), src.indexOf("<SyncPill"));
 		expect(row).toMatch(/class="ml-auto"/);
 		expect(row).toContain("candidatesHistory ? 'Back to candidates' : 'History'");
 	});

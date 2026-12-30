@@ -46,6 +46,19 @@ export const listConnectors = () => call("jarvis.chat.connectors_api.list_connec
 export const getPromptSuggestions = () =>
 	call("jarvis.chat.user_settings_api.get_prompt_suggestions");
 
+// Web Push (jarvis/mobile/push.py, lib/push.js): the site's public key, and this
+// browser's subscription with which notifications it wants.
+const PUSH = "jarvis.mobile.push.";
+export const getPushConfig = () => call(PUSH + "get_push_config");
+export const savePushSubscription = (subscription, { notifyDone, notifyDecision }) =>
+	call(PUSH + "subscribe", {
+		subscription: JSON.stringify(subscription),
+		notify_done: notifyDone ? 1 : 0,
+		notify_decision: notifyDecision ? 1 : 0,
+		user_agent: navigator.userAgent.slice(0, 140),
+	});
+export const removePushSubscription = (endpoint) => call(PUSH + "unsubscribe", { endpoint });
+
 // The holiday welcome scene asks the server for its showing slot (jarvis.holiday_touch.api).
 // Answers {play: bool}; rejects on a network or server error. frappe-ui's `call` POSTs with
 // the CSRF header, which this method needs. The scene gives it, and the art import, one

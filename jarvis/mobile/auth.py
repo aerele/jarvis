@@ -80,7 +80,7 @@ def _throttle_pairing(user: str) -> None:
 		frappe.cache.expire(key, PAIRING_WINDOW_SECONDS)
 	if cint(attempts) > PAIRING_LIMIT:
 		frappe.throw(
-			"Too many pairing attempts. Please try again in a few minutes.",
+			"Too many pairing attempts. Wait a few minutes, then try again.",
 			frappe.RateLimitExceededError,
 		)
 
@@ -175,7 +175,13 @@ def revoke_all_mobile_devices() -> dict:
 	safe to expose on the phone the user still holds, and it costs them one
 	re-login with a password the thief does not have."""
 	user = _require_system_user()
-	return {"revoked": device_auth.revoke_all(user)}
+	revoked = device_auth.revoke_all(user)
+	# Push subscriptions are not tied to one device, so signing out everywhere is
+	# also what stops a lost phone's lock screen from showing new replies.
+	from jarvis.mobile.push import forget_user
+
+	forget_user(user)
+	return {"revoked": revoked}
 
 
 def _lan_ip() -> str | None:

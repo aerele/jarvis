@@ -1356,12 +1356,16 @@ describe("Claude sign-in", () => {
 		});
 		api.completeClaudeCliLogin.mockResolvedValue({
 			ok: false,
-			error: { code: "invalid_code", message: "Check the pasted code and try again." },
+			error: {
+				code: "invalid_code",
+				message:
+					"The sign-in code was not accepted. Copy the full code from the sign-in page, paste it here, then try again.",
+			},
 		});
 		await w.vm.finishConnect(row);
 		expect(row.accounts).toHaveLength(0);
 		expect(row._connect.loading).toBe(false);
-		expect(row._connect.error).toMatch(/pasted code/i);
+		expect(row._connect.error).toMatch(/sign-in code was not accepted/i);
 	});
 
 	it("success places one connected account with the code never retained", async () => {
@@ -1917,5 +1921,69 @@ describe("reordering the accounts of one subscription row (live finding 2026-11-
 		syncStatus = { ...syncStatus, last_sync_status: "ok (pool via admin)", pending: false };
 		await applying;
 		expect(w.vm.orderDirty).toBe(false);
+	});
+});
+
+describe("one idempotency key per Apply attempt", () => {
+	const twoAccounts = () =>
+		setPool([
+			subModel("gpt-5", 0, [account("SUB_a", "a@x.com"), account("SUB_b", "b@x.com")]),
+			keyModel("openai", "gpt-4o", 1),
+		]);
+	const keyOfCall = (n) => api.saveLlmPool.mock.calls[n][3];
+
+	it("sends a key with every Apply", async () => {
+		twoAccounts();
+		const w = await mountEditor();
+
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+
+		expect(keyOfCall(0)).toMatch(/^apply-/);
+	});
+
+	it("reuses the key when the answer was lost and the same Apply is retried", async () => {
+		twoAccounts();
+		api.saveLlmPool.mockRejectedValue(new Error("Failed to fetch"));
+		const w = await mountEditor();
+
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+
+		expect(api.saveLlmPool).toHaveBeenCalledTimes(2);
+		expect(keyOfCall(1)).toBe(keyOfCall(0));
+	});
+
+	it("mints a new key after the server answered with an error", async () => {
+		twoAccounts();
+		api.saveLlmPool.mockRejectedValue(
+			Object.assign(new Error("rejected"), { status: 417, messages: ["Could not apply."] })
+		);
+		const w = await mountEditor();
+
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+
+		expect(api.saveLlmPool).toHaveBeenCalledTimes(2);
+		expect(keyOfCall(1)).not.toBe(keyOfCall(0));
+	});
+
+	it("mints a new key after a successful Apply", async () => {
+		twoAccounts();
+		const w = await mountEditor();
+
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+		twoAccounts();
+		await w.vm.load?.();
+		await w.vm.removeAccount(w.vm.rows[0], 1);
+		await idle();
+
+		expect(api.saveLlmPool.mock.calls.length).toBeGreaterThanOrEqual(2);
+		expect(keyOfCall(1)).not.toBe(keyOfCall(0));
 	});
 });

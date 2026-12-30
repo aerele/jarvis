@@ -73,7 +73,7 @@ class TestCollaborationFiles(CommittedCollaborationCase):
 			from jarvis.chat.collaboration_api import get_file
 
 			response = get_file(self.conversation, doc.file_url)
-		self.assertEqual(frappe.local.response.filecontent, "shared actor bytes")
+		self.assertEqual(frappe.local.response.filecontent, b"shared actor bytes")
 		self.assertIsInstance(response, Response)
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(response.get_data(), b"shared actor bytes")

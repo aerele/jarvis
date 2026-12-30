@@ -89,7 +89,7 @@ class TestRoleProfiles(FrappeTestCase):
 
 	def test_standard_tools_allow_excludes_drops_keeps_features(self):
 		allow = set(role_profiles.standard_tools_allow())
-		self.assertEqual(len(allow), 76)
+		self.assertEqual(len(allow), 77)
 		for kept in (
 			"exec",
 			"read",
@@ -113,6 +113,8 @@ class TestRoleProfiles(FrappeTestCase):
 			"jarvis__schedule_run",
 			"jarvis__call_connector",
 			"jarvis__list_connector_actions",
+			# send an approved WhatsApp template for a submitted Sales Invoice / Payment Request
+			"jarvis__send_whatsapp",
 			# read-only computation under the user's own permissions
 			"jarvis__compute",
 		):
@@ -130,15 +132,15 @@ class TestRoleProfiles(FrappeTestCase):
 		):
 			self.assertNotIn(dropped, allow)
 
-	def test_tool_universe_is_105(self):
+	def test_tool_universe_is_106(self):
 		# The v15 standard tier adds query_file, query_report and LCV preview to its 98-tool universe,
 		# and the MCP connector backport adds call_connector / list_connector_actions (103),
-		# and compute after that (104), and get_conversation_history (105), with no overlap and no gap.
+		# and compute after that (104), and get_conversation_history (105), and send_whatsapp (106), with no overlap and no gap.
 		allow = set(role_profiles.standard_tools_allow())
 		drop = set(role_profiles.STANDARD_DROP_TOOLS)
 		self.assertEqual(len(drop), 29)
 		self.assertEqual(allow & drop, set())
-		self.assertEqual(len(allow | drop), 105)
+		self.assertEqual(len(allow | drop), 106)
 
 	def test_shared_core_membership(self):
 		shared = role_profiles.SHARED_CORE_SKILLS

@@ -694,6 +694,18 @@ describe("ApprovalsBoard reviewer scoping (#756)", () => {
 			expect(approvals.getApproval.mock.calls.length).toBe(reads);
 		});
 
+		it("a notice about another item leaves the open one alone", async () => {
+			state.view = reviewerView();
+			await board();
+			const reads = approvals.getApproval.mock.calls.length;
+			socket.emit({ kind: "notice:new", item_name: "AR-9" });
+			await flushPromises();
+			expect(approvals.getApproval.mock.calls.length).toBe(reads);
+			socket.emit({ kind: "notice:closed", item_name: "AR-1" });
+			await flushPromises();
+			expect(approvals.getApproval.mock.calls.length).toBe(reads + 1);
+		});
+
 		it("a new tag brings the question onto the rail", async () => {
 			state.rows = [];
 			state.view = reviewerView();

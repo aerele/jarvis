@@ -10,8 +10,9 @@ from typing import NamedTuple
 from urllib.parse import quote
 
 import frappe
-from frappe.query_builder import Order
-from frappe.query_builder.functions import Coalesce, Count, IfNull
+from frappe.query_builder import Case, CustomFunction, Order
+from frappe.query_builder.functions import Coalesce, Count, IfNull, Sum
+from pypika.functions import Floor
 from pypika.terms import ExistsCriterion
 
 from jarvis.chat import admission, txn, user_settings_api
@@ -237,10 +238,15 @@ def list_conversations(refresh: bool = False) -> list[dict]:
 
 	if not frappe.utils.cint(refresh):
 		prewarm.enqueue_warm_if_due()
+	from jarvis.whatsapp.assistant.chat import flag_ready
+
 	user = frappe.session.user
 	rows = frappe.db.sql(
 		"""
 		SELECT c.name, c.title, c.last_active_at, c.starred, c.file_box,
+		       """
+		+ ("c.whatsapp_assistant" if flag_ready() else "0 AS whatsapp_assistant")
+		+ """,
 		       (SELECT COUNT(*) FROM `tabJarvis Conversation Share` s
 		        WHERE s.conversation = c.name) AS shared_count,
 		       (SELECT COUNT(*) FROM `tabJarvis Chat Message` m
@@ -682,7 +688,10 @@ def create_or_focus_empty(origin_page: str = "") -> str:
 	# uploaded File attached - reusing THAT as a "New Chat" would silently inherit
 	# the file_box confirm-card bypass (jarvis.api.call_tool auto-applies reversible
 	# writes on file_box convs) and adopt a stray File. Exclude both, mirroring
-	# session_lifecycle._reap_empty (which now spares such rows from reaping too).
+	# session_lifecycle._reap_empty (which now spares such rows from reaping too). A chat
+	# started from WhatsApp keeps its limits for good, so it is never a "New Chat" either.
+	from jarvis.whatsapp.assistant.chat import flag_ready
+
 	empty = frappe.db.sql(
 		"""
 		SELECT c.name
@@ -690,6 +699,9 @@ def create_or_focus_empty(origin_page: str = "") -> str:
 		WHERE c.owner = %s AND c.status = 'Active'
 		  AND COALESCE(c.origin_page, '') = %s
 		  AND c.file_box = 0
+		  """
+		+ ("AND c.whatsapp_assistant = 0" if flag_ready() else "")
+		+ """
 		  AND NOT EXISTS (
 		    SELECT 1 FROM `tabJarvis Chat Message` m
 		    WHERE m.conversation = c.name
@@ -800,6 +812,13 @@ def _conversation_history(doc, limit=0, before=0, refresh=None, after=0):
 		"creation",
 		"modified",
 	]
+	# Guard for code served before ``migrate``: until it runs, a column named above can
+	# be missing (``suggested_replies`` was, from minutes to days on some sites), and
+	# selecting it fails with 1054 "Unknown column", so no conversation opens at all.
+	# This query is guarded because it is the one that makes the app unusable. It is not
+	# the fix for an unmigrated site: detecting and reporting that state is a separate
+	# change, so do not copy this pattern query by query. A missing column reads as absent.
+	fields = _existing_columns(MSG, fields)
 	# hidden = internal system rows (e.g. the post-apply continuation prompt):
 	# they feed the agent transcript but never render in the chat UI, so this
 	# filter covers both first load and every resync-after-gap reload.
@@ -922,6 +941,14 @@ _COMPACT_DATA_KEYS = (
 	"coverage",
 	"run",
 )
+
+
+def _existing_columns(doctype: str, fields: list[str]) -> list[str]:
+	"""``fields`` without the ones the doctype's table does not have yet, for code served
+	before ``migrate`` ran. ``get_table_columns`` is cached, and a schema change clears
+	that cache, so the column is read again as soon as migrate adds it."""
+	columns = set(frappe.db.get_table_columns(doctype))
+	return [field for field in fields if field in columns]
 
 
 def _history_page(conversation: str, fields: list, limit, before, refresh, after=0) -> dict:
@@ -1172,10 +1199,12 @@ def _pending_action_cards(messages: list, *, owner: str, conversation: str) -> s
 	A transcript row can outlive its Pending Action, its full close-fence map, or
 	the bounded migration cleanup. Treat the action table as authority: any known
 	durable token that is not a current chat ``Pending`` action for this owner and
-	conversation becomes a terminal no-action response. Return *all* durable
+	conversation becomes a terminal no-action response, except one the user approved
+	(``_is_approved``): it stays pending, without a card. Return *all* durable
 	tokens, including unsafe ones, so the legacy path cannot re-enable one.
 	"""
 	from jarvis.chat.agent_closure import PENDING_ACTION_FENCE_FIELD, pending_action_fences_ready
+	from jarvis.chat.live_draft import _card_of
 	from jarvis.chat.pending_confirm import _epoch, pending_action_is_safe_to_render
 
 	pending = [m for m in messages if m.get("tool_status") == "pending" and m.get("tool_call_id")]
@@ -1220,8 +1249,28 @@ def _pending_action_cards(messages: list, *, owner: str, conversation: str) -> s
 			message["created_at"] = _epoch(row.creation)
 			message["pending_card_safe"] = True
 			continue
+		if _is_approved(row, owner=owner, conversation=conversation):
+			# No Confirm, and not "cancelled" either: the user would send it a second time.
+			# A draft card says so, or an older typed draft would offer Create again.
+			if isinstance((_card_of(row.card) or {}).get("draft"), dict):
+				message["draft_card"] = True
+			message["pending_card"] = None
+			message["pending_card_safe"] = False
+			continue
 		_redact_unsafe_pending_card(message)
 	return set(cards)
+
+
+def _is_approved(row, *, owner: str, conversation: str) -> bool:
+	"""It runs, or it ran and its receipt is not written yet (settle replaces the row)."""
+	from jarvis.chat.pending_actions._store import APPROVED
+
+	return (
+		row.kind == "chat"
+		and row.status in APPROVED
+		and row.owner_user == owner
+		and row.conversation == conversation
+	)
 
 
 def _redact_unsafe_pending_card(row) -> None:
@@ -1263,7 +1312,8 @@ def _fence_legacy_pending_cards(
 
 
 def _stamp_draft_cards(rows: list) -> None:
-	"""``draft_card`` on tool rows: true only for a Pending row whose card carries a ``draft``.
+	"""``draft_card`` on tool rows: true only for a Pending row whose card carries a ``draft``,
+	or for one the user approved whose receipt is not written yet (``_pending_action_cards``).
 
 	With the draft cards feature on, every tool row gets the boolean. With the site flag off,
 	only a row that IS a pending draft card gets it (true: a draft card parked while the flag
@@ -1280,7 +1330,7 @@ def _stamp_draft_cards(rows: list) -> None:
 	for row in rows:
 		if row.get("role") != "tool":
 			continue
-		is_draft = draft_card.is_pending_draft_row(row)
+		is_draft = bool(row.get("draft_card")) or draft_card.is_pending_draft_row(row)
 		if on or is_draft:
 			row["draft_card"] = is_draft
 		if on:
@@ -1413,7 +1463,6 @@ def get_canvas(message: str, name: str | None = None, dark: int = 0) -> dict:
 			_t("You don't have permission to open this file. Ask your workspace admin for access."),
 			frappe.PermissionError,
 		)
-	raw = fdoc.get_content()
 	out = {
 		"name": item.get("name"),
 		"title": item.get("title"),
@@ -1422,6 +1471,7 @@ def get_canvas(message: str, name: str | None = None, dark: int = 0) -> dict:
 	}
 	if typ in ("html", "svg"):
 		# Rendered inline in a sandboxed iframe srcdoc.
+		raw = fdoc.get_content()
 		body = raw.decode("utf-8") if isinstance(raw, bytes) else (raw or "")
 		if typ == "html":
 			from jarvis.chat.canvas import strip_saved_host_client
@@ -1444,7 +1494,11 @@ def get_canvas(message: str, name: str | None = None, dark: int = 0) -> dict:
 		# pdf / image / file → base64 data URL (used by <iframe>/<img>/download).
 		import base64
 
-		data = raw if isinstance(raw, bytes) else (raw or "").encode("utf-8")
+		from jarvis import compat
+
+		# Not get_content(): it decodes an unrecognised binary as windows-1250, and the user
+		# would download other bytes than the file holds.
+		data = compat.file_bytes(fdoc)
 		out["data_url"] = f"data:{_artifact_mime(item)};base64," + base64.b64encode(data).decode("ascii")
 	return out
 
@@ -1483,7 +1537,9 @@ def preview_file(file_url: str) -> dict:
 		return {"kind": "binary"}
 	from jarvis import compat
 	from jarvis.chat.xlsx_charts import extract_charts, preview_cell
+	from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 	from jarvis.tools._docx_text import DocxReadError
+	from jarvis.tools._file_source import MISSING
 	from jarvis.tools.read_file import _resolve_file, read_file
 
 	try:
@@ -1495,6 +1551,18 @@ def preview_file(file_url: str) -> dict:
 		if error == RESOURCE_ERROR:
 			error = "This DOCX is too complex to preview. Split or simplify it, or download the original."
 		return {"kind": "binary", "error": error, "format": "docx"}
+	except (PermissionDeniedError, InvalidArgumentError) as exc:
+		# A click on a file that was deleted, or that this person cannot read (the
+		# message is the same on purpose, so a private file's existence is never
+		# confirmed), is an ordinary outcome for the panel, not a 500 and an Error
+		# Log. All three callers show ``error`` for a binary answer and need no
+		# ``format``: the chat artifact panel and the file preview dialog in the SPA,
+		# and the PWA preview sheet (its fallback block). The tool keeps raising: that
+		# is what the model sees from ``read_file``. This clause must stay after
+		# ``DocxReadError``, which is an ``InvalidArgumentError`` too.
+		if str(exc) != MISSING:
+			raise
+		return {"kind": "binary", "error": "This file is no longer available."}
 	if data.get("format") == "docx":
 		from jarvis.tools._docx_preview import document_view
 
@@ -1663,7 +1731,8 @@ def clear_chat_history() -> dict:
 	``deleted`` counts the conversations this request deleted. ``kept`` names the
 	skipped ones (kept because a reply is in progress or retained count evidence), and
 	``retained_count_plan_names`` identifies the latter subset when it is nonempty.
-	``failed`` counts and ``failed_names`` names the ones an error left undeleted. The
+	``failed`` counts and ``failed_names`` names the ones an error left undeleted;
+	``failed_not_tried`` (only when above 0) says how many of them were never tried. The
 	names let the client tell whether its open chat still exists without reading the
 	list again. Every listed conversation is in exactly one of deleted, skipped,
 	failed, or already gone (deleted by someone else meanwhile, not reported).
@@ -1682,10 +1751,12 @@ def clear_chat_history() -> dict:
 	kept: list[str] = []
 	retained_count_plan_names: list[str] = []
 	failed: list[str] = []
+	not_tried = 0
 	failures_in_a_row = 0
 	for at, name in enumerate(names):
 		if failures_in_a_row >= _FAILURES_IN_A_ROW_THAT_END_THE_REQUEST:
 			failed.extend(names[at:])
+			not_tried = len(names) - at
 			break
 		try:
 			outcome = _delete_idle_conversation(name)
@@ -1720,6 +1791,10 @@ def clear_chat_history() -> dict:
 		# Optional for a compatible response shape on older client releases. A
 		# client that does not know this field keeps its existing generic notice.
 		result["retained_count_plan_names"] = retained_count_plan_names
+	if not_tried:
+		# Optional, same rule: how many of ``failed`` were skipped after the run of
+		# failures, never tried. They stay counted in ``failed`` and ``failed_names``.
+		result["failed_not_tried"] = not_tried
 	return result
 
 
@@ -2261,7 +2336,7 @@ def _confirm_typed_items(conversation, items):
 				"ok": False,
 				"error": {
 					"code": "InternalError",
-					"message": "We couldn't complete that confirmation. Reload the chat and try again.",
+					"message": "The confirm step crashed and returned no result. Reload the chat to see if it ran, then confirm again if not.",
 				},
 			}
 		if single:
@@ -3625,14 +3700,14 @@ def _persona_feature_enabled() -> bool:
 		return True
 
 
-def _est_tokens(text: str | None) -> int:
-	"""Rough token estimate for ``text`` (~4 chars/token, the standard English
-	approximation). We can't do better: agent's gateway stream doesn't emit
-	real per-turn token counts, so everything here is clearly labelled an
-	estimate in the UI."""
-	if not text:
-		return 0
-	return (len(text) + 3) // 4
+# Characters, not bytes (LENGTH counts bytes, which over-counts non-English text).
+_CHAR_LENGTH = CustomFunction("CHAR_LENGTH", ["text"])
+
+
+def _est_tokens(field):
+	"""SQL for a rough token estimate of a text column: ~4 chars/token, rounded up,
+	0 when empty. Everything built on it is labelled an estimate in the UI."""
+	return Coalesce(Floor((_CHAR_LENGTH(field) + 3) / 4), 0)
 
 
 def _tool_label(name: str | None) -> str:
@@ -3838,19 +3913,64 @@ def get_usage(conversation: str | None = None) -> dict:
 
 		out["context"] = compaction.context_payload(conversation)
 
-	rows = frappe.get_all(
-		MSG,
-		filters={"conversation": ["in", convs]},
-		fields=["conversation", "content", "tool_args", "tool_result", "creation"],
+	# The database adds these up. Reading the text of every message to measure it
+	# here grew with the user's whole history.
+	msg, conv = frappe.qb.DocType(MSG), frappe.qb.DocType(CONV)
+	tokens = _est_tokens(msg.content) + _est_tokens(msg.tool_args) + _est_tokens(msg.tool_result)
+	total, month, chat = (
+		frappe.qb.from_(msg)
+		.join(conv)
+		.on(conv.name == msg.conversation)
+		.where(conv.owner == user)
+		.select(
+			Sum(tokens),
+			Sum(Case().when(msg.creation >= month_start, tokens).else_(0)),
+			Sum(Case().when(msg.conversation == (conversation or ""), tokens).else_(0)),
+		)
+	).run()[0]
+	out["total_tokens"], out["month_tokens"], out["chat_tokens"] = (
+		int(total or 0),
+		int(month or 0),
+		int(chat or 0),
 	)
-	for m in rows:
-		t = _est_tokens(m.content) + _est_tokens(m.tool_args) + _est_tokens(m.tool_result)
-		out["total_tokens"] += t
-		if m.creation and get_datetime(m.creation) >= month_start:
-			out["month_tokens"] += t
-		if conversation and m.conversation == conversation:
-			out["chat_tokens"] += t
 	return out
+
+
+@frappe.whitelist(methods=["POST"])
+def get_usage_dashboard(period: str = "30d", scope: str = "me") -> dict:
+	"""Usage history of the current user, or of the workspace when ``scope='workspace'``
+	and the caller is a Jarvis Admin / System Manager. Owner-scoped by default."""
+	require_jarvis_access()
+	from jarvis.chat.usage_dashboard import build_usage_dashboard
+
+	return build_usage_dashboard(
+		user=frappe.session.user,
+		period=period.strip() if isinstance(period, str) else "30d",
+		scope=scope.strip() if isinstance(scope, str) else "me",
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def get_subscription_usage(retry: bool = False) -> dict:
+	"""Plan limits (5-hour and weekly) of the workspace's Claude / ChatGPT subscriptions,
+	from the cache. ``refreshing`` is true while a job reads newer ones: ask again shortly.
+	``retry`` is the user's own Retry after a failure. Members get an empty list with
+	``authorized: False``: the plan belongs to the workspace, so only admins see it."""
+	require_jarvis_access()
+	from jarvis.chat.subscription_usage import read_plan_usage
+
+	return read_plan_usage(frappe.session.user, retry=bool(retry))
+
+
+@frappe.whitelist(methods=["POST"])
+def get_provider_balances(retry: bool = False) -> dict:
+	"""API credit and key spending limits of the workspace's own API keys, from the cache;
+	``refreshing`` and ``retry`` as above. Members get an empty list with
+	``authorized: False``. Never returns a key or anything about platform keys."""
+	require_jarvis_access()
+	from jarvis.chat.provider_balances import read_provider_balances
+
+	return read_provider_balances(frappe.session.user, retry=bool(retry))
 
 
 @frappe.whitelist(methods=["POST"])

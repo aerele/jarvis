@@ -54,7 +54,13 @@ vi.mock("frappe-ui", () => ({
 	toast: { error: vi.fn(), success: vi.fn() },
 	confirmDialog: vi.fn(),
 }));
-vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+const route = vi.hoisted(() => ({ state: null }));
+vi.mock("vue-router", async () => {
+	const { reactive } = await import("vue");
+	const state = reactive({ hash: "" });
+	route.state = state;
+	return { useRouter: () => ({ push: vi.fn(), currentRoute: { value: state } }) };
+});
 vi.mock("@/components/LayoutHeader.vue", () => ({
 	default: {
 		template: "<header><slot name='left-header' /><slot name='right-header' /></header>",
@@ -66,6 +72,25 @@ vi.mock("@/components/learning/AppLearningCard.vue", () => ({
 		methods: { reload() {} },
 	},
 }));
+vi.mock("@/components/learning/SkillCandidates.vue", () => ({
+	default: {
+		props: ["history"],
+		emits: ["count"],
+		template:
+			"<section class='skill-candidates' @click='$emit(\"count\", 2)'>Skill candidates list</section>",
+	},
+}));
+vi.mock("@/components/learning/AutofillList.vue", () => ({
+	default: {
+		template: "<section class='autofill-list'>Autofill list</section>",
+	},
+}));
+vi.mock("./SyncPill.vue", () => ({
+	default: {
+		template: "<div class='sync-pill' />",
+		methods: { checkNow() {} },
+	},
+}));
 vi.mock("@/utils/datetime", () => ({ timeAgo: () => "1 day ago", exactDate: (d) => String(d) }));
 vi.mock("@/branding", () => ({ brand: { agentName: "Jarvis" } }));
 vi.mock("@/lib/errors", () => ({ errHtml: (e) => String(e) }));
@@ -73,7 +98,7 @@ vi.mock("@/lib/errors", () => ({ errHtml: (e) => String(e) }));
 const api = vi.hoisted(() => ({
 	runPatternAnalysisNow: vi.fn(),
 	getLearningSettings: vi.fn(() =>
-		Promise.resolve({ settings: { pattern_learning_enabled: 1 } })
+		Promise.resolve({ settings: { pattern_learning_enabled: 1, pattern_autofill_enabled: 1 } })
 	),
 	setLearningSettings: vi.fn(),
 	getLearningStatus: vi.fn(() => Promise.resolve({ enabled: 1 })),
@@ -88,12 +113,16 @@ function btn(w, text) {
 }
 
 describe("AnalysisTab", () => {
-	beforeEach(() => vi.clearAllMocks());
+	beforeEach(() => {
+		vi.clearAllMocks();
+		route.state.hash = "";
+	});
 
 	it("is clean: settings, Past runs, custom apps; no Personalisation card or old text", async () => {
 		const w = mount(AnalysisTab);
 		await flushPromises();
 		expect(w.text()).toContain("Behavioural learning");
+		expect(w.text()).toContain("Auto-fill invoices and orders from past data");
 		expect(w.text()).toContain("Past runs");
 		expect(w.text()).toContain("Learn from custom apps");
 		expect(w.text()).not.toContain("Personalisation questions");
@@ -118,14 +147,46 @@ describe("AnalysisTab", () => {
 		});
 		const w = mount(AnalysisTab);
 		await flushPromises();
-		await btn(w, "Show").trigger("click");
+		await btn(w, "Past runs").trigger("click");
 		await flushPromises();
 		expect(api.listLearningRuns).toHaveBeenCalled();
 		expect(w.text()).toContain("Site data");
 		expect(w.text()).toContain("Scheduled");
 		expect(w.text()).toContain("12");
-		await btn(w, "Hide").trigger("click");
+		await btn(w, "Back to settings").trigger("click");
 		expect(w.text()).not.toContain("Site data");
+	});
+
+	it("Save sends the settings loaded from the server back, autofill toggle included", async () => {
+		api.getLearningSettings.mockResolvedValueOnce({
+			settings: {
+				pattern_learning_enabled: 1,
+				pattern_autofill_enabled: 0,
+				pattern_window_start: "22:00",
+				pattern_window_end: "05:00",
+				pattern_max_proposals_per_run: 20,
+				pattern_row_budget_per_night: 100000,
+			},
+		});
+		api.setLearningSettings.mockResolvedValue({ settings: {} });
+		const w = mount(AnalysisTab);
+		await flushPromises();
+		await btn(w, "Save").trigger("click");
+		await flushPromises();
+		expect(api.setLearningSettings).toHaveBeenCalledWith(
+			expect.objectContaining({ pattern_learning_enabled: 1, pattern_autofill_enabled: 0 })
+		);
+	});
+
+	it("a failed save reports the error and never claims success", async () => {
+		const { toast } = await import("frappe-ui");
+		api.setLearningSettings.mockRejectedValue(new Error("server unavailable"));
+		const w = mount(AnalysisTab);
+		await flushPromises();
+		await btn(w, "Save").trigger("click");
+		await flushPromises();
+		expect(toast.error).toHaveBeenCalledWith("Error: server unavailable");
+		expect(toast.success).not.toHaveBeenCalled();
 	});
 
 	it("How it works opens the guide", async () => {
@@ -135,5 +196,49 @@ describe("AnalysisTab", () => {
 		await btn(w, "How it works").trigger("click");
 		expect(w.text()).toContain("How Behavioural Learning works");
 		expect(w.text()).toContain("Where findings go");
+	});
+
+	it("switches between Settings, Skill candidates, and Auto-filling", async () => {
+		const w = mount(AnalysisTab);
+		await flushPromises();
+		await btn(w, "Skill candidates").trigger("click");
+		expect(w.find(".skill-candidates").exists()).toBe(true);
+		expect(btn(w, "History")).toBeTruthy();
+		await btn(w, "Auto-filling").trigger("click");
+		expect(w.find(".autofill-list").exists()).toBe(true);
+	});
+
+	it("non-admin reviewers land on Skill candidates without Settings or Run analysis", async () => {
+		const w = mount(AnalysisTab, { props: { canAdmin: false } });
+		await flushPromises();
+		expect(w.find(".skill-candidates").exists()).toBe(true);
+		expect(btn(w, "Settings")).toBeFalsy();
+		expect(btn(w, "Run analysis now")).toBeFalsy();
+		expect(api.getLearningStatus).not.toHaveBeenCalled();
+	});
+
+	it("an admin who follows the badge link lands on Skill candidates, not Settings", async () => {
+		route.state.hash = "#analysis?section=candidates";
+		const w = mount(AnalysisTab, { props: { canAdmin: true } });
+		await flushPromises();
+		expect(w.find(".skill-candidates").exists()).toBe(true);
+	});
+
+	it("the badge link also works when the tab is already open", async () => {
+		const w = mount(AnalysisTab, { props: { canAdmin: true } });
+		await flushPromises();
+		expect(w.find(".skill-candidates").exists()).toBe(false);
+		route.state.hash = "#analysis?section=candidates";
+		await flushPromises();
+		expect(w.find(".skill-candidates").exists()).toBe(true);
+	});
+
+	it("tells the page when the pending candidate count changes, so the badge refreshes", async () => {
+		const w = mount(AnalysisTab, { props: { canAdmin: false } });
+		await flushPromises();
+		await w.find(".skill-candidates").trigger("click");
+		expect(w.emitted("changed")).toHaveLength(1);
+		await w.find(".skill-candidates").trigger("click"); // same count again
+		expect(w.emitted("changed")).toHaveLength(1);
 	});
 });

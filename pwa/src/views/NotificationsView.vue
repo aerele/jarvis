@@ -41,7 +41,7 @@ function relTime(at) {
 function open(item) {
 	markRead(item.id);
 	if (item.conversation) router.push(`/c/${item.conversation}`);
-	else router.push("/");
+	else router.push("/chats");
 }
 </script>
 

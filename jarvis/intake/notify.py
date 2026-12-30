@@ -38,14 +38,14 @@ def notify(user: str, subject: str, doc=None, link: str | None = None) -> None:
 		frappe.log_error(title="Jarvis intake: bell failed", message=frappe.get_traceback())
 
 
-def _opens(user: str, row, board_path: str | None = None) -> dict:
-	"""Where a bell takes ``user``. A Jarvis user lands in the app (``board_path`` or the
-	File Box Intake list); anyone else (an uploader who only has the desk) gets the desk
+def _opens(user: str, row) -> dict:
+	"""Where a bell takes ``user``. A Jarvis user lands in the File Box
+	Intake list; anyone else (an uploader who only has the desk) gets the desk
 	form of ``row``, the one place they can press Retry."""
 	from jarvis.permissions import has_jarvis_access
 
 	if has_jarvis_access(user):
-		return {"link": board_path or FILE_BOX_LINK}
+		return {"link": FILE_BOX_LINK}
 	return {"doc": frappe._dict(doctype=ACTIVITY, name=row.get("name"))} if row.get("name") else {}
 
 
@@ -85,14 +85,3 @@ def rejected(row, reason: str) -> None:
 	file_name = _file_name(row)
 	head = "Rejected by reviewer" + (f": {reason}" if reason else "")
 	notify(row.event_user, f"{file_name}: {head}" if file_name else head, **_opens(row.event_user, row))
-
-
-def review_needed(user: str, request, file_name: str) -> None:
-	"""Tell a reviewer a request is waiting. Opens the board for a Jarvis user."""
-	subject = f"Review needed: {file_name or request.title}"
-	notify(
-		user,
-		subject,
-		**_opens(user, {}, board_path=f"/jarvis/approvals/{request.name}")
-		| {"doc": frappe._dict(doctype="Jarvis Approval Request", name=request.name)},
-	)

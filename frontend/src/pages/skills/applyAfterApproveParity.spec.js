@@ -18,7 +18,6 @@ const APP = path.resolve(__dirname, "../../../..");
 const read = (p) => fs.readFileSync(path.join(APP, p), "utf8");
 
 const reviewTab = read("frontend/src/pages/skills/ReviewTab.vue");
-const insightDialog = read("frontend/src/components/learning/InsightApplyDialog.vue");
 const skillsPy = read("jarvis/chat/custom_skills_api.py");
 const learnedPy = read("jarvis/chat/learned_api.py");
 
@@ -35,15 +34,9 @@ describe("apply after approve: servers flag it, the client runs it", () => {
 		expect(learnedPy).toContain('"needs_apply": apply_would_push(row_name)');
 	});
 
-	it("an approval or applied insight with needs_apply runs the push", () => {
+	it("an approval with needs_apply runs the push", () => {
 		const decide = fnBody(reviewTab, "async function decideSkillPromo(");
 		expect(decide).toContain("if (approve && r && r.needs_apply) pushSharedSkills();");
-		expect(reviewTab).toContain('@applied="onInsightApplied"');
-		const insight = fnBody(reviewTab, "function onInsightApplied(");
-		expect(insight).toContain("if (e && e.needs_apply) pushSharedSkills();");
-		expect(insightDialog).toContain(
-			'emit("applied", { skill_name: skill, needs_apply: needsApply })'
-		);
 	});
 
 	it("the push never depends on a mounted pill", () => {
@@ -57,13 +50,12 @@ describe("apply after approve: servers flag it, the client runs it", () => {
 		expect((reviewTab.match(/<SyncPill /g) || []).length).toBe(1);
 		const pillAt = reviewTab.indexOf('<SyncPill ref="syncPill"');
 		expect(pillAt).toBeLessThan(
-			reviewTab.indexOf("<template v-if=\"queueType === 'candidates'\">")
+			reviewTab.indexOf("<template v-if=\"only === 'promotions'\">")
 		);
 	});
 
 	it("no copy still promises a push that never comes", () => {
 		const flat = (t) => t.replace(/\s+/g, " ");
-		expect(flat(insightDialog)).not.toContain("next skills push");
-		expect(flat(insightDialog)).toContain("updates your assistant");
+		expect(flat(reviewTab)).not.toContain("next skills push");
 	});
 });

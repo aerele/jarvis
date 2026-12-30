@@ -67,7 +67,7 @@ import {
 	stripAgentBlocks,
 	toolStatus,
 } from "../lib/blocks";
-import { spanBetween } from "../lib/time";
+import { settledFailureMs, spanBetween } from "../lib/time";
 import { proposedLabel } from "../lib/cardAge.js";
 import { sortPendingCards } from "../lib/sortPendingCards.js";
 import {
@@ -117,7 +117,8 @@ import DraftReceipt from "../components/DraftReceipt.vue";
 import DraftSheet from "../components/DraftSheet.vue";
 import DecisionSheet from "../components/DecisionSheet.vue";
 import FilePreviewSheet from "../components/FilePreviewSheet.vue";
-import { turnErrorInfo, showsRawReason } from "../../../jarvis/public/js/turn_errors.mjs";
+import { turnErrorInfo } from "../../../jarvis/public/js/turn_errors.mjs";
+import { failureLine } from "../lib/failureLine.js";
 import {
 	cancelCopy,
 	failureCopy,
@@ -133,6 +134,9 @@ import Sheet from "../components/Sheet.vue";
 import SkillChips from "../components/SkillChips.vue";
 import ThinkingIndicator from "../components/ThinkingIndicator.vue";
 import VersionPill from "../components/VersionPill.vue";
+import { canShare, shareAnswer } from "../lib/shareAnswer.js";
+import { haptic } from "../lib/haptics";
+import { clearChatNotifications } from "../lib/push";
 // Lazy: the voice sheet pulls in the shared audio recorder, and a user who never
 // taps the mic should never pay for it.
 const VoiceSheet = defineAsyncComponent(() => import("../components/VoiceSheet.vue"));
@@ -385,11 +389,33 @@ function onSelectionAction(key, text) {
 	if (key === "reply") replyWith(text);
 	else if (key === "read") reader.speak("selection", text);
 }
+// Share: the phone's share sheet, or a copy where there is none. The chip says
+// "Copied" for a moment, so a copy is not silent.
+const shareCanSheet = canShare();
+const sharedKey = ref("");
+let sharedTimer = null;
+async function shareReply(key, e) {
+	const text = replyBodyText(e);
+	haptic("tap");
+	const result = await shareAnswer({ title: title.value, text });
+	if (result === "copied") {
+		sharedKey.value = key;
+		clearTimeout(sharedTimer);
+		sharedTimer = setTimeout(() => (sharedKey.value = ""), 1600);
+	} else if (result === "failed") haptic("warn");
+}
 // Listen: the phone's own voice (shared/read_aloud.mjs); no chip where it has none.
 // One reading at a time; it stops on a chat switch and on leaving the chat.
 const reader = createReader(window);
 const speakingId = ref(null);
 reader.subscribe((id) => (speakingId.value = id));
+watch(
+	convId,
+	(id) => {
+		clearChatNotifications(id).catch(() => {});
+	},
+	{ immediate: true }
+);
 watch(convId, () => {
 	reader.stop();
 	replyQuote.value = "";
@@ -749,6 +775,8 @@ function errorNote(m) {
 		provider: m.provider,
 		// An admin is told the fix; a member, who can do it for them.
 		admin: !!globalThis.window?.is_jarvis_admin,
+		brand: agentName,
+		failedAtMs: settledFailureMs(m.modified || m.creation),
 	});
 }
 
@@ -794,8 +822,10 @@ async function sendAgain(m) {
 		await load(true);
 	} catch (e) {
 		if (isCurrent(cid, generation))
-			errorBanner.value =
-				"Couldn't send that again. Check your connection and try once more.";
+			errorBanner.value = failureCopy(
+				e,
+				"The resend was not confirmed. Check this chat for your message, then tap Send again if it is missing."
+			);
 	} finally {
 		if (retryingId.value === m.name) retryingId.value = "";
 	}
@@ -821,9 +851,12 @@ async function reportError(m, err) {
 			openTab: (url, target) => window.open(url, target),
 			navigate: (url) => window.location.assign(url),
 		});
-		if (!opened) errorBanner.value = "Couldn't open Support. Try again.";
+		if (!opened)
+			errorBanner.value =
+				"This reply has no error details to send. Open Support and describe the problem yourself.";
 	} catch {
-		errorBanner.value = "Couldn't open Support. Try again.";
+		errorBanner.value =
+			"Support page did not open and the browser gave no reason. Reload the page, then try again.";
 	} finally {
 		reportingFor.value = "";
 	}
@@ -1066,7 +1099,7 @@ async function load(force = false, staleRetry = true) {
 		if (current())
 			errorBanner.value = failureCopy(
 				e,
-				"Couldn't load this chat. Check your connection, then reopen it."
+				"This chat would not open. Your messages are still saved. Check your internet connection, then reopen it."
 			);
 	} finally {
 		if (current()) {
@@ -1287,7 +1320,8 @@ async function sendSuggestion(text) {
 			orderedPending.value.map((p) => p.token)
 		);
 	} catch {
-		errorBanner.value = "Could not send that message. Try again.";
+		errorBanner.value =
+			"The app failed before the message left this device. Send it again, or reload the page.";
 		return;
 	}
 	const completion = dispatchRequest(request);
@@ -1337,7 +1371,8 @@ async function send() {
 			plusSendContext()
 		);
 	} catch {
-		errorBanner.value = "Could not prepare the message. Your draft is preserved.";
+		errorBanner.value =
+			"The app failed before the message left this device. Your draft is kept. Send it again, or reload the page.";
 		return;
 	}
 	if (!cid) Object.assign(request, recoveryState.newChatPicks);
@@ -1410,7 +1445,8 @@ async function retryRequest(request, sameId = false) {
 	try {
 		if (!sendRecovery.retry(request, sameId)) return;
 	} catch {
-		errorBanner.value = "Could not prepare the retry. Your message is preserved.";
+		errorBanner.value =
+			"The app failed before the message left this device. It is kept. Retry it, or reload the page.";
 		return;
 	}
 	await dispatchRequest(request, sameId);
@@ -1428,7 +1464,7 @@ async function checkRequest(request) {
 		sendRecovery.settle(request, outcome, operation);
 		if (request.state === "uncertain")
 			request.note =
-				"Delivery is still unknown. No second message was sent. Check again later or ask support to inspect this conversation.";
+				"Delivery is still not confirmed. No second message was sent. Check again later, or report the problem.";
 	} catch (error) {
 		if (
 			request.id !== attempt ||
@@ -1504,8 +1540,7 @@ function editAsNew(request) {
 	sendRecovery.remove(request);
 	saveDraft();
 	if (!request.conversation) openNewChatComposer();
-	errorBanner.value =
-		"This is a new draft. The original request may already have executed; sending again could duplicate work.";
+	errorBanner.value = `Message may have already run. ${agentName} may have started your first request. Sending again could repeat its work. Check this chat for finished actions, and send only if nothing was done.`;
 }
 function downloadRecoveryBackup() {
 	saveDraft();
@@ -1608,7 +1643,7 @@ watch(
 				sendRecovery.remove(request);
 				if (res.ok === false)
 					errorBanner.value =
-						"The confirmation was processed, but one or more actions failed. Check the action receipts before continuing.";
+						"The confirmation went through, but one or more actions failed. Check the action receipts before you continue.";
 			} else {
 				if (
 					res.queued &&
@@ -1890,8 +1925,11 @@ function onEvent(p) {
 			sendBusy.value = false;
 			live.value = null;
 			if (!ignored) {
-				const info = turnErrorInfo(p.error, p.code);
-				errorBanner.value = `${info.headline}. ${info.hint}`;
+				const info = turnErrorInfo(p.error, p.code, {
+					admin: !!globalThis.window?.is_jarvis_admin,
+					brand: agentName,
+				});
+				errorBanner.value = failureLine(info);
 			}
 			if (p.message_id)
 				errorMeta.value = { ...errorMeta.value, [p.message_id]: p.code || "" };
@@ -2120,7 +2158,7 @@ onUnmounted(() => {
 
 <template>
 	<div class="jv-bar">
-		<button class="jv-icon-btn" aria-label="Back" @click="router.push('/')">
+		<button class="jv-icon-btn" aria-label="Back" @click="router.push('/chats')">
 			<svg
 				viewBox="0 0 24 24"
 				width="20"
@@ -2223,11 +2261,9 @@ onUnmounted(() => {
 					<div v-if="it.msg.stopped" class="jv-stopped">You stopped this reply.</div>
 					<!-- aerele/jarvis#2191: Listen under each finished reply (Reply is offered
 					     on text selected in it, by the selection bar below) -->
-					<div
-						v-if="reader.supported && it.view.html && !exportSummary(it.msg)"
-						class="jv-msg-acts"
-					>
+					<div v-if="it.view.html && !exportSummary(it.msg)" class="jv-msg-acts">
 						<button
+							v-if="reader.supported"
 							type="button"
 							class="jv-msg-act"
 							:class="{ 'jv-msg-act-on': speakingId === it.key }"
@@ -2257,6 +2293,56 @@ onUnmounted(() => {
 								<path d="M19 5a10 10 0 0 1 0 14" />
 							</svg>
 							{{ speakingId === it.key ? "Stop" : "Listen" }}
+						</button>
+						<button
+							type="button"
+							class="jv-msg-act"
+							:class="{ 'jv-msg-act-on': sharedKey === it.key }"
+							@click="shareReply(it.key, $event)"
+						>
+							<svg
+								v-if="sharedKey === it.key"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<path d="M20 6 9 17l-5-5" />
+							</svg>
+							<svg
+								v-else-if="!shareCanSheet"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.8"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<rect x="9" y="9" width="12" height="12" rx="2" />
+								<path
+									d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"
+								/>
+							</svg>
+							<svg
+								v-else
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.8"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								aria-hidden="true"
+							>
+								<path d="M12 3v12M8 7l4-4 4 4" />
+								<path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
+							</svg>
+							{{
+								sharedKey === it.key ? "Copied" : shareCanSheet ? "Share" : "Copy"
+							}}
 						</button>
 					</div>
 					<!-- the user's likely next messages, under the latest reply only
@@ -2350,12 +2436,11 @@ onUnmounted(() => {
 						{{ it.err.headline }}
 					</div>
 					<div v-else-if="it.err" class="jv-msg-error">
-						<strong>{{ it.err.headline }}</strong>
-						<div v-if="it.err.models" class="jv-msg-error-models">
-							<div v-for="(mod, mdi) in it.err.models" :key="mdi">
-								<strong>{{ mod.model }}</strong> {{ mod.reason }}. {{ mod.next }}
-							</div>
+						<div v-if="it.err.card.side?.label" class="jv-msg-error-side">
+							{{ it.err.card.side.label }}
 						</div>
+						<strong>{{ it.err.headline }}</strong>
+						<p v-if="it.err.card.reason">{{ it.err.card.reason }}</p>
 						<p>
 							{{ it.err.hint }}
 							<a
@@ -2386,11 +2471,6 @@ onUnmounted(() => {
 						>
 							Report error
 						</button>
-						<pre
-							v-if="showsRawReason(it.err) && it.msg.error"
-							class="jv-msg-error-raw"
-							>{{ it.msg.error }}</pre
-						>
 					</div>
 					<MessageMedia
 						:items="it.msg.canvas"
@@ -2782,7 +2862,8 @@ onUnmounted(() => {
 	min-width: 0;
 }
 .jv-head-title {
-	font-size: 14.5px;
+	font-size: 16px;
+	line-height: 22px;
 	font-weight: 600;
 	color: var(--ink9);
 	overflow: hidden;
@@ -2790,7 +2871,8 @@ onUnmounted(() => {
 	white-space: nowrap;
 }
 .jv-head-sub {
-	font-size: 11.5px;
+	font-size: 13px;
+	line-height: 18px;
 	color: var(--ink5);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -2800,8 +2882,8 @@ onUnmounted(() => {
 .jv-thread {
 	display: flex;
 	flex-direction: column;
-	gap: 14px;
-	padding: 16px 14px 12px;
+	gap: 16px;
+	padding: 16px 16px 12px;
 }
 .jv-msg-user {
 	display: flex;
@@ -2812,13 +2894,13 @@ onUnmounted(() => {
    it is plain body copy, and a saturated block beside it fights for attention
    it doesn't need. Same treatment as the native app. */
 .jv-bubble-user {
-	max-width: 82%;
-	padding: 10px 13px;
-	border-radius: 16px 16px 5px 16px;
+	max-width: 85%;
+	padding: 10px 14px;
+	border-radius: 16px 16px 4px 16px;
 	background: var(--accent-bg);
-	color: var(--ink8);
-	font-size: 13.5px;
-	line-height: 1.45;
+	color: var(--ink9);
+	font-size: 16px;
+	line-height: 24px;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
@@ -2870,15 +2952,15 @@ onUnmounted(() => {
 }
 .jv-msg-acts {
 	display: flex;
-	gap: 6px;
-	margin-top: 6px;
+	gap: 8px;
+	margin-top: 8px;
 }
 .jv-msg-act {
 	display: inline-flex;
 	align-items: center;
-	gap: 5px;
-	min-height: 32px;
-	padding: 4px 10px;
+	gap: 6px;
+	min-height: 36px;
+	padding: 4px 12px;
 	border: 1px solid var(--border);
 	border-radius: 999px;
 	background: transparent;
@@ -2908,6 +2990,10 @@ onUnmounted(() => {
 .jv-msg-error p {
 	margin: 2px 0 0;
 }
+.jv-msg-error-side {
+	font-size: 12px;
+	color: var(--ink5);
+}
 .jv-err-link {
 	font: inherit;
 	color: inherit;
@@ -2917,15 +3003,6 @@ onUnmounted(() => {
 	cursor: pointer;
 	text-decoration: underline;
 	text-underline-offset: 2px;
-}
-.jv-msg-error-models {
-	margin: 4px 0 0;
-}
-.jv-msg-error-raw {
-	margin: 4px 0 0;
-	font: inherit;
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
 }
 .jv-recovering {
 	margin: 8px 0 0;
@@ -2959,10 +3036,11 @@ onUnmounted(() => {
 	color: var(--ink4);
 }
 
+/* Replies read at phone body size: 16/24, primary ink. */
 .jv-md {
-	font-size: 14px;
-	line-height: 1.6;
-	color: var(--ink7);
+	font-size: 16px;
+	line-height: 24px;
+	color: var(--ink9);
 	overflow-wrap: anywhere;
 }
 
@@ -3015,7 +3093,7 @@ onUnmounted(() => {
 	color: var(--ink4);
 }
 .jv-md :deep(p) {
-	margin: 0 0 8px;
+	margin: 0 0 12px;
 }
 .jv-md :deep(p:last-child) {
 	margin-bottom: 0;
@@ -3029,16 +3107,16 @@ onUnmounted(() => {
 	line-height: 1.3;
 }
 .jv-md :deep(h1) {
-	font-size: 19px;
+	font-size: 20px;
 }
 .jv-md :deep(h2) {
-	font-size: 16.5px;
+	font-size: 18px;
 }
 .jv-md :deep(h3) {
-	font-size: 15px;
+	font-size: 16px;
 }
 .jv-md :deep(strong) {
-	color: var(--ink8);
+	color: var(--ink9);
 	font-weight: 600;
 }
 .jv-md :deep(a) {
@@ -3064,10 +3142,10 @@ onUnmounted(() => {
 	border: 1px solid var(--border);
 	border-radius: 8px;
 	background: var(--card2);
-	font-size: 12.5px;
+	font-size: 14px;
 }
 .jv-md :deep(code) {
-	font-size: 12.5px;
+	font-size: 14px;
 	background: var(--card2);
 	padding: 1px 5px;
 	border-radius: 5px;
@@ -3078,7 +3156,7 @@ onUnmounted(() => {
 }
 .jv-md :deep(table) {
 	border-collapse: collapse;
-	font-size: 12.5px;
+	font-size: 14px;
 	white-space: nowrap;
 }
 .jv-md :deep(th),

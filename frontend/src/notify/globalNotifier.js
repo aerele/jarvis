@@ -9,7 +9,7 @@
 //   - tab hidden            → browser Notification (opt-in: localStorage
 //     `jarvis-notify` === "1" AND Notification.permission === "granted"),
 //     tag `jarvis-<conversation>` + renotify so bursts alert again.
-//   - visible but elsewhere → in-app toast (bottom-right, see NotifyToaster),
+//   - visible but elsewhere → in-app toast (see NotifyToaster),
 //     never a browser notification.
 //   - visible on the event's conversation → no attention signal (ChatView renders it).
 // All conversation events, including the open chat, invalidate server-owned
@@ -27,11 +27,13 @@ import { fenceAccept, fenceReject } from "@/utils/eventFence";
 import { brand } from "@/branding";
 import { draftTitleOfItem } from "../../../jarvis/public/js/shared/draft_pending.mjs";
 import { macroDoneSignal } from "@/lib/macroRunOutcome";
+import { loadNotices, noticePath, onNoticeEvent, openNoticeLink } from "./notices";
 
 // ---- toast state (rendered by NotifyToaster.vue) -----------------------------
 const MAX_TOASTS = 3;
 const TOAST_MS = 6000;
-const toasts = ref([]); // [{ id, title, body, onClick }]
+const WAITING_TOAST_MS = 12000;
+const toasts = ref([]); // [{ id, title, body, onClick, waiting }]
 let _seq = 0;
 const _timers = new Map();
 
@@ -39,33 +41,44 @@ export function useToasts() {
 	return toasts;
 }
 
-export function pushToast({ title, body, onClick }) {
+// `waiting`: something needs this user's answer. On desktop it stays longer and stands out.
+export function pushToast({ title, body, onClick, waiting = false }) {
 	const id = ++_seq;
 	const next = [
 		...toasts.value,
-		{ id, title: title || brand.agentName, body: body || "", onClick },
+		{ id, title: title || brand.agentName, body: body || "", onClick, waiting },
 	];
 	// max 3 stacked — drop the oldest (and its timer) instead of growing a pile
 	while (next.length > MAX_TOASTS) {
 		const drop = next.shift();
-		const tm = _timers.get(drop.id);
-		if (tm) clearTimeout(tm);
-		_timers.delete(drop.id);
+		holdToast(drop.id);
 	}
 	toasts.value = next;
-	_timers.set(
-		id,
-		setTimeout(() => dismissToast(id), TOAST_MS)
-	);
+	startToastTimer(id);
 	return id;
 }
 
-export function dismissToast(id) {
+// (Re)start a toast's countdown; also what the toaster calls when the pointer leaves it.
+export function startToastTimer(id) {
+	const t = toasts.value.find((x) => x.id === id);
+	if (!t) return;
+	holdToast(id);
+	const ms = t.waiting && !useShellStore().mobile ? WAITING_TOAST_MS : TOAST_MS;
+	_timers.set(
+		id,
+		setTimeout(() => dismissToast(id), ms)
+	);
+}
+
+// Stop the countdown while the user is on the toast.
+export function holdToast(id) {
 	const tm = _timers.get(id);
-	if (tm) {
-		clearTimeout(tm);
-		_timers.delete(id);
-	}
+	if (tm) clearTimeout(tm);
+	_timers.delete(id);
+}
+
+export function dismissToast(id) {
+	holdToast(id);
 	toasts.value = toasts.value.filter((t) => t.id !== id);
 }
 
@@ -196,22 +209,47 @@ export function attachGlobalNotifier({ socket, router }) {
 	const fence = {};
 	store.startConversationActivity();
 	const refreshActivity = () => {
-		if (!document.hidden) store.refreshConversationActivity();
+		if (document.hidden) return;
+		store.refreshConversationActivity();
+		loadNotices();
 	};
 	refreshActivity();
-	const activityPoll = setInterval(refreshActivity, 30 * 1000);
+	const activityPoll = setInterval(() => {
+		if (!document.hidden) store.refreshConversationActivity();
+	}, 30 * 1000);
 	socket.on("connect", refreshActivity);
 	document.addEventListener("visibilitychange", refreshActivity);
 
 	// hidden → browser notification; visible-but-elsewhere → toast;
 	// visible on the conversation → nothing.
-	function signal({ conv, title, body, tag, open, toastAnywhere = false }) {
+	function signal({ conv, title, body, tag, open, toastAnywhere = false, waiting = false }) {
 		if (document.hidden) {
 			browserNotify({ title, body, tag, onclick: open });
 		} else if (toastAnywhere || conv !== onScreenConv()) {
-			pushToast({ title, body, onClick: open });
+			return pushToast({ title, body, onClick: open, waiting });
 		}
 	}
+
+	// An item can be announced twice, by approval:new and by its notice (#3226), in
+	// either order: each skips an item the other already told this tab about. The
+	// toast is kept by item, so it goes when the item is answered.
+	const askedItems = new Set();
+	const noticedItems = new Set();
+	const itemToasts = new Map();
+	const remember = (set, name) => {
+		if (!name) return;
+		set.add(name);
+		if (set.size > 200) set.delete(set.values().next().value);
+	};
+	const onScreen = (link) => {
+		const path = noticePath(link);
+		const conv = onScreenConv();
+		return (
+			!document.hidden &&
+			!!path &&
+			(router.currentRoute.value.fullPath === path || (!!conv && path === "/c/" + conv))
+		);
+	};
 
 	function onEvent(p) {
 		if (p?.kind === "share:changed") {
@@ -291,6 +329,7 @@ export function attachGlobalNotifier({ socket, router }) {
 				if (conv === dashboardsPaneConv() && !document.hidden) return;
 				signal({
 					conv,
+					waiting: true,
 					title: convTitle(conv) || brand.agentName,
 					body: `${brand.agentName} needs your confirmation` + (tool ? ": " + tool : ""),
 					tag: "jarvis-" + (conv || "confirm"),
@@ -303,13 +342,17 @@ export function attachGlobalNotifier({ socket, router }) {
 				// existing row, or a re-asked question, doesn't add one
 				store.approvalsCount = (store.approvalsCount || 0) + 1;
 				store.refreshApprovalsCount();
+				const noticed = noticedItems.has(p.name);
+				remember(askedItems, p.name);
 				const conv = p.conversation_id || null;
 				const dashboardApproval = p.origin_page === "dashboards";
 				if (dashboardApproval && conv === dashboardsPaneConv() && !document.hidden) return;
 				if (p.source === "Chat" && conv && conv === onScreenConv() && !document.hidden)
 					return;
-				signal({
+				if (noticed) return;
+				const toast = signal({
 					conv: null,
+					waiting: true,
 					toastAnywhere: true, // waiting-on-you is worth a toast even on-conversation
 					title: `${brand.agentName} is waiting on you`,
 					body: dashboardApproval
@@ -319,11 +362,52 @@ export function attachGlobalNotifier({ socket, router }) {
 					tag: "jarvis-" + (conv || "approvals"),
 					open: () =>
 						go(
-							dashboardApproval ? conversationPath(conv, "dashboards") : "/approvals"
+							dashboardApproval
+								? conversationPath(conv, "dashboards")
+								: noticePath(p.link) || "/approvals"
 						),
 				});
+				if (toast && p.name) itemToasts.set(p.name, toast);
 				return;
 			}
+			case "notice:new": {
+				onNoticeEvent(p);
+				store.refreshApprovalsCount();
+				if (!p.toast || askedItems.has(p.item_name) || noticedItems.has(p.item_name))
+					return;
+				remember(noticedItems, p.item_name);
+				if (onScreen(p.link)) return;
+				const toast = signal({
+					conv: null,
+					waiting: true,
+					toastAnywhere: true,
+					title: `${brand.agentName} is waiting on you`,
+					body: _excerpt(p.title) || "An item needs your answer.",
+					tag: "jarvis-notice-" + p.item_name,
+					open: () => {
+						try {
+							window.focus();
+						} catch (e) {
+							// Routing still works.
+						}
+						openNoticeLink(router, p.link);
+					},
+				});
+				if (toast) itemToasts.set(p.item_name, toast);
+				return;
+			}
+			case "notice:closed":
+				onNoticeEvent(p);
+				store.refreshApprovalsCount();
+				dismissToast(itemToasts.get(p.item_name));
+				itemToasts.delete(p.item_name);
+				// a restored or re-tagged item is news again
+				askedItems.delete(p.item_name);
+				noticedItems.delete(p.item_name);
+				return;
+			case "notice:read":
+				onNoticeEvent(p);
+				return;
 			case "action:settled":
 				// a card or held write was decided somewhere: the badge may have dropped
 				store.refreshApprovalsCount();

@@ -82,8 +82,11 @@ describe("the pending block routes on the card", () => {
 	// commit 8d0e95fed, before the draft branch existed (4005 characters).
 	// TO CHANGE THE LEGACY CARD ON PURPOSE: edit it, run this spec, copy the new hash from the
 	// failure message into LEGACY_CARD_SHA256 and the new length into LEGACY_CARD_LENGTH.
-	const LEGACY_CARD_SHA256 = "21f60a5df94427facd9e2dabbb8f207cb94bdc96c3bbb94264381b113507c004";
-	const LEGACY_CARD_LENGTH = 4005;
+	// Updated for the `:token="pa.token"` prop added to <PendingCard> so "Use it" on a
+	// pattern suggestion dismisses only its own card (jarvis.chat.actions_api: "Use it"
+	// dismissing every pending card, not just the one the suggestion belongs to).
+	const LEGACY_CARD_SHA256 = "0ca1130cca8c3336ed90e3d02b7328bcc9844df51e25d6efec122f73dccdcc7c";
+	const LEGACY_CARD_LENGTH = 4072;
 	it("the legacy card's inner markup is exactly what it was before drafts", () => {
 		const open = '<div v-else class="jv-action jv-pending">';
 		const inner = LEGACY_BRANCH.slice(open.length, LEGACY_BRANCH.lastIndexOf("</template>"));

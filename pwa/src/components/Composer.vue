@@ -4,6 +4,7 @@ import { agentName } from "@/branding";
 import AutoModeToggle from "./AutoModeToggle.vue";
 import { autoModeView } from "../lib/autoMode";
 import { enterSends } from "../lib/composerEnter";
+import { haptic } from "../lib/haptics";
 
 // Attachments + dictation + send/stop. Split out of ChatView so the thread
 // screen stays about the thread.
@@ -71,6 +72,11 @@ function onKeydown(e) {
 		e.preventDefault();
 		if (canSend.value) emit("send");
 	}
+}
+
+function tapSend() {
+	haptic("tap");
+	emit("send");
 }
 
 function pick(e) {
@@ -192,6 +198,7 @@ defineExpose({ reset, focusEnd });
 				<textarea
 					ref="inputEl"
 					rows="1"
+					aria-label="Message"
 					:value="props.modelValue"
 					:placeholder="props.placeholder"
 					:disabled="props.disabled"
@@ -199,27 +206,6 @@ defineExpose({ reset, focusEnd });
 					@input="onInput"
 					@keydown="onKeydown"
 				/>
-				<button
-					v-if="props.micEnabled"
-					class="jv-mic"
-					aria-label="Dictate"
-					:disabled="props.disabled"
-					@click="emit('mic')"
-				>
-					<svg
-						viewBox="0 0 24 24"
-						width="18"
-						height="18"
-						fill="none"
-						stroke="currentColor"
-						stroke-width="1.8"
-						stroke-linecap="round"
-						stroke-linejoin="round"
-					>
-						<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-						<path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3" />
-					</svg>
-				</button>
 			</div>
 
 			<button
@@ -232,12 +218,35 @@ defineExpose({ reset, focusEnd });
 					<rect x="6" y="6" width="12" height="12" rx="2" />
 				</svg>
 			</button>
+			<!-- One primary button, as on a phone keyboard app: the mic while there is
+			     nothing to send, Send as soon as there is. -->
+			<button
+				v-else-if="props.micEnabled && !canSend"
+				class="jv-send"
+				aria-label="Dictate"
+				:disabled="props.disabled"
+				@click="emit('mic')"
+			>
+				<svg
+					viewBox="0 0 24 24"
+					width="22"
+					height="22"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.8"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+					<path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3" />
+				</svg>
+			</button>
 			<button
 				v-else
 				class="jv-send"
 				aria-label="Send"
 				:disabled="!canSend || props.disabled"
-				@click="emit('send')"
+				@click="tapSend"
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -259,36 +268,39 @@ defineExpose({ reset, focusEnd });
 <style scoped>
 .jv-composer {
 	flex: none;
-	background: var(--menu-bar);
-	border-top: 1px solid var(--border);
+	background: var(--bg);
 }
 /* The slotted Reply quote lines up with the input row below it. */
 .jv-composer-top {
-	padding: 8px 10px 0;
+	padding: 8px 16px 0;
 }
 .jv-composer-top:empty {
 	display: none;
 }
+/* 44px everywhere: the pill, the "+" and the primary button share one height and
+   bottom edge, so a growing message keeps the buttons on its last line. */
 .jv-composer-row {
 	display: flex;
 	align-items: flex-end;
 	gap: 8px;
-	padding: 8px 12px 6px;
+	padding: 8px 16px;
 }
 .jv-pill {
 	flex: 1;
 	min-width: 0;
+	min-height: 44px;
 	display: flex;
 	align-items: flex-end;
 	border: 1px solid var(--border2);
-	border-radius: 19px;
+	border-radius: 22px;
 	background: var(--card);
-	padding-left: 14px;
-	padding-right: 4px;
+	padding: 0 16px;
+	transition: border-color 150ms ease-out;
 }
 .jv-pill:focus-within {
 	border-color: var(--accent);
 }
+/* 16px or iOS zooms in on focus. 9px + 24px + 9px + the 2px border = 44px. */
 .jv-pill textarea {
 	flex: 1;
 	min-width: 0;
@@ -298,42 +310,52 @@ defineExpose({ reset, focusEnd });
 	background: transparent;
 	color: var(--ink9);
 	font: inherit;
-	font-size: 15px;
-	line-height: 1.35;
+	font-size: 16px;
+	line-height: 24px;
 	padding: 9px 0;
-	max-height: 120px;
+	max-height: 144px;
 }
-.jv-mic {
-	display: grid;
-	place-items: center;
-	width: 30px;
-	height: 30px;
-	margin-bottom: 4px;
-	flex: none;
-	border: 0;
-	border-radius: 50%;
-	background: transparent;
+.jv-pill textarea::placeholder {
 	color: var(--ink5);
-	cursor: pointer;
 }
 .jv-send {
 	flex: none;
-	width: 38px;
-	height: 38px;
+	width: 44px;
+	height: 44px;
 	display: grid;
 	place-items: center;
 	border: 0;
 	border-radius: 50%;
-	background: var(--inv-bg);
-	color: var(--inv-ink);
+	background: var(--accent-solid);
+	color: var(--on-accent);
 	cursor: pointer;
+	transition: background-color 150ms ease-out, opacity 150ms ease-out;
+}
+.jv-send:active:not(:disabled) {
+	background: var(--accent);
 }
 .jv-send:disabled {
-	opacity: 0.4;
+	background: var(--card3);
+	color: var(--ink4);
 	cursor: default;
 }
 .jv-send.is-stop {
 	background: var(--inv-bg);
+	color: var(--inv-ink);
+}
+/* The shared "+" menu trigger (frontend/.../ComposerPlusMenu.vue) is a 30px desk
+   button; on the phone it is a 44px round target like the primary button. */
+.jv-composer-row :deep(.jv-plus-btn) {
+	width: 44px;
+	height: 44px;
+	border: 1px solid var(--border2);
+	border-radius: 50%;
+	background: var(--card);
+	color: var(--ink7);
+}
+.jv-composer-row :deep(.jv-plus-btn svg) {
+	width: 22px;
+	height: 22px;
 }
 
 .jv-atts {
@@ -409,7 +431,7 @@ defineExpose({ reset, focusEnd });
 	place-items: center;
 	width: 20px;
 	height: 20px;
-	border: 2px solid var(--menu-bar);
+	border: 2px solid var(--bg);
 	border-radius: 999px;
 	background: var(--inv-bg);
 	color: var(--inv-ink);

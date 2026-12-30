@@ -220,6 +220,12 @@ def openrouter_complete(
 	max_tokens: int = 2000,
 	temperature: float = 0,
 	timeout: int = 60,
+	*,
+	usage_feature: str = "openrouter_completion",
+	usage_user: str | None = None,
+	usage_scope: str | None = None,
+	conversation: str = "",
+	run_id: str = "",
 ) -> str:
 	"""One OpenRouter chat-completions call; returns the assistant text.
 
@@ -251,7 +257,9 @@ def openrouter_complete(
 			continue
 		except requests.RequestException as e:
 			frappe.throw(
-				_("OpenRouter request failed: {0}").format(_scrub_secrets(str(e))),
+				_("Could not reach the speech service (OpenRouter): {0}. Try again.").format(
+					_scrub_secrets(str(e))
+				),
 				frappe.ValidationError,
 			)
 		if resp.status_code >= 500:
@@ -265,23 +273,59 @@ def openrouter_complete(
 			except Exception:
 				detail = (getattr(resp, "text", "") or "")[:200]
 			frappe.throw(
-				_("OpenRouter rejected the request ({0}): {1}").format(
-					resp.status_code, _scrub_secrets(detail or "no detail")
-				),
+				_(
+					"The AI service (OpenRouter) refused the request ({0}): {1}. Try again. If it is refused again, ask your workspace admin to check the OpenRouter setup."
+				).format(resp.status_code, _scrub_secrets(detail or "no detail")),
 				frappe.ValidationError,
 			)
 		try:
-			content = resp.json()["choices"][0]["message"]["content"]
+			body = resp.json()
+			content = body["choices"][0]["message"]["content"]
 		except Exception:
+			body = None
 			content = None
 		if not isinstance(content, str):
 			frappe.throw(
-				_("OpenRouter returned an unexpected response shape."),
+				_(
+					"The AI service (OpenRouter) sent a reply this site could not read. Wait a minute, then try again."
+				),
 				frappe.ValidationError,
+			)
+		if isinstance(body, dict) and isinstance(body.get("usage"), dict):
+			from jarvis.chat import usage as _usage
+
+			in_job = bool(getattr(frappe.local, "job", None))
+			sess_user = (getattr(frappe.session, "user", "") or "").strip()
+			if usage_scope == "workspace":
+				eff_user, eff_scope = "", "workspace"
+			elif usage_user is not None:
+				clean_u = usage_user.strip()
+				if clean_u and clean_u not in ("Administrator", "Guest"):
+					eff_user, eff_scope = clean_u, "user"
+				elif clean_u == "Administrator" and not in_job and usage_scope == "user":
+					eff_user, eff_scope = clean_u, "user"
+				else:
+					eff_user, eff_scope = "", (usage_scope or "workspace")
+			elif not in_job and sess_user and sess_user not in ("Administrator", "Guest"):
+				eff_user, eff_scope = sess_user, "user"
+			else:
+				eff_user, eff_scope = "", "workspace"
+
+			_usage.record_auxiliary_usage(
+				body["usage"],
+				feature=usage_feature or "openrouter_completion",
+				model=body.get("model") or payload["model"],
+				provider="openrouter",
+				user=eff_user,
+				run_id=(run_id or str(body.get("id") or "")).strip(),
+				conversation=conversation,
+				attribution_scope=eff_scope,
 			)
 		return content
 	frappe.throw(
-		_("OpenRouter request failed after retry: {0}").format(_scrub_secrets(last_error)),
+		_(
+			"The speech service (OpenRouter) did not answer after two tries: {0}. Wait a minute, then try again."
+		).format(_scrub_secrets(last_error)),
 		frappe.ValidationError,
 	)
 
@@ -301,7 +345,7 @@ def _audio_format(upload) -> str:
 	if extension in _AUDIO_EXTENSION_FORMATS:
 		return _AUDIO_EXTENSION_FORMATS[extension]
 	frappe.throw(
-		_("This audio format is not supported. Record again in WebM, OGG, WAV, MP3, M4A, AAC or FLAC."),
+		_("This recording is not in a format that can be read. Record the note again in the app."),
 		frappe.ValidationError,
 	)
 
@@ -314,7 +358,9 @@ def _is_no_speech(text: str) -> bool:
 	return not residue
 
 
-def _openrouter_transcribe(content: bytes, audio_format: str, model: str, api_key: str) -> str:
+def _openrouter_transcribe(
+	content: bytes, audio_format: str, model: str, api_key: str, *, user: str = ""
+) -> str:
 	"""Transcribe one complete recording through multimodal chat-completions.
 
 	There is one provider attempt. The desktop dictation store owns its retry,
@@ -356,7 +402,9 @@ def _openrouter_transcribe(content: bytes, audio_format: str, model: str, api_ke
 			continue
 		except requests.RequestException as e:
 			frappe.throw(
-				_("OpenRouter request failed: {0}").format(_scrub_secrets(str(e))),
+				_(
+					"The speech service (OpenRouter) was not reached. Try again, or type your message instead. Detail: {0}"
+				).format(_scrub_secrets(str(e))),
 				frappe.ValidationError,
 			)
 		if resp.status_code >= 500:
@@ -370,30 +418,53 @@ def _openrouter_transcribe(content: bytes, audio_format: str, model: str, api_ke
 			except Exception:
 				detail = (getattr(resp, "text", "") or "")[:200]
 			frappe.throw(
-				_("OpenRouter rejected the transcription ({0}): {1}").format(
-					resp.status_code, _scrub_secrets(detail or "no detail")
-				),
+				_(
+					"The speech service (OpenRouter) refused the recording ({0}): {1}. Ask your workspace admin to check voice setup, or type your message instead."
+				).format(resp.status_code, _scrub_secrets(detail or "no detail")),
 				frappe.ValidationError,
 			)
 		try:
-			choice = resp.json()["choices"][0]
+			body = resp.json()
+			choice = body["choices"][0]
 			text = choice["message"]["content"]
 		except Exception:
+			body = None
 			choice = {}
 			text = None
 		if not isinstance(text, str):
 			if choice.get("finish_reason") == "content_filter" or choice.get("error"):
 				frappe.throw(
-					_("The AI provider declined this recording. Please try a shorter or clearer recording."),
+					_(
+						"The speech service refused this recording, often because it is too long, quiet or noisy. Record a short note in a quiet place."
+					),
 					frappe.ValidationError,
 				)
 			frappe.throw(
-				_("OpenRouter returned no transcript for this recording."),
+				_(
+					"The speech service sent no readable text for your recording. Record the note again, or type your message instead."
+				),
 				frappe.ValidationError,
+			)
+		if isinstance(body, dict) and isinstance(body.get("usage"), dict):
+			from jarvis.chat import usage as _usage
+
+			eff_user = (user or "").strip()
+			if eff_user in ("Administrator", "Guest"):
+				eff_user = ""
+			_usage.record_auxiliary_usage(
+				body["usage"],
+				feature="voice_stt",
+				model=body.get("model") or model,
+				provider="openrouter",
+				user=eff_user,
+				run_id=str(body.get("id") or "").strip(),
+				attribution_scope="user" if eff_user else "workspace",
 			)
 		return "" if _is_no_speech(text) else text.strip()
 	frappe.throw(
-		_("OpenRouter transcription failed: {0}").format(_scrub_secrets(last_error)),
+		_(
+			"The speech service (OpenRouter) did not respond: {0}. Wait a few minutes, then try again, or type your message."
+		).format(_scrub_secrets(last_error)),
 		frappe.ValidationError,
 	)
 
@@ -411,31 +482,52 @@ def transcribe_audio() -> dict:
 	t0 = time.monotonic()
 	user = frappe.session.user
 	if not user or user == "Guest":
-		frappe.throw(_("You must be signed in to transcribe audio."), frappe.PermissionError)
+		frappe.throw(
+			_("Sign in again to use voice. If it fails, ask your workspace admin to grant access."),
+			frappe.PermissionError,
+		)
 	if frappe.db.get_value("User", user, "user_type") != "System User":
-		frappe.throw(_("Only desk users can transcribe audio."), frappe.PermissionError)
+		frappe.throw(
+			_("Voice notes need a user who can open the ERP. Ask your workspace admin to grant access."),
+			frappe.PermissionError,
+		)
 	cfg = stt_config()
 	if not cfg:
-		frappe.throw(_("Speech-to-text is not enabled on this site."), frappe.ValidationError)
+		frappe.throw(
+			_("Voice input is not set up. Ask your workspace admin to turn it on."), frappe.ValidationError
+		)
 
 	files = getattr(frappe.request, "files", None) or {}
 	upload = files.get("audio")
 	if upload is None:
-		frappe.throw(_("No audio uploaded (multipart field 'audio' is required)."), frappe.ValidationError)
+		frappe.throw(
+			_(
+				"The recording is empty, so there is nothing to send. Check your microphone, then record again."
+			),
+			frappe.ValidationError,
+		)
 	content = upload.read()
 	if not content:
-		frappe.throw(_("The uploaded audio is empty."), frappe.ValidationError)
+		frappe.throw(
+			_(
+				"The recording is empty, so there is nothing to send. Check your microphone, then record again."
+			),
+			frappe.ValidationError,
+		)
 	if len(content) > _MAX_AUDIO_BYTES:
-		frappe.throw(_("Audio is too large (max 15 MB)."), frappe.ValidationError)
+		frappe.throw(_("The recording is bigger than 15 MB. Record a shorter note."), frappe.ValidationError)
 	duration_s = cint(frappe.form_dict.get("duration_s") or 0)
 	if duration_s > _MAX_DURATION_S:
-		frappe.throw(_("Recording is too long (max 5 minutes)."), frappe.ValidationError)
+		frappe.throw(
+			_("The recording is longer than 5 minutes. Record a shorter note, or split it into two."),
+			frappe.ValidationError,
+		)
 	# Bytes cross-checked against the claimed length (see _MAX_AUDIO_BITRATE_BPS). An unstated
 	# duration is charged at the full cap, so omitting the field buys nothing.
 	claimed_s = duration_s if duration_s > 0 else _MAX_DURATION_S
 	if len(content) > claimed_s * (_MAX_AUDIO_BITRATE_BPS // 8) + _AUDIO_SIZE_HEADROOM_BYTES:
 		frappe.throw(
-			_("Audio is larger than a {0}-second recording can be.").format(claimed_s),
+			_("The recording is too large for a {0}-second note. Record a shorter note.").format(claimed_s),
 			frappe.ValidationError,
 		)
 
@@ -445,6 +537,7 @@ def transcribe_audio() -> dict:
 		_audio_format(upload),
 		cfg["model"],
 		cfg["api_key"],
+		user=user,
 	)
 	stt_ms = int((time.monotonic() - t_stt) * 1000)
 

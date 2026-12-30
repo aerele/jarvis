@@ -522,3 +522,30 @@ def _fixtures():
 	from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 
 	return V2Fixtures("_JPC2_" + uuid4().hex[:10])
+
+
+class RowKeysCase(TestCase):
+	"""F4: the keys of a ledger row are `(str, str)` pairs; a row with no against type or no has no target key."""
+
+	def test_row_keys_take_a_target_only_with_a_type_and_a_no(self):
+		from jarvis.payment_calendar.open_index import delta
+
+		for against_type, against_no, target in (
+			("Sales Invoice", "SI-1", True),
+			(None, "SI-1", False),
+			("", "SI-1", False),
+			("Sales Invoice", None, False),
+			("Sales Invoice", "", False),
+			(None, None, False),
+		):
+			row = {
+				"voucher_type": "Payment Entry",
+				"voucher_no": "PE-1",
+				"against_voucher_type": against_type,
+				"against_voucher_no": against_no,
+			}
+			expected = [("Payment Entry", "PE-1")] + ([("Sales Invoice", "SI-1")] if target else [])
+			with self.subTest(against_type=against_type, against_no=against_no):
+				self.assertEqual(cs._row_keys(row), expected)
+				self.assertEqual(delta._row_keys(row), set(expected))
+				sorted(delta._row_keys(row))  # no `TypeError`

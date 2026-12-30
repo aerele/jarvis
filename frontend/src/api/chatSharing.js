@@ -1,4 +1,4 @@
-import { firstServerMessage, messageText } from "@/lib/errors";
+import { firstServerMessage, messageText, statusCause } from "@/lib/errors";
 import { __ } from "@/lib/i18n";
 
 // Unlike the generic call helper, preserve the shared-read endpoint's typed
@@ -37,7 +37,8 @@ async function request(method, args = {}, { signal, refusals = false } = {}) {
 			throw Object.assign(
 				new Error(
 					messageText(firstServerMessage(body?._server_messages)) ||
-						__("Couldn't complete this request. Try again.")
+						statusCause({ status: response.status, exc_type: body?.exc_type }) ||
+						__("The server refused the request and sent no reason.")
 				),
 				{ status: response.status, exc_type: body?.exc_type }
 			);

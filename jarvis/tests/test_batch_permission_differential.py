@@ -27,7 +27,7 @@ from unittest.mock import patch
 import frappe
 import frappe.installer
 
-from jarvis.payment_calendar import batch_permission, compatibility, read_log, snapshot
+from jarvis.payment_calendar import batch_permission, compatibility, read_log
 from jarvis.tests.batch_permission_fixtures import SI, BatchCase, clear_plan_memo
 from jarvis.tests.payment_calendar_majors import GATE_NO_V15_PERMISSION_PINS, v16_only
 from jarvis.tests.test_batch_permission_limits import PRIVATE_BREAKER, FakeClock, Recorder, redis
@@ -69,11 +69,11 @@ class DifferentialCase(BatchCase):
 		)
 		# Patched on the connection object itself: another test's preview sandbox leaves `commit` and `rollback`
 		# there, and a patch of the class would not be reached. The code tells an open snapshot view by
-		# `snapshot.view_is_open`, which must be false in these tests.
+		# `batch_permission.view_is_open`, which must be false in these tests.
 		self.commit = stack.enter_context(patch.object(frappe.db, "commit"))
 		# The differential ends with a rollback; here that would also drop the uncommitted fixtures.
 		self.rollback = stack.enter_context(patch.object(frappe.db, "rollback"))
-		self.assertFalse(snapshot.view_is_open())
+		self.assertFalse(batch_permission.view_is_open())
 		for patcher in (
 			patch.object(batch_permission, "BREAKER_KEY", PRIVATE_BREAKER),
 			patch.object(frappe.installer, "update_site_config", self.recorder),
@@ -400,7 +400,7 @@ class TestNothingIsWritten(DifferentialCase):
 		self.assertEqual(self.keys(), keys)
 		self.assertEqual(list(getattr(frappe.local, "pcal_permission_events", None) or []), events)
 		self.assertFalse(getattr(frappe.local, batch_permission.QUIET, False))
-		self.assertFalse(snapshot.view_is_open())
+		self.assertFalse(batch_permission.view_is_open())
 
 	def test_an_identity_failure_is_reported_and_nothing_is_written(self):
 		before, result = self.run_with(self.wrapper)

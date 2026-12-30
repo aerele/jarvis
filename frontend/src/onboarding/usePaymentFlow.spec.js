@@ -321,6 +321,29 @@ describe("resend the verification link", () => {
 		expect(flow.state.value.resendCooldownUntil).toBe(0);
 	});
 
+	test("an answer the state machine drops is not a send (tracker #32)", async () => {
+		const verify = (generation) =>
+			ENVELOPE({
+				code: CODES.SIGNUP_VERIFICATION_REQUIRED,
+				pending_verification: true,
+				attempt_id: "att_1",
+				generation,
+				can_resend_verification: true,
+			});
+		const api = makeApi({
+			getOnboardingState: vi.fn(async () => verify(2)),
+			resendVerification: vi.fn(async () => verify(1)),
+		});
+		const { flow } = makeFlow({ api });
+		await flow.hydrate();
+		expect(await flow.resendVerification()).toEqual({ sent: false });
+		expect(flow.state.value.resendCooldownUntil).toBe(0);
+
+		// The same answer for the CURRENT generation is a send.
+		api.resendVerification.mockResolvedValue(verify(2));
+		expect(await flow.resendVerification()).toEqual({ sent: true });
+	});
+
 	test("the resend button guards its own round trip (a triple-click is one call)", async () => {
 		const api = makeApi({
 			resendVerification: vi.fn(async () =>
@@ -870,5 +893,29 @@ describe("private network: the connection test holds checkout", () => {
 		const { flow, navigate } = makeFlow({ api });
 		await flow.verifyAndContinue();
 		expect(navigate).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("jarvis#909 provisioning poll wall-clock ceiling", () => {
+	test("stops after the 90s wall-clock ceiling instead of running 45 throttled cycles", async () => {
+		let clock = 1_000_000;
+		const api = makeApi({
+			syncConnection: vi.fn(async () => ({ synced: false, tenant_status: "pending" })),
+			getOnboardingState: vi.fn(async () =>
+				ENVELOPE({
+					code: CODES.PAYMENT_ALREADY_ACTIVE,
+					attempt_id: "att_1",
+					generation: 1,
+				})
+			),
+		});
+		const sleep = vi.fn(async () => {
+			clock += 60_000; // simulate a 60s background-throttled sleep
+		});
+		const { flow } = makeFlow({ api, sleep, now: () => clock });
+		await flow.hydrate();
+		const out = await flow.waitForProvisioning();
+		expect(out).toEqual({ status: "delayed" });
+		expect(api.syncConnection).toHaveBeenCalledTimes(3);
 	});
 });

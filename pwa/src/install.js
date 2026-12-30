@@ -20,9 +20,16 @@ export const installPrompt = ref(null);
 // True once the app is running as an installed app — there is nothing left to offer.
 export function isStandalone() {
 	return (
-		window.matchMedia("(display-mode: standalone)").matches ||
+		window.matchMedia?.("(display-mode: standalone)").matches ||
 		window.navigator.standalone === true
 	);
+}
+
+// iOS Safari has no install event: Add to Home Screen is a manual Share-menu action.
+// Chrome and Firefox on iOS cannot add web apps at all, so they don't count.
+export function isIosSafari() {
+	const ua = window.navigator.userAgent;
+	return /iPhone|iPad|iPod/.test(ua) && /Safari/.test(ua) && !/CriOS|FxiOS/.test(ua);
 }
 
 window.addEventListener("beforeinstallprompt", (e) => {

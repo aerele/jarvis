@@ -180,5 +180,9 @@ export default defineConfig({
 	},
 	optimizeDeps: {
 		include: ["frappe-ui > feather-icons", "engine.io-client"],
+		// frappe-ui imports ~icons/lucide/* virtual modules that only its Vite plugin
+		// resolves. esbuild pre-bundling cannot, so the dev server hung on a blank page.
+		// The desktop SPA (frontend/vite.config.js) excludes it for the same reason.
+		exclude: ["frappe-ui"],
 	},
 });

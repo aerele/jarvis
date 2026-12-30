@@ -1,0 +1,142 @@
+{
+  "doctype": "DocType",
+  "name": "Jarvis WhatsApp Settings",
+  "module": "Jarvis",
+  "custom": 0,
+  "engine": "InnoDB",
+  "issingle": 1,
+  "track_changes": 1,
+  "field_order": [
+    "connected",
+    "default_country_code",
+    "opt_in_override_roles",
+    "cursor",
+    "last_pull_at",
+    "last_error",
+    "connect_pending_since",
+    "status_checked_at",
+    "assistant_enabled",
+    "assistant_name",
+    "assistant_aliases",
+    "message_retention_days",
+    "business_number",
+    "senders_pushed_hash",
+    "senders_push_error",
+    "templates_number_id"
+  ],
+  "fields": [
+    {
+      "fieldname": "connected",
+      "fieldtype": "Check",
+      "label": "Connected",
+      "read_only": 1,
+      "description": "Set from the account status. While off, this site does not poll for WhatsApp events."
+    },
+    {
+      "fieldname": "default_country_code",
+      "fieldtype": "Data",
+      "label": "Default Country Code",
+      "description": "Digits only, for example 91. Used to complete numbers written without a country code."
+    },
+    {
+      "fieldname": "opt_in_override_roles",
+      "fieldtype": "Table MultiSelect",
+      "label": "Opt-in Override Roles",
+      "options": "Has Role",
+      "description": "Who may send to a number that has not opted in, and record an opt-in on a Contact. Empty means System Manager, Accounts Manager, Sales Manager and Purchase Manager."
+    },
+    {
+      "fieldname": "cursor",
+      "fieldtype": "Int",
+      "label": "Event Cursor",
+      "read_only": 1
+    },
+    {
+      "fieldname": "last_pull_at",
+      "fieldtype": "Datetime",
+      "label": "Last Pull",
+      "read_only": 1
+    },
+    {
+      "fieldname": "last_error",
+      "fieldtype": "Small Text",
+      "label": "Last Error",
+      "read_only": 1
+    },
+    {
+      "fieldname": "connect_pending_since",
+      "fieldtype": "Datetime",
+      "label": "Connect Pending Since",
+      "read_only": 1
+    },
+    {
+      "fieldname": "status_checked_at",
+      "fieldtype": "Datetime",
+      "label": "Status Checked At",
+      "read_only": 1
+    },
+    {
+      "fieldname": "assistant_enabled",
+      "fieldtype": "Check",
+      "label": "Assistant Enabled",
+      "default": "0",
+      "description": "Listed and verified users can ask Jarvis for work by writing to the business number."
+    },
+    {
+      "fieldname": "assistant_name",
+      "fieldtype": "Data",
+      "label": "Assistant Name",
+      "description": "The name a user writes in a message to call the assistant, for example Priya."
+    },
+    {
+      "fieldname": "assistant_aliases",
+      "fieldtype": "Small Text",
+      "label": "Assistant Aliases",
+      "description": "Other spellings of the name, one per line."
+    },
+    {
+      "fieldname": "message_retention_days",
+      "fieldtype": "Int",
+      "label": "Keep Messages For (Days)",
+      "default": "90",
+      "description": "Older incoming messages are deleted every day. A request also stays in its Jarvis chat until someone deletes that chat."
+    },
+    {
+      "fieldname": "business_number",
+      "fieldtype": "Data",
+      "label": "Business Number",
+      "description": "The connected number, as Meta shows it.",
+      "read_only": 1
+    },
+    {
+      "fieldname": "senders_pushed_hash",
+      "fieldtype": "Data",
+      "label": "Senders Pushed Hash",
+      "hidden": 1,
+      "description": "Fingerprint of the number list the Jarvis server last accepted.",
+      "read_only": 1
+    },
+    {
+      "fieldname": "senders_push_error",
+      "fieldtype": "Small Text",
+      "label": "Senders Push Error",
+      "read_only": 1
+    },
+    {
+      "fieldname": "templates_number_id",
+      "fieldtype": "Data",
+      "label": "Templates Number ID",
+      "hidden": 1,
+      "description": "The connected number the template list was fetched for.",
+      "read_only": 1
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1,
+      "write": 1,
+      "create": 1
+    }
+  ]
+}

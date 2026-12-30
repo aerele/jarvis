@@ -1,43 +1,20 @@
-"""With the switch off the batch changes nothing: results, statements, stats, counters, events, stops.
-
-Names these tests rely on in `batch_permission`: none beyond the public ones (`batch_plan`, `_evaluate_batch`, `permission_stop`,
-`begin_mode_freeze`, `queue_event`, the `frappe.local` names `STATS`, `EVENTS`, `FREEZE`, `TRIPPED`).
-
-With the switch at 0 and a registered `has_permission` hook (so `visible_names` takes its per-document branch):
-`batch_plan` and `_evaluate_batch` are never called, `read_log.site_count` is never called, `ast.parse` is never
-called by `compatibility`, nothing is read from Redis for a breaker, no stat, event or freeze record exists, no
-stop is set in the job, and the result equals a copy of today's `visible_names` written in this file. The reader's
-and the job's outcome records and log lines carry no `permission_*` word. `compatibility.reader_pin_drift()` is
-the same with a forced permission-pin drift.
-
-Reader-level parts that need no job (`_permission_deadline` rebinding only with a hook, no stop) are in
-`test_batch_permission_wiring`; this module does not repeat them.
-"""
+"""Check switch-off behavior for the batch permission evaluator."""
 
 import ast
 import inspect
 import sys
 from contextlib import ExitStack
-from time import monotonic
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
 
 from jarvis.payment_calendar import (
 	batch_permission,
-	builtin_reader,
 	compatibility,
-	jobs,
 	permissions,
 	read_log,
-	routing,
-	snapshot,
-	sources,
-	store,
 )
 from jarvis.payment_calendar.errors import CalendarSourceUnavailable
-from jarvis.payment_calendar.scope import normalize_scope
 from jarvis.permission_hooks import effective_hooks
 from jarvis.tests.batch_permission_fixtures import (
 	HOOK_PATH,
@@ -49,12 +26,10 @@ from jarvis.tests.batch_permission_fixtures import (
 	session_as,
 	strict,
 )
-from jarvis.tests.payment_calendar_results import schema2_result
-from jarvis.tests.test_batch_permission_limits import KEY, SIDES, fake_view, forget_local, redis
+from jarvis.tests.test_batch_permission_limits import forget_local
 
 SWITCH = batch_permission.SWITCH
 CUSTOMER = "Customer"
-PRIVATE_DATE = "2031-07-02"
 
 
 def todays_visible_names(doctype, names, filters=None):
@@ -181,127 +156,6 @@ class TestVisibleNames(SwitchOffCase):
 		drift.assert_not_called()
 
 
-class TestReaderEntry(SwitchOffCase):
-	"""`builtin_reader.read_obligations` with a deadline: no stop is set and no permission key is added."""
-
-	def read(self):
-		counts = {"assemble_rows": 0}
-		engine = SimpleNamespace(reader_stats={"counts": counts}, data=[], excluded=[], terms={})
-		names = set(self.f.names(SI))
-		with (
-			patch.object(sources, "_require_inputs", return_value=(None, "Payable", "s", "a", {})),
-			patch.object(builtin_reader, "validate_obligation_books"),
-			patch.object(sources, "_run_engine", return_value=engine),
-			patch.object(
-				sources, "_assemble", side_effect=lambda *a: permissions.visible_names(SI, set(names))
-			),
-			hooks({SI: [HOOK_PATH + "deny_listed"]}),
-			session_as(self.f.u1),
-		):
-			builtin_reader.read_obligations(
-				"c", "Payable", "a", "s", "e", stats={"counts": counts}, deadline=monotonic() + 60
-			)
-		return counts
-
-	def test_the_reader_counts_have_no_permission_key_and_no_stop_is_set(self):
-		counts = self.read()
-		self.assertEqual(counts, {"assemble_rows": 0})
-		self.stop.assert_not_called()
-		self.assert_nothing_of_the_batch_ran()
-
-
-class TestJobAndRecords(SwitchOffCase):
-	"""A job with the switch off: no stop, no freeze, no event, and records and log lines as today's."""
-
-	def setUp(self):
-		super().setUp()
-		stack = ExitStack()
-		self.addCleanup(stack.close)
-		frappe.set_user(self.f.u1)
-		self.log_error = stack.enter_context(patch.object(frappe, "log_error"))
-		self.error_log = stack.enter_context(patch.object(read_log, "error_log_once"))
-		stack.enter_context(patch.object(jobs, "get_job", return_value=None))
-		stack.enter_context(patch.object(frappe, "enqueue", return_value=object()))
-		stack.enter_context(patch.object(jobs, "authorize_scope", return_value={"fingerprint": "fp"}))
-		stack.enter_context(patch.dict(frappe.local.conf, {"encryption_key": KEY}))
-		settings = routing.ReaderSettings("on", (self.f.a,), ())
-		stack.enter_context(patch.object(routing, "reader_settings", return_value=settings))
-		self.reader = stack.enter_context(
-			patch.object(routing.builtin_reader, "read_obligations", return_value=None)
-		)
-		self.addCleanup(store.purge_actor, self.f.u1)
-		self.addCleanup(self.clean_routing)
-		self.clean_routing()
-		self.outcomes: list[dict] = []
-
-	def clean_routing(self):
-		for number in range(routing.READER_SLOTS):
-			redis("DEL", routing.slot_key(number))
-		for side in SIDES:
-			redis("DEL", routing.memo_key(self.f.a, side))
-			redis("DEL", routing.inflight_key(self.f.a, side))
-
-	def run_job(self):
-		frappe.set_user(self.f.u1)  # a helper such as `session_as` leaves the session as Administrator
-		store.purge_actor(self.f.u1)
-		sid = jobs.request_snapshot(normalize_scope(self.f.a, []))["snapshot_id"]
-		names = set(self.f.names(SI))
-
-		def today_read(company, side, as_of, window_start, window_end):
-			permissions.visible_names(SI, set(names))
-			raise CalendarSourceUnavailable("too_large")
-
-		def collect(scope, fingerprint):
-			with fake_view():
-				for side in SIDES:
-					try:
-						routing.read_side(
-							today_read,
-							scope["company"],
-							side,
-							scope["anchor"],
-							scope["window_start"],
-							scope["window_end"],
-							started=monotonic(),
-							outcomes=self.outcomes,
-						)
-					except CalendarSourceUnavailable:
-						pass  # as `snapshot._collect`: the side is recorded unavailable and the next side runs
-			return schema2_result()
-
-		with hooks({SI: [HOOK_PATH + "deny_listed"]}), patch.object(jobs, "collect", side_effect=collect):
-			jobs.run_snapshot(actor=self.f.u1, snapshot_id=sid)
-		return store.load_status(self.f.u1, sid)
-
-	def test_the_job_completes_with_no_stop_no_freeze_no_event_and_no_batch_call(self):
-		status = self.run_job()
-		self.assertEqual(status["state"], "complete")
-		self.assertGreaterEqual(self.loop.call_count, 2, "one per-document pass for each side")
-		self.assert_nothing_of_the_batch_ran()
-		self.error_log.assert_not_called()
-
-	def test_the_outcome_records_and_the_log_lines_have_no_permission_key(self):
-		self.run_job()
-		self.assertEqual(len(self.outcomes), 2)
-		for record in self.outcomes:
-			self.assertFalse([key for key in record if "permission" in str(key)], record)
-			self.assertNotIn("permission", repr(record))
-		lines: list[str] = []
-		with (
-			patch.object(
-				read_log, "_info", side_effect=lambda record, *a, **k: lines.append(repr((record, a)))
-			),
-			patch.object(read_log, "_warn", side_effect=lines.append),
-			patch.object(read_log, "_count"),
-		):
-			read_log.reader_outcomes(self.outcomes, PRIVATE_DATE)
-		self.assertFalse([line for line in lines if "permission_" in line], lines)
-
-	def test_the_view_still_ends_cleanly(self):
-		self.run_job()
-		self.assertFalse(snapshot.view_is_broken())
-
-
 class TestFrozenDoctypeWithTheSwitchOff(BatchCase):
 	"""Once a freeze entry exists, the switch off still writes no stat, counter or event."""
 
@@ -345,7 +199,7 @@ class TestFrozenDoctypeWithTheSwitchOff(BatchCase):
 		self.freeze_as(None)
 		before = (len(self.stats()), len(self.events()), self.site_count.call_count)
 		with (
-			patch.object(routing, "_poison_view") as poison,
+			patch.object(batch_permission, "_poison_view") as poison,
 			self.assertRaises(CalendarSourceUnavailable) as raised,
 		):
 			self.call_with_the_switch_off()

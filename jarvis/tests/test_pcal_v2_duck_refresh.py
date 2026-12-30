@@ -24,6 +24,7 @@ from jarvis.payment_calendar.open_index import bench_slots, change_sources, keys
 from jarvis.payment_calendar.open_index.constants import OVERLAP, STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash, major
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
+from jarvis.tests.payment_calendar_test_keys import use_test_key
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
@@ -594,6 +595,7 @@ class TestDuckRefresh(JobsInTest, TestCase):
 		self.alert.assert_called_once_with("duck_flip_stalled", self.company, "duck_turn")
 
 	def test_turn_duplicate_schedule_idx_marks_unusable_once(self):
+		use_test_key(self)
 		self.pair()
 		digest = read_log.company_digest(self.company)
 		window = read_log._window_key("pcal2:duck_unusable", digest)

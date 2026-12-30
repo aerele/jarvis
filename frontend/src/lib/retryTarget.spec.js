@@ -78,8 +78,7 @@ describe("ChatView uses the rule", () => {
 	const src = readFileSync(resolve(__dirname, "../views/ChatView.vue"), "utf8");
 
 	it("gates the Retry button on the retry target, not on the last visible row", () => {
-		const button = src.slice(src.lastIndexOf("<button", src.indexOf('class="jv-retry"')));
-		const gate = button.slice(0, button.indexOf('class="jv-retry"'));
+		const gate = src.slice(src.indexOf(':can-retry="'), src.indexOf(':retry-label="'));
 		expect(gate).toContain("mi === retryIdx");
 		expect(gate).not.toContain("visibleMessages.length - 1");
 		expect(src).toMatch(
@@ -88,10 +87,7 @@ describe("ChatView uses the rule", () => {
 	});
 
 	it("labels the Retry button with the rule's label, not a fixed word", () => {
-		const from = src.indexOf('class="jv-retry"');
-		const button = src.slice(from, src.indexOf("</button>", from));
-		expect(button).toContain("retryText");
-		expect(button).not.toContain('"Retry"');
+		expect(src).toContain(':retry-label="retryText"');
 		expect(src).toMatch(
 			/const retryText = computed\(\(\) =>\s*hasCurrentMessageSnapshot\.value \? retryLabel\(visibleMessages\.value\) : "",?\s*\)/
 		);

@@ -226,5 +226,16 @@ export function syncStatusNote(status, agent = DEFAULT_AGENT_NAME) {
 	if (reason.startsWith("Your ") && reason.endsWith(".")) {
 		return reason;
 	}
-	return `Setup hit a problem (${s}). Check the AI connection and save again - or continue to ${agent} and retry from Settings.`;
+	return `Setup hit a problem.${syncStatusCause(
+		reason
+	)} Check the AI connection and save again - or continue to ${agent} and retry from Settings.`;
+}
+
+// The plain cause for a terminal status whose text is written for developers. The status
+// text itself never reaches the page. An unknown status gives no cause.
+function syncStatusCause(reason) {
+	if (/^admin unreachable/i.test(reason)) return " Your ERP could not reach the service.";
+	if (/^rate-limited/i.test(reason)) return " Too many requests were in progress.";
+	if (/^auth\b/i.test(reason)) return " The account key of this workspace was refused.";
+	return "";
 }

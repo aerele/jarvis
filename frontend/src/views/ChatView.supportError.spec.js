@@ -4,7 +4,16 @@ import * as Vue from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import { supportErrorDraft } from "../../../jarvis/public/js/shared/support_error_draft.mjs";
-import { showsRawReason, turnErrorInfo } from "@/lib/errors";
+import { turnErrorInfo } from "@/lib/errors";
+import TurnErrorCard from "@/components/chat/TurnErrorCard.vue";
+vi.mock("frappe-ui", () => ({
+	Badge: { props: ["label"], template: "<span>{{ label }}</span>" },
+	Button: {
+		props: ["disabled"],
+		template: '<button :disabled="disabled"><slot /></button>',
+	},
+	FeatherIcon: { template: "<i />" },
+}));
 // Run the actual SFC functions and compiled error-card markup. Chromium covers
 // the full view. Router and Retry are observed boundaries, never real writes.
 const source = fs.readFileSync("src/views/ChatView.vue", "utf8");
@@ -81,6 +90,7 @@ function harness({
 	const w = mountCard
 		? mount({
 				render,
+				components: { TurnErrorCard },
 				methods: { __: (x) => x },
 				setup: () => ({
 					openSupportInFlight: s.openSupportInFlight,
@@ -94,7 +104,6 @@ function harness({
 					busy: false,
 					retryText: "Retry",
 					retry,
-					showsRawReason,
 					canConnectModel: true,
 					goReconnectSubscription: reconnect,
 				}),
@@ -143,8 +152,6 @@ describe("Report error in the real ChatView card", () => {
 		const first = h.openSupport();
 		await Vue.nextTick();
 		expect(reportButton(h).attributes("disabled")).toBeDefined();
-		expect(reportButton(h).element.style.opacity).toBe("0.6");
-		expect(reportButton(h).element.style.cursor).toBe("default");
 		await h.openErrorSupport(h.m);
 		expect(h.s.router.push).not.toHaveBeenCalled();
 		d.resolve("");
@@ -240,23 +247,13 @@ describe("Report error in the real ChatView card", () => {
 		expect(reportButton(h)).toBeDefined();
 		h.w.unmount();
 	});
-	it("shows the raw text as the reason when no rule names the cause", async () => {
-		const h = harness({ error: "frobnicator jammed" });
-		expect(h.w.text()).toContain("frobnicator jammed");
-		expect(h.w.findAll("button").some((b) => b.text() === "Details")).toBe(false);
-		h.w.unmount();
-	});
-	it("lists each failed model of a failover error under the headline", async () => {
+	it("offers no Retry on a failover error an admin has to fix", async () => {
 		const h = harness({
 			error:
 				"All models failed (2): openai_compat/jarvis-pool: 429 for model gpt-5.6-terra " +
 				"(last error: usage_limit_reached: The usage limit has been reached) | " +
 				"anthropic/claude-opus-5: Failed to authenticate: OAuth session expired and could not be refreshed (auth)",
 		});
-		const text = h.w.text();
-		expect(text).toContain("None of your models could answer");
-		expect(text).toContain("gpt-5.6-terra Usage limit reached.");
-		expect(text).toContain("claude-opus-5 Anthropic sign-in expired.");
 		expect(h.w.findAll("button").some((b) => b.text() === "Retry")).toBe(false);
 		h.w.unmount();
 	});
@@ -298,8 +295,6 @@ describe("Report error in the real ChatView card", () => {
 		const first = h.openErrorSupport(h.m);
 		await Vue.nextTick();
 		expect(reportButton(h).attributes("disabled")).toBeDefined();
-		expect(reportButton(h).element.style.opacity).toBe("0.6");
-		expect(reportButton(h).element.style.cursor).toBe("default");
 		await h.openErrorSupport(h.m);
 		await h.openSupport();
 		expect(h.s.router.push).toHaveBeenCalledOnce();

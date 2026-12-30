@@ -53,8 +53,8 @@ LEARNING_ORIGINS = ("Behavioural Learning", "From your chat patterns")
 ORG_ORIGIN = "From your organisation"
 
 # Learning and chat-pattern questions are not shown anywhere now: Personalise lists
-# only organisation and reviewer questions, and admins handle findings in the
-# Review tab instead.
+# only organisation and reviewer questions, and findings are used where people
+# work instead (jarvis.learning.draft_fills auto-fill; the Review tab for admins).
 # So they are not created at all, whatever personalise_daily_question_cap says. The
 # cap an admin set is left as it is, and applies again if this is turned back on
 # together with a screen that shows these questions.
@@ -248,9 +248,12 @@ def _pattern_targets(pattern) -> tuple[list[str], str]:
 		if detector_id == "voice-context" or chat_provenance
 		else "Behavioural Learning"
 	)
-	users = [u for u in (evidence.get("users") or []) if u and u not in _EXCLUDE_USERS]
-	if users:
-		return sorted(set(users)), origin
+	named = [u for u in (evidence.get("users") or []) if u and u not in _EXCLUDE_USERS]
+	if named:
+		# Evidence is history: a user deleted or disabled since is not asked (the
+		# insert would fail its User link check and log on every daily scan). A
+		# personal fact is never rerouted to the admins when its people are gone.
+		return sorted(u for u in set(named) if _is_enabled_user(u)), origin
 	return _admin_bank_users(), origin
 
 
@@ -414,9 +417,11 @@ def _rule_in_scope_users(rule) -> list[str]:
 
 
 def _is_enabled_user(user: str) -> bool:
+	"""A missing user is not enabled. A database error is raised, not read as "no",
+	so it can never silently stop the questions."""
 	try:
 		return bool(cint(frappe.db.get_value("User", user, "enabled")))
-	except Exception:
+	except frappe.DoesNotExistError:
 		return False
 
 

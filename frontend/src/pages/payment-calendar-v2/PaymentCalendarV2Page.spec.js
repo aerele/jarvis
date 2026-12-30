@@ -159,6 +159,14 @@ describe("Payment Calendar v2 page", () => {
 		expect(wrapper.get('[role="alert"]').attributes("data-error-code")).toBe("ledger_scope");
 	});
 
+	it("clears figures when the day popup is refused", async () => {
+		await render();
+		wrapper.getComponent({ name: "CalendarGrid" }).vm.$emit("refused", "ledger_scope");
+		await flushPromises();
+		expect(wrapper.find(".pcal2-headline-value").exists()).toBe(false);
+		expect(wrapper.get('[role="alert"]').attributes("data-error-code")).toBe("ledger_scope");
+	});
+
 	it("places the theme toggle before the updated time and Refresh", async () => {
 		await render();
 		const tools = wrapper.get(".pcal2-heading-tools");
@@ -549,7 +557,7 @@ describe("Payment Calendar v2 page", () => {
 
 	it.each([
 		["F60", "The payment data request was invalid.", null],
-		["F61", "You no longer have access to this financial view.", null],
+		["F61", "No access to the Payment Calendar", null],
 		["F62", "Unable to load payment data. Please try again.", "Retry"],
 		["F65", "Page updated.", "Reload"],
 		["F66", "Unable to load payment data. Please try again.", "Retry"],
@@ -557,6 +565,12 @@ describe("Payment Calendar v2 page", () => {
 		await render("", fixture);
 		const panel = wrapper.get('[role="alert"]');
 		expect(panel.text()).toContain(text);
+		if (fixture === "F61") {
+			expect(panel.text()).toContain(
+				"It needs report access, read access to invoices, Payment Entry and Journal Entry, and access to this company. Ask your administrator."
+			);
+			expect(panel.text()).toContain("Reference: forbidden");
+		}
 		expect(panel.findAll("button").map((button) => button.text())).toEqual(
 			action ? [action] : []
 		);

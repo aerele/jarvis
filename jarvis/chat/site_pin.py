@@ -2,12 +2,15 @@
 
 A restored copy of a customer's site carries the same agent URL and tokens, so
 without a pin it could drive that customer's agent. The pin is the folder name
-of the site (``frappe.local.site``), never a header, payload or hostname, and
-the check needs no HTTP request so jobs and workers can run it too.
+of the site (``frappe.local.site``), never a header, payload or hostname. A symlink
+to the paired site's folder counts as that site. The check needs no HTTP request, so
+jobs and workers can run it too.
 
 Flags are written with ``set_single_value``: ``Jarvis Settings.save()`` would
 sync to the remote admin. Secrets are never wiped on a block.
 """
+
+import os
 
 import frappe
 
@@ -66,6 +69,19 @@ def _current_site() -> str:
 		return ""
 
 
+def _same_site(paired_site: str, current_site: str) -> bool:
+	"""Whether both names open the same site. A bench can serve one site under a second
+	hostname through a symlink in ``sites/``, and that is not a copy. A name with no
+	folder here counts as a different site; any other error is for ``status`` to handle."""
+	if paired_site == current_site:
+		return True
+	try:
+		sites = frappe.local.sites_path
+		return os.path.samefile(os.path.join(sites, paired_site), os.path.join(sites, current_site))
+	except (OSError, ValueError):
+		return False
+
+
 def status() -> dict:
 	"""Fails OPEN: any error reading the pin reports not blocked, so an
 	infrastructure fault can never lock the real site out."""
@@ -77,11 +93,12 @@ def status() -> dict:
 		paired_site = (raw.get("paired_site") or "").strip()
 		flag = str(raw.get("pairing_blocked") or "0").strip().lower() in ("1", "true")
 		reason = (raw.get("pairing_blocked_reason") or "").strip()
+		blocked = flag or bool(paired_site and not _same_site(paired_site, current_site))
 	except Exception:
 		_log_read_failure()
 		return {"blocked": False, "paired_site": "", "current_site": current_site, "reason": ""}
 	return {
-		"blocked": flag or bool(paired_site and paired_site != current_site),
+		"blocked": blocked,
 		"paired_site": paired_site,
 		"current_site": current_site,
 		"reason": reason,
@@ -117,6 +134,8 @@ def assert_not_copy(*, admin: bool = False) -> None:
 			},
 			update_modified=False,
 		)
+		# Same transaction as the flag: one row per block, not one per refused call.
+		log_refusal("Blocked: this site is a copy", "site_is_copy")
 	from jarvis.exceptions import AdminSiteIsCopyError, SiteIsCopyError
 
 	raise (AdminSiteIsCopyError if admin else SiteIsCopyError)(st["paired_site"])
@@ -195,7 +214,32 @@ def reverify() -> dict:
 		)
 		if pin_rebound:
 			foreign_session.clear_instance_changed()
+	else:
+		# The request itself succeeds, so its own activity row says "ok".
+		log_refusal(
+			"Re-verify did not confirm this site",
+			error or "not_verified",
+			method="jarvis.chat.site_pin.reverify",
+			outcome="failed" if error == "unreachable" else "denied",
+		)
 	out = {**status(), "proved": proved, "pin_rebound": pin_rebound}
 	if error:
 		out["error"] = error
 	return out
+
+
+def log_refusal(
+	label: str, code: str, *, method: str = "", outcome: str = "denied", actor: str = ""
+) -> str | None:
+	"""One row in the User activity report: its name, or None when none was written.
+	Never raises (a worker thread may have no session), never names the other site."""
+	from jarvis import activity_log
+
+	return activity_log.record(
+		"denied_call",
+		actor=actor or getattr(getattr(frappe.local, "session", None), "user", None) or "",
+		method=method,
+		label=label,
+		outcome=outcome,
+		code=code,
+	)

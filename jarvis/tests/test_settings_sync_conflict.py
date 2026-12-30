@@ -105,7 +105,7 @@ def _checkread() -> Exception:
 
 
 @contextlib.contextmanager
-def _conflict_on(marker: str, *, times: int | None = None):
+def _conflict_on(marker: str, *, times: int | None = None, writes_only: bool = False):
 	"""Fail every ``tabSingles`` statement that writes ``marker``, at the layer a
 	conflict can still occur after the fix.
 
@@ -126,7 +126,13 @@ def _conflict_on(marker: str, *, times: int | None = None):
 
 	def fake(query, *args, **kwargs):
 		blob = f"{query} {args} {kwargs}"
-		if "tabSingles" in blob and marker in blob and (times is None or state["raised"] < times):
+		is_write = str(query).lstrip().lower().startswith(("insert", "update", "delete"))
+		if (
+			"tabSingles" in blob
+			and marker in blob
+			and (is_write or not writes_only)
+			and (times is None or state["raised"] < times)
+		):
 			state["raised"] += 1
 			raise _checkread()
 		return real(query, *args, **kwargs)
@@ -527,3 +533,51 @@ class TestResyncLlm(_Base):
 				onboarding.resync_llm()
 		finally:
 			frappe.set_user("Administrator")
+
+
+class TestRemainingSettingsWritersUseTheGuard(FrappeTestCase):
+	"""account._persist_operation_probe_verdicts runs from the customer-facing
+	apply-status poll and oauth.cron stamps Jarvis Settings from a scheduled job.
+	Both used to write with a bare set_single_value / db_set, so a lost write race
+	surfaced as an uncaught 500 mid-onboarding or a failed job. Like the other
+	writers, a lost race must now be reported, never raised."""
+
+	_VERDICT = {
+		"subscription_status": "active",
+		"warnings": [{"w": "probe-warning-marker"}],
+		"model_statuses": [],
+	}
+
+	def test_the_poll_persist_does_not_raise_on_a_lost_race(self):
+		from jarvis import account
+
+		with _conflict_on("last_sync_warnings", times=1, writes_only=True) as state:
+			account._persist_operation_probe_verdicts(dict(self._VERDICT))
+		self.assertEqual(state["raised"], 1, "the injected conflict never fired")
+
+	def test_the_poll_persist_survives_a_conflict_that_never_clears(self):
+		from jarvis import account
+
+		with patch(
+			"jarvis.jarvis.doctype.jarvis_settings.jarvis_settings._owns_transaction",
+			return_value=False,
+		):
+			with _conflict_on("last_sync_warnings", writes_only=True):
+				account._persist_operation_probe_verdicts(dict(self._VERDICT))
+
+	def test_the_oauth_cron_stamp_goes_through_the_guard(self):
+		from jarvis.admin_client import AdminAuthError
+		from jarvis.oauth import cron
+
+		frappe.db.set_single_value(
+			"Jarvis Settings",
+			{"llm_auth_mode": "oauth", "llm_oauth_account_email": "connected@example.com"},
+			update_modified=False,
+		)
+		with (
+			patch("jarvis.admin_client.post_llm_auth_status", side_effect=AdminAuthError("401")),
+			patch("jarvis.jarvis.doctype.jarvis_settings.jarvis_settings._write_settings_fields") as guard,
+		):
+			cron.poll_oauth_refresh_status()
+		guard.assert_called_once()
+		self.assertEqual(guard.call_args.args[1]["last_sync_status"], "failed: auth: 401")

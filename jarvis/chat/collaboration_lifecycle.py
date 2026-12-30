@@ -3,12 +3,29 @@
 import time
 
 import frappe
+from frappe.query_builder.functions import Coalesce
 from frappe.utils import cint
 
 from jarvis.chat import collaboration as c
 from jarvis.chat import txn
 from jarvis.chat.collaboration_access import _live_users, _lock_users
 from jarvis.chat.collaboration_tool_claims import unsettled
+from jarvis.notifications import trigger as notices
+
+
+def _open_effect_locked(turns: list[str]) -> bool:
+	"""Whether any effect of these turns is not done, as a locking read. COALESCE keeps
+	MariaDB off the effect ``status`` index: through it this read would lock the open
+	effects of other chats too (the deadlock ``turn_state.finalize_done`` had)."""
+	effect = frappe.qb.DocType("Jarvis Turn Effect")
+	return bool(
+		frappe.qb.from_(effect)
+		.select(effect.name)
+		.where(effect.turn.isin(turns) & (Coalesce(effect.status, "") != "done"))
+		.limit(1)
+		.for_update()
+		.run()
+	)
 
 
 def _pending():
@@ -131,13 +148,7 @@ def _retire_locked(conversation, name=None):
 		for row in turns
 	):
 		_pending()
-	if turns and frappe.db.get_values(
-		"Jarvis Turn Effect",
-		{"turn": ["in", [row.name for row in turns]], "status": ["!=", "done"]},
-		"name",
-		limit=1,
-		for_update=True,
-	):
+	if turns and _open_effect_locked([row.name for row in turns]):
 		_pending()
 	actions = frappe.db.get_values(
 		"Jarvis Pending Action",
@@ -183,6 +194,7 @@ def _retire_locked(conversation, name=None):
 			row.name,
 			{"status": "Dismissed", "decision": "Shared access ended; no action was taken."},
 		)
+		notices.approval_changed(row.name)
 	frappe.db.delete(c.SESSION, {"collaboration_binding": ["in", names]})
 	for row in bindings:
 		if row.state != "Retired":

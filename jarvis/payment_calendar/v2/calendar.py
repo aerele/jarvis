@@ -106,7 +106,7 @@ def _compute_with_statement_cap(company, ym, basis, lease_key, token):
 
 def _calendar_data(gate, basis, ym, snap, answers):
 	now = now_datetime()
-	access = read_access(gate)
+	access = read_access(gate, snap.build_version)
 	info = _calendar_state(gate, basis, ym, snap, answers, now)
 	at = min(
 		(answer.computed_at for months in answers.values() if (answer := months[ym]).computed_at),

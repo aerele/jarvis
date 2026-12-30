@@ -87,6 +87,22 @@ def _make_session(session_key: str, user: str) -> None:
 	frappe.db.commit()
 
 
+@contextmanager
+def _snapshot_isolation_off():
+	"""MariaDB 11.6+ turns this lost race into a 1020 write conflict, which the unit
+	replays; a server without snapshot isolation (10.x, or the variable off) answers
+	1062 instead, as production did. Pin the 1062 shape on this connection only."""
+	if not frappe.db.sql("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"):
+		yield
+		return
+	previous = frappe.db.sql("SELECT @@session.innodb_snapshot_isolation")[0][0]
+	frappe.db.sql("SET SESSION innodb_snapshot_isolation=0")
+	try:
+		yield
+	finally:
+		frappe.db.sql(f"SET SESSION innodb_snapshot_isolation={int(previous)}")
+
+
 def _cleanup_fixture_rows() -> None:
 	for email in _ALL_USERS:
 		for name in frappe.get_all(USETT, filters={"user": email}, pluck="name"):
@@ -139,6 +155,63 @@ class TestLazyCreation(_UsageTestBase):
 		b = usage.get_or_create_user_settings(USER_A)
 		self.assertEqual(a.name, b.name)
 		self.assertEqual(len(frappe.get_all(USETT, filters={"user": USER_A})), 1)
+
+	def _commit_row_from_another_connection(self):
+		from frappe.database import get_db
+
+		conf = frappe.conf
+		other = get_db(
+			socket=conf.db_socket,
+			host=conf.db_host,
+			port=conf.db_port,
+			user=conf.db_user or conf.db_name,
+			password=conf.db_password,
+			cur_db_name=conf.db_name,
+		)
+		try:
+			now = frappe.utils.now()
+			other.sql(
+				f"INSERT INTO `tab{USETT}` (name, user, owner, modified_by, creation, modified)"
+				" VALUES (%s, %s, %s, 'Administrator', %s, %s)",
+				(USER_A, USER_A, USER_A, now, now),
+			)
+			other.commit()
+		finally:
+			other.close()
+
+	def _lose_the_race(self, *, earlier_write: bool):
+		"""Another request commits the row between this transaction's first read and its
+		INSERT. The INSERT fails on the unique ``user`` key (1062, the server sees the
+		committed row), but a plain read stays on the old snapshot and cannot see it.
+		Returns the doc and the locking reads the call made."""
+		with _snapshot_isolation_off():
+			self.assertFalse(frappe.db.exists(USETT, {"user": USER_A}))  # opens the snapshot
+			if earlier_write:
+				# The caller already wrote in this transaction: a replay would lose it.
+				frappe.db.sql(f"UPDATE `tab{USETT}` SET modified=modified WHERE 1=0")
+			self._commit_row_from_another_connection()
+			with patch.object(frappe.db, "get_value", wraps=frappe.db.get_value) as get_value:
+				doc = usage.get_or_create_user_settings(USER_A)
+		locking = [c for c in get_value.call_args_list if c.kwargs.get("for_update")]
+		return doc, locking
+
+	def test_loses_create_race_and_replays_without_a_lock(self):
+		"""Nothing else in the transaction: the duplicate is replayed on a fresh snapshot,
+		which finds the winner's row, and no row lock is taken."""
+		doc, locking = self._lose_the_race(earlier_write=False)
+		self.assertEqual((doc.name, doc.user), (USER_A, USER_A))
+		self.assertEqual(locking, [])
+		self.assertEqual(usage.user_settings_name(USER_A), USER_A)
+
+	def test_loses_create_race_mid_transaction_and_reads_with_a_lock(self):
+		"""The caller already wrote, so a replay would lose its work: the winner's row is
+		read with a locking read, which sees the latest commit, not "not found"."""
+		doc, locking = self._lose_the_race(earlier_write=True)
+		self.assertEqual((doc.name, doc.user), (USER_A, USER_A))
+		# Count only the lookup by user: on Frappe v15 get_doc(for_update=True) adds its own
+		# locking get_value for the same row.
+		self.assertEqual(len([c for c in locking if c.args[1:2] == ({"user": USER_A},)]), 1)
+		self.assertEqual(usage.user_settings_name(USER_A), USER_A)
 
 	def test_get_my_settings_lazy_creates(self):
 		frappe.set_user(USER_A)
@@ -264,6 +337,184 @@ class TestAdminGate(_UsageTestBase):
 		users = {r["user"]: r for r in out["data"]}
 		self.assertIn(USER_A, users)
 		self.assertEqual(users[USER_A]["monthly_token_limit"], 99)
+
+	def test_admin_list_includes_users_without_settings_and_sorts_by_spend(self):
+		# USER_B has no settings row yet; USER_A gets higher spend than USER_B.
+		self.assertFalse(frappe.db.exists(USETT, {"user": USER_B}))
+		_make_session("agent:sort-a", USER_A)
+		usage.record_turn_usage(
+			"agent:sort-a", {"totalTokensFresh": True, "inputTokens": 500, "outputTokens": 100}
+		)
+		out = user_settings_api.admin_list_user_usage()
+		self.assertTrue(out["ok"])
+		rows = out["data"]
+		by_user = {r["user"]: r for r in rows}
+		self.assertIn(USER_A, by_user)
+		self.assertIn(USER_B, by_user)
+		self.assertEqual(by_user[USER_B]["month_tokens"], 0)
+		self.assertEqual(by_user[USER_B]["monthly_token_limit"], 0)
+		order = [r["user"] for r in rows]
+		self.assertLess(order.index(USER_A), order.index(USER_B))
+
+	def test_admin_get_user_usage_report_day_model_breakdown(self):
+		from unittest.mock import patch
+
+		from frappe.utils import today
+
+		d0 = today()
+		groups = [
+			frappe._dict(
+				day=d0,
+				model="claude-haiku-4-5",
+				profile_agent_id="",
+				recorded_provider="anthropic-0",
+				recorded_auth_mode="api_key",
+				turns=2,
+				tokens_in=1000,
+				tokens_out=200,
+				cache_read=0,
+				cache_write=300,
+				cache_reported=1,
+			)
+		]
+		with patch("jarvis.chat.usage_dashboard._turn_groups", return_value=groups):
+			out = user_settings_api.admin_get_user_usage_report(user=USER_A, period="30d")
+		self.assertTrue(out["ok"])
+		data = out["data"]
+		self.assertEqual(data["summary"]["displayedTokens"], 1500)
+		self.assertEqual(data["summary"]["turns"], 2)
+		self.assertEqual(len(data["dailyModels"]), 1)
+		self.assertEqual(data["dailyModels"][0]["date"], d0)
+		self.assertEqual(data["dailyModels"][0]["model"], "claude-haiku-4-5")
+		self.assertEqual(data["dailyModels"][0]["provider"], "anthropic")
+		self.assertEqual(data["dailyModels"][0]["displayedTokens"], 1500)
+
+		frappe.set_user(USER_PLAIN)
+		with self.assertRaises(frappe.PermissionError):
+			user_settings_api.admin_get_user_usage_report(user=USER_A, period="30d")
+
+	def _reset_fixture(self, limit_period: str) -> None:
+		_make_session("agent:reset-a", USER_A)
+		user_settings_api.admin_set_user_limit(
+			user=USER_A, monthly_token_limit=1000, limit_period=limit_period
+		)
+		for model, tokens_in, tokens_out in (("gpt-5.5", 400, 100), ("claude-x", 30, 20)):
+			usage.record_turn_usage(
+				"agent:reset-a",
+				{
+					"totalTokensFresh": True,
+					"inputTokens": tokens_in,
+					"outputTokens": tokens_out,
+					"model": model,
+				},
+			)
+
+	def _counters(self) -> dict:
+		return frappe.db.get_value(
+			USETT,
+			{"user": USER_A},
+			["month_input_tokens", "month_output_tokens", "month_tokens", "period_tokens", "total_tokens"],
+			as_dict=True,
+		)
+
+	def test_admin_reset_clears_the_window_and_month_but_keeps_the_lifetime_total(self):
+		self._reset_fixture("Weekly")
+		self.assertEqual(self._counters().period_tokens, 550)
+
+		out = user_settings_api.admin_reset_user_tokens(user=USER_A)
+
+		self.assertTrue(out["ok"])
+		data = out["data"]
+		self.assertEqual((data["month_tokens"], data["period_tokens"], data["total_tokens"]), (0, 0, 550))
+		self.assertEqual({m["month_tokens"] for m in data["per_model"]}, {0})
+		after = self._counters()
+		self.assertEqual(
+			(after.month_input_tokens, after.month_output_tokens, after.month_tokens, after.period_tokens),
+			(0, 0, 0, 0),
+		)
+		self.assertEqual(after.total_tokens, 550)
+		# The window starts over: the next turn counts from 0.
+		usage.record_turn_usage(
+			"agent:reset-a",
+			{"totalTokensFresh": True, "inputTokens": 5, "outputTokens": 2, "model": "gpt-5.5"},
+		)
+		after = self._counters()
+		self.assertEqual((after.period_tokens, after.month_tokens, after.total_tokens), (7, 7, 557))
+
+	def test_admin_reset_of_one_model_keeps_the_month_totals_equal_to_the_rows(self):
+		self._reset_fixture("All time")
+		out = user_settings_api.admin_reset_user_tokens(user=USER_A, model="gpt-5.5")
+		rows = {m["model"]: m["month_tokens"] for m in out["data"]["per_model"]}
+		self.assertEqual(rows, {"gpt-5.5": 0, "claude-x": 50})
+		after = self._counters()
+		self.assertEqual(
+			(after.month_input_tokens, after.month_output_tokens, after.month_tokens), (30, 20, 50)
+		)
+		self.assertEqual(after.month_tokens, sum(rows.values()))
+		self.assertEqual(after.total_tokens, 550)
+		# A model with no row this month changes nothing.
+		user_settings_api.admin_reset_user_tokens(user=USER_A, model="never-used")
+		self.assertEqual(self._counters(), after)
+
+	def test_admin_reset_gives_a_blocked_all_time_user_the_whole_cap_again(self):
+		self._reset_fixture("All time")
+		user_settings_api.admin_set_user_limit(user=USER_A, monthly_token_limit=550)
+		self.assertEqual(policy.validate_can_send(USER_A), (False, "usage_limit"))
+
+		data = user_settings_api.admin_reset_user_tokens(user=USER_A)["data"]
+		self.assertEqual((data["total_tokens"], data["total_tokens_at_reset"]), (550, 550))
+		self.assertEqual(policy.validate_can_send(USER_A), (True, None))
+
+		def turn(tokens):
+			usage.record_turn_usage(
+				"agent:reset-a", {"totalTokensFresh": True, "inputTokens": tokens, "outputTokens": 1}
+			)
+
+		turn(548)
+		self.assertEqual(policy.validate_can_send(USER_A), (True, None))
+		turn(0)
+		self.assertEqual(policy.validate_can_send(USER_A), (False, "usage_limit"))
+		self.assertEqual(self._counters().total_tokens, 1100)
+
+		listed = next(u for u in user_settings_api.admin_list_user_usage()["data"] if u["user"] == USER_A)
+		report = user_settings_api.admin_get_user_usage_report(user=USER_A)["data"]["user"]
+		for row in (listed, report):
+			self.assertEqual((row["total_tokens"], row["total_tokens_at_reset"]), (1100, 550))
+
+	def test_all_time_cap_counts_from_a_reset_made_under_another_period(self):
+		self._reset_fixture("Weekly")
+		user_settings_api.admin_reset_user_tokens(user=USER_A)
+		user_settings_api.admin_set_user_limit(user=USER_A, monthly_token_limit=100, limit_period="All time")
+		self.assertEqual(policy.validate_can_send(USER_A), (True, None))
+
+	def test_admin_reset_of_one_model_does_not_free_an_all_time_cap(self):
+		self._reset_fixture("All time")
+		user_settings_api.admin_set_user_limit(user=USER_A, monthly_token_limit=550)
+		data = user_settings_api.admin_reset_user_tokens(user=USER_A, model="gpt-5.5")["data"]
+		self.assertEqual(data["total_tokens_at_reset"], 0)
+		self.assertEqual(policy.validate_can_send(USER_A), (False, "usage_limit"))
+
+	def test_admin_reset_before_the_new_column_exists(self):
+		self._reset_fixture("Weekly")
+		real = frappe.db.has_column
+		with patch.object(
+			frappe.db, "has_column", side_effect=lambda dt, col: col != usage.RESET_FIELD and real(dt, col)
+		):
+			out = user_settings_api.admin_reset_user_tokens(user=USER_A)
+		self.assertTrue(out["ok"])
+		self.assertEqual(self._counters().period_tokens, 0)
+
+	def test_admin_reset_leaves_the_commit_to_the_request(self):
+		self._reset_fixture("Weekly")
+		frappe.db.commit()
+		user_settings_api.admin_reset_user_tokens(user=USER_A)
+		frappe.db.rollback()
+		self.assertEqual(self._counters().month_tokens, 550)
+
+	def test_admin_reset_is_for_admins_only(self):
+		frappe.set_user(USER_PLAIN)
+		with self.assertRaises(frappe.PermissionError):
+			user_settings_api.admin_reset_user_tokens(user=USER_A)
 
 
 # --------------------------------------------------------------------------- #
@@ -514,6 +765,15 @@ class TestAdminSync(_UsageTestBase):
 		out = user_settings_api.admin_sync_usage()
 		self.assertFalse(out["ok"])
 		self.assertEqual(out["reason"], "gateway_unreachable")
+
+	def test_no_agent_url_and_other_errors_are_not_called_unreachable(self):
+		# An empty assistant address and a code error each get their own reason, so
+		# the pane does not tell the admin to wait for an assistant that is not at fault.
+		self._patch_gateway(RuntimeError("bug"))
+		with patch("jarvis.chat.user_settings_api.frappe.log_error"):
+			self.assertEqual(user_settings_api.admin_sync_usage()["reason"], "sync_failed")
+		frappe.db.set_single_value("Jarvis Settings", "agent_url", "")
+		self.assertEqual(user_settings_api.admin_sync_usage()["reason"], "agent_not_set")
 
 
 # --------------------------------------------------------------------------- #
