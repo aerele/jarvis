@@ -36,6 +36,7 @@ from unittest.mock import patch
 import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, get_datetime, now_datetime
+from frappe.utils.password import Auth
 
 from jarvis.mobile import auth as mobile_auth
 from jarvis.mobile import device_auth
@@ -49,6 +50,15 @@ WEBSITE = "jf016-website@example.com"
 PFX = "jf016"
 
 _MANAGEABLE = {"System Manager", "Jarvis User", "Jarvis Admin", "Jarvis Skill Reviewer"}
+
+
+def _stored_api_secret(user: str):
+	"""The secret as Frappe stores it: encrypted, or a hash from v16.69 and v15.133 on."""
+	return (
+		frappe.qb.from_(Auth)
+		.select(Auth.password)
+		.where((Auth.doctype == "User") & (Auth.name == user) & (Auth.fieldname == "api_secret"))
+	).run(pluck=True)
 
 
 @contextlib.contextmanager
@@ -192,6 +202,8 @@ class TestPairingMintsPerDeviceTokens(MobileDeviceBase):
 		user.api_key = frappe.generate_hash(length=15)
 		user.api_secret = global_secret
 		user.save(ignore_permissions=True)
+		stored = _stored_api_secret(USER_A)
+		self.assertTrue(stored)
 
 		with _as(USER_A):
 			minted = mobile_auth.get_mobile_token(device_label="Phone")
@@ -200,12 +212,7 @@ class TestPairingMintsPerDeviceTokens(MobileDeviceBase):
 		self.assertNotIn(global_secret, minted["device_token"])
 		# ...and the global pair is left exactly as it was (rotating it would
 		# break the user's other API integrations).
-		from frappe.utils.password import get_decrypted_password
-
-		self.assertEqual(
-			get_decrypted_password("User", USER_A, "api_secret", raise_exception=False),
-			global_secret,
-		)
+		self.assertEqual(_stored_api_secret(USER_A), stored)
 		self.assertEqual(frappe.db.get_value("User", USER_A, "api_key"), user.api_key)
 
 	def test_device_label_and_platform_are_bounded(self):
