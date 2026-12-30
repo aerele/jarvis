@@ -338,13 +338,14 @@ def load_rows(conversation: str) -> list[dict]:
 
 def _stamp_draft_cards(conversation: str, tools: list[dict]) -> None:
 	"""``draft_card`` on each tool row, as ``api._stamp_draft_cards`` gives it to the apps: true
-	only for a row still Pending whose Pending Action card carries a ``draft``. The card lives on
-	the ``Jarvis Pending Action`` row (``api._pending_action_cards`` hands it to the app), so one
-	read of this chat's Pending chat cards among the rows' call ids supplies it: no query per row,
-	none at all when no row is Pending. Plain read, no lock."""
+	only for a row still pending whose Pending Action card carries a ``draft`` and waits, or was
+	approved. The card lives on the ``Jarvis Pending Action`` row (``api._pending_action_cards``
+	hands it to the app), so one read of this chat's cards among the rows' call ids supplies it:
+	no query per row, none at all when no row is pending. Plain read, no lock."""
 	import frappe
 
 	from jarvis.chat import draft_card
+	from jarvis.chat.pending_actions._store import APPROVED, PENDING
 
 	tokens = [t["tool_call_id"] for t in tools if t.get("tool_status") == "pending" and t.get("tool_call_id")]
 	cards = {}
@@ -357,7 +358,7 @@ def _stamp_draft_cards(conversation: str, tools: list[dict]) -> None:
 					"name": ["in", tokens],
 					"kind": "chat",
 					"conversation": conversation,
-					"status": "Pending",
+					"status": ["in", (PENDING, *APPROVED)],
 				},
 				fields=["name", "card"],
 			)
