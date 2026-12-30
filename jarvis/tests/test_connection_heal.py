@@ -218,6 +218,90 @@ class TestTriggers(_HealCase):
 		req.assert_called_once_with("nudge")
 
 
+class TestHeartbeatReadyResync(_HealCase):
+	"""MP3.5 J-1: a site that is still waiting for its address (the heartbeat reply was the pending
+	payload, then admin says Ready) pulls its connection at once, not on the daily sync.
+	Runs the real ``push_bench_heartbeat`` -> ``heal`` path; only admin's two answers are faked."""
+
+	NEW_URL = "wss://acme.flat.fleet.example:443"
+
+	def setUp(self):
+		super().setUp()
+		self._store("", 0, "")  # a new tenant: nothing assigned yet
+		self.addCleanup(frappe.set_user, frappe.session.user)  # run_heal acts as Administrator
+		# The queued heal runs inline, so one heartbeat is one observable sync.
+		enqueue = patch.object(
+			connection_heal.frappe,
+			"enqueue",
+			side_effect=lambda _method, **kw: connection_heal.run_heal(trigger=kw.get("trigger", "")),
+		)
+		self.enqueue = enqueue.start()
+		self.addCleanup(enqueue.stop)
+
+	def _view(self, ready=True, url=NEW_URL, **extra):
+		return {
+			"generation": 8,
+			"handle": "H8",
+			"url_digest": connection_heal.url_digest(url),
+			"ready": ready,
+			"connection_heal": True,
+			**extra,
+		}
+
+	def _beat(self, view, pulled=None):
+		"""One */5 heartbeat whose reply carries ``view``; ``pulled`` is admin's get_connection answer
+		(a dict, or an exception to raise)."""
+		from jarvis.chat import heartbeat
+
+		pull = {"side_effect": pulled} if isinstance(pulled, BaseException) else {"return_value": pulled}
+		with (
+			patch.object(heartbeat, "_admin_configured", return_value=True),
+			patch("jarvis.admin_client.push_bench_heartbeat", return_value={"connection": view}),
+			patch.object(admin_client, "get_connection", **pull) as get_connection,
+			patch.object(connection_heal, "_wake_dispatcher"),
+		):
+			heartbeat.push_bench_heartbeat()  # never raises
+		return get_connection
+
+	def _stored_url(self):
+		return self._read()[0] or ""
+
+	def test_ready_with_no_stored_address_syncs_once(self):
+		# still pending: nothing is pulled and nothing is stored
+		self._beat(self._view(ready=False)).assert_not_called()
+		self.enqueue.assert_not_called()
+		self.assertEqual(self._stored_url(), "")
+		get_connection = self._beat(self._view(), _payload(url=self.NEW_URL))
+		get_connection.assert_called_once()
+		self.assertEqual(self._read(), (self.NEW_URL, 8, "H8"))
+		# the next heartbeat still says Ready; with the latch lapsed, only the matching address stops a pull
+		frappe.cache().delete_value(connection_heal.LATCH_KEY)
+		self._beat(self._view(), _payload(url=self.NEW_URL)).assert_not_called()
+		self.assertEqual(self.enqueue.call_count, 1)
+
+	def test_a_failed_sync_is_logged_and_a_later_heartbeat_retries(self):
+		with patch.object(frappe, "log_error") as log:
+			self._beat(self._view(), RuntimeError("boom"))  # must not raise
+		log.assert_called_once()
+		self.assertEqual(self._stored_url(), "")
+		# a heartbeat inside the latch window does not pull again (no loop) ...
+		self._beat(self._view(), _payload(url=self.NEW_URL)).assert_not_called()
+		self.assertEqual(self._stored_url(), "")
+		# ... and once the latch lapses, the next one succeeds: no permanent stuck state
+		frappe.cache().delete_value(connection_heal.LATCH_KEY)
+		self._beat(self._view(), _payload(url=self.NEW_URL)).assert_called_once()
+		self.assertEqual(self._read(), (self.NEW_URL, 8, "H8"))
+
+	def test_an_unreachable_admin_is_retried_without_an_error_log(self):
+		with patch.object(frappe, "log_error") as log:
+			self._beat(self._view(), admin_client.AdminUnreachableError("down"))
+		log.assert_not_called()
+		self.assertEqual(self._stored_url(), "")
+		frappe.cache().delete_value(connection_heal.LATCH_KEY)
+		self._beat(self._view(), _payload(url=self.NEW_URL)).assert_called_once()
+		self.assertEqual(self._stored_url(), self.NEW_URL)
+
+
 class TestContractAndReport(_HealCase):
 	def test_the_address_digest_matches_admins(self):
 		self.assertEqual(
