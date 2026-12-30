@@ -239,7 +239,9 @@ describe("SkillAdminDialog", () => {
 		api.adminGetSkill.mockRejectedValue({ status: 404, exc_type: "DoesNotExistError" });
 		const w = mount(SkillAdminDialog, { props: { modelValue: true, name: "s1" } });
 		await flushPromises();
-		expect(w.find(".jv-skill-admin-gone").text()).toBe("This skill was deleted.");
+		expect(w.find(".jv-skill-admin-gone").text()).toBe(
+			"This skill was deleted. Go back to the list and pick another."
+		);
 		expect(w.emitted("gone")).toEqual([["s1"]]);
 	});
 

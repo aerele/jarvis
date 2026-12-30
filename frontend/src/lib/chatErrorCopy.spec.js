@@ -77,6 +77,22 @@ describe("causeOf and thrownActionError", () => {
 			message: "Due Date is required.",
 		});
 	});
+	it("a 503 says the server is restarting, not crashed, and offers no report", () => {
+		expect(thrownActionError(server("", { status: 503 }), "Could not confirm.")).toEqual({
+			code: "ServerRestarting",
+			message:
+				"The server is restarting or busy. Wait a minute, check if the action ran, then try again if it did not.",
+		});
+	});
+	it("a reply the page could not read says so, and does not claim a crash", () => {
+		// A proxy answers with an HTML page: frappe-ui then throws this TypeError with no status.
+		const e = new TypeError("Cannot read properties of undefined (reading 'exc_type')");
+		expect(thrownActionError(e, "Could not confirm this action.")).toEqual({
+			code: "ServerUnreadable",
+			message:
+				"The server sent a reply this page could not read. It is often restarting. Wait a minute, check if the action ran, then try again if it did not.",
+		});
+	});
 	it("a 5xx is internal even with a server sentence", () => {
 		expect(
 			thrownActionError(server("Oops", { status: 500 }), "Could not discard this action.")
@@ -120,7 +136,7 @@ describe("micErrorCopy", () => {
 			)
 		).toBe(MIC_BLOCKED_MESSAGE);
 		expect(MIC_BLOCKED_MESSAGE).toBe(
-			"Allow microphone access in your browser settings, then try again."
+			"Your browser is blocking the microphone. Allow microphone access for this page in your browser settings, then try again."
 		);
 	});
 	it("keeps another plain recorder sentence and falls back when empty", () => {

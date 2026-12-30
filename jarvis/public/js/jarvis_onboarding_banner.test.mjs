@@ -240,7 +240,10 @@ test("reverifyOutcome: proved, not reconnected, unreachable and not verified rea
     const out = reverifyOutcome(res);
     assert.equal(out.cleared, false);
     assert.equal(out.indicator, "red");
-    assert.equal(out.message, "Re-verify did not confirm this site.");
+    assert.equal(
+      out.message,
+      "Re-verify did not confirm this site. Reload the page, then run Re-verify again."
+    );
   }
 });
 

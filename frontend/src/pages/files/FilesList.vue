@@ -117,12 +117,20 @@
 						<div
 							v-for="d in dropErrors"
 							:key="d.key"
-							class="flex h-6 min-w-0 items-center gap-1.5 rounded border border-outline-red-1 bg-surface-red-1 px-2 text-sm text-ink-red-4"
+							data-drop-error
+							class="flex min-h-6 min-w-0 max-w-full items-start gap-1.5 rounded border border-outline-red-1 bg-surface-red-1 px-2 py-0.5 text-sm text-ink-red-4"
 						>
-							<FeatherIcon name="alert-circle" class="size-3.5 shrink-0" />
-							<span class="max-w-[280px] truncate" :title="`${d.name}: ${d.error}`">
-								{{ d.name }}: {{ d.error }}
+							<FeatherIcon name="alert-circle" class="mt-0.5 size-3.5 shrink-0" />
+							<!-- Only the file name is cut short: the reason is the part to read. -->
+							<span
+								class="max-w-[200px] shrink-0 truncate font-medium"
+								:title="d.name"
+							>
+								{{ d.name }}:
 							</span>
+							<span data-drop-error-reason class="min-w-0 break-words">{{
+								d.error
+							}}</span>
 							<Button
 								variant="ghost"
 								icon="x"
@@ -282,6 +290,7 @@ import { timeAgo, exactDate } from "@/utils/datetime";
 import * as api from "@/api";
 import { brand } from "@/branding";
 import { errMessage as errMsg, errHtml, escapeHtml } from "@/lib/errors";
+import { uploadErrorCopy } from "@/lib/chatErrorCopy";
 import { badgeInkClass } from "@/lib/intakeStatus";
 import { skillOptions as buildSkillOptions, pinnedLabel } from "@/lib/fileboxSkills";
 import {
@@ -469,8 +478,8 @@ async function pinUsable(pin) {
 	if (res && res.available) return true;
 	toast.error(
 		escapeHtml(
-			`The skill “${pin}” is no longer available for File Box, so nothing was added. ` +
-				"Choose another skill (or None) and add the files again."
+			`The skill “${pin}” is no longer available for File Box, so your files were not added. ` +
+				"Pick another skill or None."
 		)
 	);
 	pinnedSkill.value = "";
@@ -490,8 +499,10 @@ async function uploadBatch(fileList) {
 	const run = (async () => {
 		await Promise.all(
 			files.map(async (file) => {
+				let uploading = true;
 				try {
 					const up = await api.uploadFile(file);
+					uploading = false;
 					const res = await api.fileboxDrop(
 						up.file_url,
 						up.file_name,
@@ -502,7 +513,10 @@ async function uploadBatch(fileList) {
 					okCount++;
 					if (res.needs_approval) waiting++;
 				} catch (e) {
-					failures.push({ name: file.name, error: errMsg(e) });
+					failures.push({
+						name: file.name,
+						error: uploading ? uploadErrorCopy(e) : errMsg(e),
+					});
 				} finally {
 					uploadingCount.value = Math.max(0, uploadingCount.value - 1);
 				}
@@ -518,7 +532,12 @@ async function uploadBatch(fileList) {
 				`Added ${n} file${n === 1 ? "" : "s"} to File Box` +
 				(pin ? ` · tagged: ${pinnedLabel(pin, customSkills.value)}` : "") +
 				(waiting ? ` · ${waiting} waiting for your choice` : ""),
-			error: () => "Upload failed",
+			// One file: its own reason. Several: the reasons are on the chips below. The toast
+			// renders HTML and the file name is the user's, so the text is escaped.
+			error: () =>
+				failures.length === 1
+					? escapeHtml(`${failures[0].name}: ${failures[0].error}`)
+					: "No file was added. The reason for each file is shown below the drop area.",
 		});
 	} catch (e) {
 		// every file failed - the per-file chips below carry the reasons
@@ -555,7 +574,12 @@ async function rerunRow(row) {
 	try {
 		const res = await api.fileboxRerun(row.name);
 		if (res && res.ok === false)
-			toast.error(escapeHtml(res.reason || "Couldn't re-run this file"));
+			toast.error(
+				escapeHtml(
+					res.reason ||
+						"This file was not run again and the server sent no reason. Reload the page, then try again."
+				)
+			);
 		else if (res && res.needs_approval) {
 			// its tagged skill is gone: it waits on a question (the row's own words)
 			const words = res.result || "Waiting for your choice on the Approval Board";

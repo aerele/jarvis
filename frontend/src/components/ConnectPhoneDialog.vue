@@ -79,7 +79,8 @@ async function load() {
 		const res = await api.getPwaQr();
 		svg.value = res?.svg || "";
 		url.value = res?.url || "";
-		if (!svg.value) error.value = "Could not generate the code.";
+		if (!svg.value)
+			error.value = "The server sent no code. Close this window, then open it again.";
 	} catch (e) {
 		error.value = errMsg(e);
 	} finally {

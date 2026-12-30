@@ -107,7 +107,7 @@ def assert_configuration(installation) -> None:
 	"""Refuse a FEFO launch before it creates any persistent run state."""
 	issues = configuration_issues(installation.get("config") or "{}")
 	if issues:
-		frappe.throw(list(issues.values()), title=_("Complete FEFO configuration"), as_list=True)
+		frappe.throw(list(issues.values()), title=_("Finish the agent settings"), as_list=True)
 
 
 def assert_schedule_configuration(installation) -> None:
@@ -130,4 +130,4 @@ def assert_schedule_configuration(installation) -> None:
 		try:
 			resolve_scope(installation, allow_record_scope=True)
 		except InvalidArgumentError as exc:
-			frappe.throw(str(exc), title=_("Complete FEFO configuration"))
+			frappe.throw(str(exc), title=_("Finish the agent settings"))

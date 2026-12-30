@@ -107,7 +107,7 @@ class JarvisAgentInstallation(NotRenamable, Document):
 				self.not_installable_reason = reason
 				frappe.throw(
 					_("This agent requires {0}; it cannot be installed here.").format(detail),
-					title=_("Agent not installable"),
+					title=_("This agent cannot run here"),
 				)
 			self.installable = 1
 			self.not_installable_reason = ""
@@ -118,7 +118,7 @@ class JarvisAgentInstallation(NotRenamable, Document):
 		if frappe.utils.cint(self.get("enabled")) and not ok:
 			frappe.throw(
 				_("This agent requires {0}; enable it once the dependency is present.").format(detail),
-				title=_("Agent not installable"),
+				title=_("This agent cannot run here"),
 			)
 
 	def _guard_operator_visibility(self):
@@ -290,9 +290,9 @@ class JarvisAgentInstallation(NotRenamable, Document):
 		if expected > budget:
 			frappe.msgprint(
 				_(
-					"This {0} schedule expects up to {1} runs/month but the agent run "
-					"budget is {2}; later runs this month will be skipped until the "
-					"budget is raised in Jarvis Settings."
+					"The run budget is too low. This {0} schedule needs {1} runs a month but your limit is {2}. "
+					"Later runs this month will be skipped. Ask your workspace admin to raise the agent "
+					"run budget in Jarvis Settings."
 				).format(self.get("schedule_frequency") or "daily", expected, budget),
 				indicator="orange",
 				alert=True,
@@ -505,8 +505,10 @@ class JarvisAgentInstallation(NotRenamable, Document):
 			# doctype name.
 			if not frappe.db.exists("DocType", dt):
 				frappe.throw(
-					_("This agent requires DocType {0}, which is not present on this site.").format(dt),
-					title=_("Agent not installable"),
+					_(
+						"Your ERP is missing {0}, which the agent needs. Ask your workspace admin to install it, or pick another agent."
+					).format(dt),
+					title=_("This agent cannot run here"),
 				)
 			if not self._run_as_can_read(dt, target):
 				frappe.throw(

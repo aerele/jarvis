@@ -858,7 +858,10 @@ async function refreshHandover({ name }) {
 	}
 	if (!handoverOpen.value) return;
 	handoverOpen.value = false;
-	toast.create({ message: "That skill is no longer in the list.", type: "info" });
+	toast.create({
+		message: "That skill is no longer in the list. It was deleted or handed over.",
+		type: "info",
+	});
 	await focusRow(name);
 }
 

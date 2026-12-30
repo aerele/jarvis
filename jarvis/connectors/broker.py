@@ -451,7 +451,10 @@ def _do_call(
 		if exc.kind == ssrf.ERR_CONNECT_FAILED:
 			# A real transport failure - count it toward the breaker.
 			breaker.record_failure()
-			raise _BrokerError("transport_error", "The connector could not be reached.") from exc
+			raise _BrokerError(
+				"transport_error",
+				"The connector did not answer. Check its address and that the service is running.",
+			) from exc
 		# Guard rejections (blocked/unresolved address, egress policy, cross-host
 		# redirect) are policy/config, NOT endpoint health - never open the circuit.
 		code = "egress_denied" if exc.kind == ssrf.ERR_EGRESS_DENIED else "ssrf_blocked"
@@ -605,7 +608,10 @@ def call(connector_key: str, action: str, args: dict | None = None, *, run_id: s
 			_log(row, action, "internal_error", str(exc), started, run_id, args, None)
 		return {
 			"ok": False,
-			"error": {"code": "internal_error", "message": "The connector call failed unexpectedly."},
+			"error": {
+				"code": "internal_error",
+				"message": "The connector call crashed on our side. Try again once, then report the problem.",
+			},
 		}
 
 
@@ -682,7 +688,10 @@ def _test_probe(
 	if not base_url:
 		return {
 			"ok": False,
-			"error": {"code": "invalid_arguments", "message": "A connector URL is required."},
+			"error": {
+				"code": "invalid_arguments",
+				"message": "Enter the connector address, then test it again.",
+			},
 		}
 	try:
 		probed = mcp_client.probe(
@@ -697,7 +706,10 @@ def _test_probe(
 			breaker.record_failure()
 			return {
 				"ok": False,
-				"error": {"code": "transport_error", "message": "The connector could not be reached."},
+				"error": {
+					"code": "transport_error",
+					"message": "The connector did not answer. Check its address and that the service is running.",
+				},
 			}
 		code = "egress_denied" if exc.kind == ssrf.ERR_EGRESS_DENIED else "ssrf_blocked"
 		return {"ok": False, "error": {"code": code, "message": _ssrf_message(exc.kind)}}

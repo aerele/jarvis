@@ -473,10 +473,14 @@ function confirmSync() {
 			try {
 				const r = await syncWikiMirrorNow();
 				hideDialog();
-				if (r && r.ok === false) toast.error(r.reason || "Could not queue the sync.");
+				if (r && r.ok === false)
+					toast.error(
+						r.reason ||
+							"The sync was not queued and no reason came back. Try again once."
+					);
 				else toast.success("Sync queued");
 			} catch (e) {
-				toast.error(errHtml(e));
+				toast.error(errHtml(e, "Could not queue the sync."));
 			} finally {
 				syncing.value = false;
 			}
@@ -496,12 +500,15 @@ function confirmLint() {
 				const r = await runWikiLintNow();
 				hideDialog();
 				if (r && r.ok === false)
-					toast.error(r.reason || "Could not run the health check.");
+					toast.error(
+						r.reason ||
+							"The health check did not run and no reason came back. Try again once."
+					);
 				else toast.success("Health check finished");
 				loadCaps();
 				refreshKeep();
 			} catch (e) {
-				toast.error(errHtml(e));
+				toast.error(errHtml(e, "Could not run the health check."));
 			} finally {
 				linting.value = false;
 			}

@@ -324,7 +324,9 @@ it("typed partial approval reconciles receipts without exposing Retry", async ()
 	await open();
 	await send("confirm 1");
 	expect(recoveryState.requests).toHaveLength(0);
-	expect(wrapper.text()).toContain("one or more actions failed");
+	expect(wrapper.text()).toContain(
+		"The confirmation went through, but one or more actions failed."
+	);
 	expect(wrapper.findComponent(Composer).props("sending")).toBe(false);
 });
 
@@ -611,7 +613,7 @@ it("edit as new preserves a newer draft and files without sending or importing a
 	expect(wrapper.findComponent(Composer).props("modelValue")).toBe("Review invoice");
 	expect(wrapper.findComponent(Composer).props("attachments")[0].file_url).toBe(file.file_url);
 	expect(recoveryState.parkedDrafts[0].text).toBe("Newer draft");
-	expect(wrapper.text()).toContain("could duplicate work");
+	expect(wrapper.text()).toContain("could repeat its work");
 	expect(api.sendRecoverableMessage).toHaveBeenCalledTimes(1);
 	api.sendRecoverableMessage.mockResolvedValue(rejected);
 	await send();

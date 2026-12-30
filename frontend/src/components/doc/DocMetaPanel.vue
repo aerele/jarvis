@@ -297,7 +297,7 @@ async function copyName() {
 		await navigator.clipboard.writeText(docName.value);
 		toast.success("Copied");
 	} catch (e) {
-		toast.error("Couldn't copy to clipboard");
+		toast.error("The browser blocked the copy. Select the name, then copy it by hand.");
 	}
 }
 

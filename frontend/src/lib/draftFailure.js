@@ -37,7 +37,7 @@ export function draftFailureOf(r, agent = "Jarvis", { strictTold = false } = {})
 	const cardOpen = closed && r.card_open === true;
 	let note = "";
 	if (partial) {
-		note = `Part of this may already be saved: ${sentence} Check the record before trying again.`;
+		note = `Part of the draft may be saved: ${sentence} Open the record, check what was saved, then fix the rest.`;
 	} else if (closed) {
 		note = `Couldn't save this: ${sentence}`;
 		if (replies && !cardOpen) note += " The reply in the chat explains what to do.";

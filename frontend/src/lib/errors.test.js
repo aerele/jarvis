@@ -681,3 +681,31 @@ test("a request that never reached the server is named in plain words", () => {
 	);
 	assert.equal(errMessage({ message: "boom" }), "boom");
 });
+
+// frappe-ui's call() builds e.message as "<method> <exc_type> <_error_message>", so on a crash
+// with no sentence the message is the server function's name (#125).
+test("a crash with no sentence never shows the server function name", () => {
+	const crash = (message, extra) =>
+		Object.assign(new Error(message), {
+			status: 500,
+			messages: ["Internal Server Error"],
+			...extra,
+		});
+	const withClass = crash("jarvis.chat.user_settings_api.update_my_settings ValueError", {
+		exc_type: "ValueError",
+	});
+	const bare = crash("jarvis.chat.user_settings_api.update_my_settings");
+	for (const e of [withClass, bare]) {
+		const shown = errMessage(e, "The holiday setting was not saved.");
+		assert.doesNotMatch(shown, /update_my_settings|ValueError/);
+		assert.match(shown, /^The holiday setting was not saved\. The server crashed/);
+	}
+	// A sentence written for the user still shows, with or without a status.
+	assert.equal(errMessage(new Error("Choose a smaller file.")), "Choose a smaller file.");
+	assert.equal(
+		errMessage(
+			Object.assign(new Error("Voice is not set up. Ask your admin."), { status: 503 })
+		),
+		"Voice is not set up. Ask your admin."
+	);
+});
