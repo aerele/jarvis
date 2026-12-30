@@ -159,6 +159,14 @@ describe("Payment Calendar v2 page", () => {
 		expect(wrapper.get('[role="alert"]').attributes("data-error-code")).toBe("ledger_scope");
 	});
 
+	it("clears figures when the day popup is refused", async () => {
+		await render();
+		wrapper.getComponent({ name: "CalendarGrid" }).vm.$emit("refused", "ledger_scope");
+		await flushPromises();
+		expect(wrapper.find(".pcal2-headline-value").exists()).toBe(false);
+		expect(wrapper.get('[role="alert"]').attributes("data-error-code")).toBe("ledger_scope");
+	});
+
 	it("places the theme toggle before the updated time and Refresh", async () => {
 		await render();
 		const tools = wrapper.get(".pcal2-heading-tools");
