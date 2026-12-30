@@ -1861,6 +1861,56 @@ describe("private network: the Network step replaces the dead-end host block", (
 		expect(buttonByLabel(w, "Copy rule")).toBeTruthy();
 	});
 
+	it("lists both Jarvis setup server names while the new name rolls out", async () => {
+		api.privateSetupTargets.mockResolvedValueOnce({
+			admin_host: "fleet.klerk.in",
+			admin_ips: ["178.104.214.114"],
+			port: 443,
+			scheme: "https",
+			extra_hosts: [
+				{
+					admin_host: "join.fleet.klerk.in",
+					admin_ips: ["178.104.214.114"],
+					port: 443,
+					scheme: "https",
+				},
+			],
+		});
+		const w = mountView();
+		await flushPromises();
+		await buttonByLabel(w, "Continue").trigger("click");
+		await flushPromises();
+		// Both names share one IP, so there is one rule row that names both hosts.
+		expect(w.text()).toContain("fleet.klerk.in, join.fleet.klerk.in");
+		expect(w.text().split("178.104.214.114").length - 1).toBe(1);
+		expect(w.text()).toContain("Staff browsers also need to open fleet.klerk.in,");
+		expect(w.text()).toContain("join.fleet.klerk.in is used by your ERPNext server only.");
+		expect(buttonByLabel(w, "Copy rule")).toBeTruthy();
+	});
+
+	it("shows plural copy when the rule table holds several rows", async () => {
+		api.privateSetupTargets.mockResolvedValueOnce({
+			admin_host: "fleet.klerk.in",
+			admin_ips: ["178.104.214.114"],
+			port: 443,
+			scheme: "https",
+			extra_hosts: [
+				{
+					admin_host: "join.fleet.klerk.in",
+					admin_ips: ["203.0.113.9"],
+					port: 443,
+					scheme: "https",
+				},
+			],
+		});
+		const w = mountView();
+		await flushPromises();
+		await buttonByLabel(w, "Continue").trigger("click");
+		await flushPromises();
+		expect(w.text()).toContain("these outgoing connections");
+		expect(buttonByLabel(w, "Copy rules")).toBeTruthy();
+	});
+
 	it("the setup server rule names the port the bench sent", async () => {
 		api.privateSetupTargets.mockResolvedValueOnce({
 			admin_host: "fleet.klerk.in",
