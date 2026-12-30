@@ -79,7 +79,9 @@ describe("proposeSubmitStep", () => {
 			}),
 		});
 		expect(await proposeSubmitStep(STEP, d)).toBe("failed");
-		expect(d.ui.note(STEP.key)).toBe("Failed to fetch");
+		expect(d.ui.note(STEP.key)).toBe(
+			"Jarvis could not reach the server. Check your internet connection and try again."
+		);
 		expect(d.ui.goneKeys()).toEqual([]);
 		expect(d.ui.busyKey()).toBe("");
 	});

@@ -448,9 +448,8 @@ def _precheck_learned_cap(compiled: dict) -> None:
 	if learned_rows > LEARNED_SKILL_CAP:
 		frappe.throw(
 			_(
-				"Cannot apply learned skills: {0} learned domain skill(s) would exceed the "
-				"{1}-skill learned-namespace limit for this assistant. Reject or snooze some "
-				"approved patterns to drop whole domains, then apply again."
+				"Applying would give {0} learned skills, but the limit is {1}. Nothing was applied. "
+				"Reject or snooze some approved patterns to drop whole domains, then apply again."
 			).format(learned_rows, LEARNED_SKILL_CAP)
 		)
 

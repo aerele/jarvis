@@ -1180,7 +1180,8 @@ function onEvent(p) {
 		toast.success("Summary ready - this macro now runs as one prompt.");
 	} else {
 		toast.create({
-			message: "Couldn't summarize - the steps run as a sequence.",
+			message:
+				"The steps could not be combined into one prompt, so the macro still runs step by step.",
 			type: "info",
 		});
 	}

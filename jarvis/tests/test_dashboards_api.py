@@ -1775,7 +1775,9 @@ class TestResolveFilterDefaults(_DashboardsApiTestCase):
 		frappe.set_user(PLAIN_A)
 		frappe.local.message_log = []
 		r = self._resolve([{**COMPANY_DEF, "fieldtype": "Data"}])
-		self.assertEqual(r["error"]["message"], "Filter 'company': fieldtype must be one of Link.")
+		self.assertEqual(
+			r["error"]["message"], "The filter 'company' has a type that is not supported. Use one of: Link."
+		)
 		self.assertEqual(frappe.local.message_log, [])
 
 	def test_unknown_doctype_message_does_not_ride_the_message_log(self):

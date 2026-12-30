@@ -2,28 +2,30 @@
 // machine codes for the gates it owns and plain sentences for one-off guards;
 // a code the SPA does not know must never reach a toast. The copy is plain text:
 // a caller that renders HTML (a frappe-ui toast) escapes the whole message.
-const FALLBACK = "Couldn't send your message.";
+const FALLBACK =
+	"Your message was not sent and the server gave no reason. Try again once. If it fails again, report the problem.";
 
 // A usage_limit envelope names its window (limit_period) only when the
 // aggregate day/week/month cap blocked; the all-time and per-model caps stay
 // period-neutral, so the copy can never promise a reset that will not come.
 const WINDOW_COPY = {
-	Daily: "You've reached today's usage limit. It resets at midnight.",
-	Weekly: "You've reached this week's usage limit. It resets on Sunday.",
-	Monthly: "You've reached this month's usage limit. It resets on the 1st.",
+	Daily: "You reached today's usage limit. It resets at midnight. Wait, or ask your workspace admin to raise it.",
+	Weekly: "You reached this week's usage limit. It resets on Sunday. Wait, or ask your workspace admin to raise it.",
+	Monthly:
+		"You reached this month's usage limit. It resets on the 1st. Wait, or ask your workspace admin to raise it.",
 };
 
 export function sendRejectionCopy(reason, agentName, envelope, fallback = FALLBACK) {
 	const window = WINDOW_COPY[envelope && envelope.limit_period];
 	const known = {
 		maintenance: {
-			message: `${agentName} is temporarily unavailable for maintenance. Try again shortly.`,
+			message: `${agentName} is paused for an upgrade. Wait a few minutes, then send your message again.`,
 			type: "warning",
 		},
 		usage_limit: {
 			message:
 				window ||
-				`You've reached your usage limit. Ask your ${agentName} admin to raise it.`,
+				`You reached your usage limit. Ask your ${agentName} workspace admin to raise it.`,
 			type: "error",
 		},
 		llm_not_configured: {
@@ -31,7 +33,8 @@ export function sendRejectionCopy(reason, agentName, envelope, fallback = FALLBA
 			type: "warning",
 		},
 		workspace_resetting: {
-			message: `${agentName} is being reset. Chat will be back in a few minutes.`,
+			message:
+				"Your workspace is being rebuilt by an admin. Wait a few minutes, then send your message again.",
 			type: "warning",
 		},
 		release_update_required: {
@@ -39,12 +42,12 @@ export function sendRejectionCopy(reason, agentName, envelope, fallback = FALLBA
 			type: "error",
 		},
 		queue_full: {
-			message: `${agentName} is busy right now. Wait a moment, then send it again.`,
+			message: `${agentName} is busy and too many messages are waiting, so yours was not accepted. Wait one minute, then send it again.`,
 			type: "warning",
 		},
 		already_claimed: {
 			message:
-				"That message was already sent. Check the conversation before sending it again.",
+				"That message was already sent. Sending it again could repeat the work. Check the chat for the answer.",
 			type: "warning",
 		},
 		subscription_suspended: {

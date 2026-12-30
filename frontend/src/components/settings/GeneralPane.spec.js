@@ -183,7 +183,9 @@ describe("GeneralPane Delete my chats", () => {
 	it("reports chats that could not be deleted as an error", async () => {
 		api.clearChatHistory.mockResolvedValue({ deleted: 1, failed: 1, failed_names: ["a"] });
 		await clickDelete();
-		expect(toast.error.mock.calls[0][0]).toContain("1 chat could not be deleted");
+		expect(toast.error.mock.calls[0][0]).toContain(
+			"1 chat was not deleted and no reason was sent."
+		);
 		expect(toast.success).not.toHaveBeenCalled();
 	});
 
@@ -295,6 +297,21 @@ describe("GeneralPane Reset workspace", () => {
 
 	afterEach(() => {
 		delete Element.prototype.scrollIntoView;
+	});
+
+	it.each([
+		["Pending Capacity", "No new server is free yet"],
+		["Provisioning", "taking longer than usual to start"],
+	])("names why a reset in %s timed out", async (status, sentence) => {
+		vi.useFakeTimers();
+		api.workspaceResetState.mockResolvedValue({ resetting: true, ready: false, status });
+		toast.error.mockClear();
+		const w = await mountAs({ admin: true });
+		await vi.advanceTimersByTimeAsync(16 * 60 * 1000);
+		expect(toast.error.mock.calls[0][0]).toContain(sentence);
+		w.unmount();
+		api.workspaceResetState.mockReset();
+		vi.useRealTimers();
 	});
 
 	it.each(admins)("puts the reset under Troubleshooting for %s", async (_role, roles) => {

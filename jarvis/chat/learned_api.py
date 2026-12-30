@@ -889,7 +889,7 @@ def polish_learned_draft(name: str) -> dict:
 	_guard()
 	if not frappe.utils.cint(frappe.db.get_single_value(SETTINGS, "pattern_llm_polish")):
 		frappe.throw(
-			_("LLM polish is not enabled (Jarvis Settings, Behavioural Learning)."),
+			_("AI polish is turned off. Turn it on under Behavioural Learning in Jarvis Settings."),
 			frappe.ValidationError,
 		)
 	doc = _load_for_transition(name, ("Proposed", "Stale"), "polish")

@@ -28,29 +28,30 @@ test("sendRefusalMessage: a blank/missing brand falls back to 'Jarvis'", () => {
 test("sendRefusalMessage: maintenance -> branded back-shortly line", () => {
   assert.equal(
     sendRefusalMessage("maintenance", "Aida"),
-    "Aida is upgrading and will be back shortly."
+    "Aida is paused for an upgrade. Wait a few minutes, then send your message again."
   );
   // white-label brand honoured; a blank brand falls back to 'Jarvis'
   assert.equal(
     sendRefusalMessage("maintenance", ""),
-    "Jarvis is upgrading and will be back shortly."
+    "Jarvis is paused for an upgrade. Wait a few minutes, then send your message again."
   );
 });
 
 test("sendRefusalMessage: any other refusal -> the generic try-again line", () => {
   assert.equal(
     sendRefusalMessage("something_else", "Aida"),
-    "That couldn't be sent. Please try again."
+    "Your message was not sent and the server gave no reason. Try again once. If it fails again, report the problem."
   );
   // Brand is irrelevant to the generic line - it names no product.
   assert.equal(
     sendRefusalMessage("something_else"),
-    "That couldn't be sent. Please try again."
+    "Your message was not sent and the server gave no reason. Try again once. If it fails again, report the problem."
   );
 });
 
 test("sendRefusalMessage: an unknown/empty reason -> the generic line, never branded", () => {
-  const generic = "That couldn't be sent. Please try again.";
+  const generic =
+    "Your message was not sent and the server gave no reason. Try again once. If it fails again, report the problem.";
   assert.equal(sendRefusalMessage("", "Aida"), generic);
   assert.equal(sendRefusalMessage(undefined, "Aida"), generic);
   assert.equal(sendRefusalMessage(null, "Aida"), generic);
@@ -61,11 +62,11 @@ import { isKnownRefusal } from "./panel_send_copy.mjs";
 test("sendRefusalMessage: the desktop app's refusal codes read the same here", () => {
   assert.equal(
     sendRefusalMessage("usage_limit", "Aida", { limit_period: "Weekly" }),
-    "You've reached this week's usage limit. It resets on Sunday."
+    "You reached this week's usage limit. It resets on Sunday. Wait, or ask your workspace admin to raise it."
   );
   assert.equal(
     sendRefusalMessage("usage_limit", "Aida"),
-    "You've reached your usage limit. Ask your Aida admin to raise it."
+    "You reached your usage limit. Ask your Aida workspace admin to raise it."
   );
   assert.match(
     sendRefusalMessage("llm_not_configured"),
@@ -74,11 +75,11 @@ test("sendRefusalMessage: the desktop app's refusal codes read the same here", (
   assert.match(sendRefusalMessage("subscription_suspended"), /Renew it/);
   assert.match(
     sendRefusalMessage("workspace_resetting", "Aida"),
-    /Aida is being reset/
+    /workspace is being rebuilt/
   );
   assert.equal(
     sendRefusalMessage("nonsense"),
-    "That couldn't be sent. Please try again."
+    "Your message was not sent and the server gave no reason. Try again once. If it fails again, report the problem."
   );
 });
 
@@ -87,4 +88,11 @@ test("isKnownRefusal: our copy outranks a server sentence only for known codes",
   assert.equal(isKnownRefusal("maintenance"), true);
   assert.equal(isKnownRefusal("release_update_required"), true);
   assert.equal(isKnownRefusal("nonsense"), false);
+});
+
+test("sendRefusalMessage: a reason that is a server sentence is shown as sent", () => {
+  assert.equal(
+    sendRefusalMessage("Type a message before sending.", "Jarvis"),
+    "Type a message before sending."
+  );
 });
