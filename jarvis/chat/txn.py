@@ -28,10 +28,13 @@ the ones generalised here:
 Every defence against this race goes through this module (call sites use
 ``txn.fresh_snapshot()`` / ``txn.replay_on_conflict(...)``, never a local copy), so
 the race tests can switch the whole defence off and prove each one is load-bearing
-(``jarvis.tests.race_harness.fix_disabled``).
+(``jarvis.tests.race_harness.fix_disabled``). ``txn.allow_stale_view_locks()`` is
+one of these defences, for a transaction that cannot replay because it holds its
+caller's writes.
 """
 
-from collections.abc import Callable
+import contextlib
+from collections.abc import Callable, Iterator
 from typing import TypeVar
 
 import frappe
@@ -79,8 +82,10 @@ def fresh_snapshot(*, owned: bool = False) -> bool:
 
 	``owned=True`` is for code that owns its transaction in every context, not only in
 	a job: the pump's tool applier, whose commit-first #1523 made unconditional (its
-	tests call it outside a job). Going through here rather than ``frappe.db.commit()``
-	keeps it switchable by the race tests."""
+	tests call it outside a job). It is also for a request that has no write of its own
+	(``transaction_writes`` is 0), so that the commit keeps nothing of it
+	(``prefs.save``). Going through here rather than ``frappe.db.commit()`` keeps it
+	switchable by the race tests."""
 	if not (owned or owns_transaction()):
 		return False
 	# A job owns its transaction and the runtime only commits it at the job's end;
@@ -88,6 +93,39 @@ def fresh_snapshot(*, owned: bool = False) -> bool:
 	# below with 1020. Callers only reach this with their earlier work complete.
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- end snapshot before write
 	return True
+
+
+@contextlib.contextmanager
+def allow_stale_view_locks() -> Iterator[None]:
+	"""Let the body lock and write rows that another connection committed after this transaction's read view.
+
+	For a transaction that cannot be replayed because it holds its caller's writes (a Company delete). The body
+	runs with ``innodb_snapshot_isolation`` OFF in this session, so it takes the latest row instead of failing
+	with 1020. The engine then refuses no lost update, so permitted only for these statements: a locking read, a
+	DELETE of rows that go whatever they hold, and an UPDATE that writes no value from an earlier plain read. A
+	plain read in the body still sees the old view.
+
+	No statement changes the session when the variable is OFF or absent, or the database is not MariaDB, so a
+	nested use does nothing in the inner call."""
+	if not _snapshot_isolation_is_on():
+		yield
+		return
+	frappe.db.sql("SET SESSION innodb_snapshot_isolation=OFF")
+	try:
+		yield
+	except BaseException:
+		# The first error is the one to report: after a lost connection the restore fails too.
+		with contextlib.suppress(Exception):
+			frappe.db.sql("SET SESSION innodb_snapshot_isolation=ON")
+		raise
+	frappe.db.sql("SET SESSION innodb_snapshot_isolation=ON")
+
+
+def _snapshot_isolation_is_on() -> bool:
+	if frappe.db.db_type != "mariadb":
+		return False
+	rows = frappe.db.sql("SHOW SESSION VARIABLES LIKE 'innodb_snapshot_isolation'")
+	return bool(rows) and rows[0][1] == "ON"
 
 
 def replay_is_safe() -> bool:

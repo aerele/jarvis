@@ -118,11 +118,12 @@ def as_job() -> Iterator[None]:
 @contextlib.contextmanager
 def fix_disabled() -> Iterator[None]:
 	"""Switch every snapshot-race defence in ``jarvis.chat.txn`` off: no fresh snapshot,
-	no replay, and no conflict is recognised as one. Never patches Frappe's own
-	``commit``, which the code under test also needs for its ordinary work."""
+	no replay, no stale-view lock, and no conflict is recognised as one. Never patches
+	Frappe's own ``commit``, which the code under test also needs for its ordinary work."""
 	with (
 		patch.object(txn, "fresh_snapshot", lambda **_kw: False),
 		patch.object(txn, "replay_on_conflict", lambda fn, **_kw: fn()),
+		patch.object(txn, "allow_stale_view_locks", contextlib.nullcontext),
 		patch.object(txn, "is_write_conflict", lambda _e: False),
 	):
 		yield

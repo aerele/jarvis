@@ -62,6 +62,11 @@ def save(company, view, amount_basis, currency) -> dict:
 
 	permissions.require_company(company)
 	value = normalize({"company": company, "basis": view, "amountBasis": amount_basis, "currency": currency})
+	# The access checks leave cache callbacks pending, so a replay is refused (#3324). With no write of this
+	# request to lose, end the transaction: the callbacks run, and the two reads below see the present. This
+	# also releases the savepoint of `api_v2`, so its error path then rolls back the whole transaction.
+	if frappe.db.transaction_writes == 0:
+		txn.fresh_snapshot(owned=True)
 	name = get_or_create_user_settings(frappe.session.user).name
 	# Read the current row under the lock before carrying over the legacy accounts.
 	doc = txn.replay_on_conflict(

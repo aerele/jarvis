@@ -5,6 +5,7 @@ from datetime import timedelta
 import frappe
 from frappe.utils import now_datetime
 
+from jarvis.chat import txn
 from jarvis.payment_calendar import redis_slots
 from jarvis.payment_calendar.duck import build as duck_build
 from jarvis.payment_calendar.duck import gate as duck_gate
@@ -24,7 +25,7 @@ def page_open(gate, snap) -> None:
 	now = now_datetime()
 	current = snap.state
 	if current is None:
-		if not state.create(company):
+		if not _create_state(company):
 			return
 		jobs.enqueue_first_fill(company)
 	else:
@@ -83,3 +84,20 @@ def note_opened(company, opened_at) -> None:
 	finally:
 		if previous is not None:
 			frappe.db.sql("SET SESSION innodb_lock_wait_timeout = %s", (previous,))
+
+
+def _create_state(company) -> bool:
+	"""`state.create` for a page request. The permission check leaves cache callbacks pending there, so the
+	replay of `create` refuses; a request with no write of its own rolls back and tries once more. The rollback
+	drops pending callbacks: here only the cache clears of the permission check can be pending."""
+	writes = frappe.db.transaction_writes  # read first: Frappe counts a statement before it runs it
+	try:
+		return state.create(company)
+	except Exception as exc:
+		if writes or not txn.is_write_conflict(exc):
+			raise
+		frappe.db.rollback()
+		frappe.logger("jarvis.txn").warning(
+			"write conflict in %s (attempt %d of %d), replaying: %s", "pcal2_page_open_create", 1, 2, exc
+		)
+		return state.create(company)
