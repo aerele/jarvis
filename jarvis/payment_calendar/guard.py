@@ -16,8 +16,9 @@ import frappe
 from jarvis.payment_calendar.errors import TIMEOUTS
 
 # MariaDB errors that roll back the transaction or end the connection: deadlock, lock wait, server gone
-# away, connection lost, shutdown, killed, idle transaction timeout.
-_ROLLBACK_ERRNOS = frozenset({1213, 1205, 2006, 2013, 2055, 1927, 4031})
+# away, connection lost, shutdown, killed, idle transaction timeout, and a row changed since the read view
+# (1020, with snapshot isolation on; an older Frappe does not map it to a deadlock error).
+_ROLLBACK_ERRNOS = frozenset({1213, 1205, 2006, 2013, 2055, 1927, 4031, 1020})
 
 # The driver errors of one failed statement, by their names on `frappe.db`.
 _DRIVER_ERRORS = (

@@ -4,6 +4,8 @@ import contextlib
 from functools import partial
 
 import frappe
+from frappe import _
+from frappe.utils import escape_html
 
 from jarvis.payment_calendar import guard
 from jarvis.payment_calendar.open_index import jobs, metrics, purge
@@ -17,12 +19,18 @@ def _purge_restricted(actor):
 		from jarvis.payment_calendar.v2.restricted import purge_user
 
 		purge_user(actor)
+	except guard.TIMEOUTS:
+		raise
 	except Exception:
 		frappe.logger().warning("Payment Calendar lifecycle: restricted_purge_unavailable")
 
 
 def _purge_cache(actor):
-	_purge_restricted(actor)
+	# The data is committed. On v15 an error from here would stop the callbacks that follow.
+	try:
+		_purge_restricted(actor)
+	except guard.TIMEOUTS:
+		frappe.logger().warning("Payment Calendar lifecycle: restricted_purge_unavailable")
 
 
 def _purge(actor, clear_preferences=False):
@@ -38,10 +46,30 @@ def _purge(actor, clear_preferences=False):
 				"",
 				update_modified=False,
 			)
-	except Exception:
-		# User lifecycle must complete even if cache is unavailable. Every delivery
-		# checks current access; remaining feature data also has a bounded TTL.
+	except guard.TIMEOUTS:
+		raise
+	except Exception as exc:
+		# The database may have rolled back the whole User save: going on would report a lost save.
+		if guard.propagates(exc):
+			_tell_not_saved(actor)
+			raise
+		# Any other error must not stop the User save. Every delivery checks current
+		# access; remaining feature data also has a bounded TTL.
 		frappe.logger().warning("Payment Calendar lifecycle: purge_unavailable")
+
+
+def _tell_not_saved(actor):
+	# Desk shows its own deadlock dialog only when the site allows tracebacks, so send our own message.
+	# A bulk edit goes on with the other users, so the message names this one.
+	# A failure here must not replace the database error.
+	with contextlib.suppress(Exception):
+		frappe.msgprint(
+			_("User {0} was not changed because of a database error. Try again.").format(
+				frappe.bold(escape_html(actor))
+			),
+			title=_("Not Saved"),
+			indicator="red",
+		)
 
 
 def on_user_update(doc, method=None):

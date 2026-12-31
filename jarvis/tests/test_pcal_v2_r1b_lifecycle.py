@@ -9,7 +9,10 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import frappe
+from frappe.desk.doctype.bulk_update.bulk_update import _bulk_action
+from rq.timeouts import JobTimeoutException
 
+from jarvis.chat.usage import get_or_create_user_settings
 from jarvis.payment_calendar import lifecycle
 from jarvis.payment_calendar.open_index import keys as index_keys
 from jarvis.payment_calendar.open_index import metrics, purge, state
@@ -18,17 +21,35 @@ from jarvis.payment_calendar.v2 import book_cache, export_job, keys, restricted,
 from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
+from jarvis.tests.race_harness import open_read_view, other_connection, snapshot_isolation_on
 
 CLOCK = datetime(2026, 3, 1, 8)
 YM = "2026-03"
+SETTINGS = "Jarvis User Settings"
+PREFERENCES = "payment_calendar_preferences"
+STORED = '{"company": "_Test Company", "accounts": []}'
+
+
+def preference_db(error):
+	"""A stand-in for `frappe.db` whose preference write fails with `error`."""
+	db = Mock()
+	db.has_column.return_value = True
+	db.set_value.side_effect = error
+	db.is_interface_error.return_value = False
+	db.OperationalError = frappe.db.OperationalError
+	db.InternalError = frappe.db.InternalError
+	return db
+
+
+def not_changed(user):
+	"""The message for a User save or delete that a database error stopped."""
+	return f"User <strong>{user}</strong> was not changed because of a database error. Try again."
 
 
 class TestUserPurgeFailure(TestCase):
 	def test_user_trash_logs_preference_write_failure_and_keeps_purge_retry(self):
 		doc = SimpleNamespace(name="calendar-user@example.test")
-		db = Mock()
-		db.has_column.return_value = True
-		db.set_value.side_effect = RuntimeError("preferences write failed")
+		db = preference_db(RuntimeError("preferences write failed"))
 
 		with (
 			patch_local("db", db),
@@ -45,6 +66,195 @@ class TestUserPurgeFailure(TestCase):
 			(retry,) = db.after_commit.add.call_args.args
 			retry()
 			self.assertEqual([call.args for call in purge_user.call_args_list], [(doc.name,)] * 2)
+
+	def test_errors_that_may_lose_the_save_go_up(self):
+		database_error = frappe.db.OperationalError
+		errors = (
+			database_error(1213, "deadlock"),
+			database_error(1205, "lock wait"),
+			database_error(1020, "record changed"),
+			JobTimeoutException("job deadline"),
+		)
+		for error in errors:
+			with (
+				self.subTest(error=error),
+				patch_local("db", preference_db(error)),
+				patch.object(restricted, "purge_user"),
+				patch.object(frappe, "msgprint") as msgprint,
+			):
+				with self.assertRaises(type(error)):
+					lifecycle.on_user_trash(SimpleNamespace(name="calendar-user@example.test"))
+				# A job has no user to tell.
+				self.assertEqual(msgprint.call_count, 0 if isinstance(error, JobTimeoutException) else 1)
+
+	def test_failed_message_does_not_replace_the_database_error(self):
+		error = frappe.db.OperationalError(1020, "record changed")
+		with (
+			patch_local("db", preference_db(error)),
+			patch.object(restricted, "purge_user"),
+			patch.object(frappe, "msgprint", side_effect=RuntimeError("no message")) as msgprint,
+			self.assertRaises(frappe.db.OperationalError),
+		):
+			lifecycle.on_user_trash(SimpleNamespace(name="calendar-user@example.test"))
+		msgprint.assert_called_once()
+
+	def test_message_escapes_the_user_name(self):
+		with (
+			patch_local("db", preference_db(frappe.db.OperationalError(1213, "deadlock"))),
+			patch.object(restricted, "purge_user"),
+			patch.object(frappe, "msgprint") as msgprint,
+			self.assertRaises(frappe.db.OperationalError),
+		):
+			lifecycle.on_user_trash(SimpleNamespace(name='<a href="x">@example.test'))
+		msgprint.assert_called_once_with(
+			not_changed("&lt;a href=&quot;x&quot;&gt;@example.test"), title="Not Saved", indicator="red"
+		)
+
+	def test_deadline_in_the_retry_after_commit_is_only_logged(self):
+		# On v15 an error here stops the callbacks that follow, and the data is saved already.
+		for error in (JobTimeoutException("job deadline"), TimeoutError("job deadline")):
+			db = preference_db(None)
+			with (
+				self.subTest(error=error),
+				patch_local("db", db),
+				patch.object(restricted, "purge_user", side_effect=[None, error]),
+				patch.object(frappe, "logger") as logger,
+			):
+				lifecycle.on_user_trash(SimpleNamespace(name="calendar-user@example.test"))
+				(retry,) = db.after_commit.add.call_args.args
+				retry()
+				logger.return_value.warning.assert_called_once_with(
+					"Payment Calendar lifecycle: restricted_purge_unavailable"
+				)
+
+	def test_job_deadline_in_restricted_purge_goes_up(self):
+		for error in (JobTimeoutException("job deadline"), TimeoutError("job deadline")):
+			with (
+				self.subTest(error=error),
+				patch.object(restricted, "purge_user", side_effect=error),
+				self.assertRaises(type(error)),
+			):
+				lifecycle.on_user_trash(SimpleNamespace(name="calendar-user@example.test"))
+
+	def test_statement_error_is_logged_and_the_user_change_goes_on(self):
+		error = frappe.db.OperationalError(1054, "unknown column")
+		with (
+			patch_local("db", preference_db(error)),
+			patch.object(restricted, "purge_user", side_effect=RuntimeError("cache down")),
+			patch.object(frappe, "logger") as logger,
+		):
+			lifecycle.on_user_trash(SimpleNamespace(name="calendar-user@example.test"))
+
+		self.assertEqual(
+			[call.args for call in logger.return_value.warning.call_args_list],
+			[
+				("Payment Calendar lifecycle: restricted_purge_unavailable",),
+				("Payment Calendar lifecycle: purge_unavailable",),
+			],
+		)
+
+
+class TestUserSaveConflict(TestCase):
+	"""The preference write meets a change that another connection committed (MariaDB 1020).
+
+	The server has then rolled back the whole transaction, so the User save must not report success.
+	The rows are committed for the second connection, and each test removes them.
+	"""
+
+	def setUp(self):
+		self.assertTrue(is_calendar_test_site())
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+		self.addCleanup(frappe.clear_messages)
+		self.user = self._make_user()
+
+	def test_user_save_fails_as_one_unit_and_the_next_save_works(self):
+		with snapshot_isolation_on():
+			doc = frappe.get_doc("User", self.user)
+			doc.enabled = 0
+			self._commit_competing_change()
+			frappe.clear_messages()
+			with self.assertRaises(frappe.QueryDeadlockError):
+				doc.save()
+			self._assert_told_not_changed()
+			frappe.db.rollback()
+			self.assertEqual(self._committed_user(self.user), (1, STORED))
+
+			doc = frappe.get_doc("User", self.user)
+			doc.enabled = 0
+			doc.save()
+			frappe.db.commit()
+
+		self.assertEqual(self._committed_user(self.user), (0, ""))
+
+	def test_user_trash_hook_fails_on_the_same_conflict(self):
+		with snapshot_isolation_on():
+			open_read_view()
+			self._commit_competing_change()
+			frappe.clear_messages()
+			with self.assertRaises(frappe.QueryDeadlockError):
+				lifecycle.on_user_trash(SimpleNamespace(name=self.user))
+			self._assert_told_not_changed()
+			frappe.db.rollback()
+
+		self.assertEqual(self._committed_user(self.user), (1, STORED))
+
+	def test_bulk_edit_names_only_the_user_that_was_not_changed(self):
+		other = self._make_user()
+		with snapshot_isolation_on(), patch.object(frappe, "log_error"):
+			open_read_view()
+			self._commit_competing_change()
+			frappe.clear_messages()
+			failed = _bulk_action("User", [self.user, other], "update", {"enabled": 0})
+
+		self.assertEqual(failed, [self.user])
+		self.assertEqual(self._committed_user(self.user), (1, STORED))
+		self.assertEqual(self._committed_user(other), (0, ""))
+		self._assert_told_not_changed()
+		self.assertFalse([entry for entry in frappe.message_log if other in entry.get("message")])
+
+	def _make_user(self):
+		"""A committed user with stored calendar preferences, removed at the end of the test."""
+		user = f"{uuid4().hex}@example.test"
+		self.addCleanup(self._delete_user, user)
+		frappe.get_doc(doctype="User", email=user, first_name="Calendar", send_welcome_email=0).insert(
+			ignore_permissions=True
+		)
+		settings = get_or_create_user_settings(user).name
+		frappe.db.set_value(SETTINGS, settings, PREFERENCES, STORED, update_modified=False)
+		frappe.db.commit()
+		return user
+
+	def _assert_told_not_changed(self):
+		"""The reply carries this message also when the site hides tracebacks."""
+		messages = [(entry.get("title"), entry.get("message")) for entry in frappe.message_log]
+		self.assertIn(("Not Saved", not_changed(self.user)), messages)
+
+	def _commit_competing_change(self):
+		with other_connection() as other:
+			other.sql(f"UPDATE `tab{SETTINGS}` SET modified = NOW(6) WHERE user = %s", (self.user,))
+			other.commit()
+
+	def _committed_user(self, user):
+		"""(enabled, preferences) as another connection reads them."""
+		with other_connection() as other:
+			((enabled, stored),) = other.sql(
+				f"SELECT u.enabled, s.{PREFERENCES} FROM `tabUser` u "
+				f"JOIN `tab{SETTINGS}` s ON s.user = u.name WHERE u.name = %s",
+				(user,),
+			)
+		return enabled, stored or ""
+
+	def _delete_user(self, user):
+		frappe.db.rollback()
+		for name in frappe.get_all(SETTINGS, filters={"user": user}, pluck="name"):
+			frappe.delete_doc(SETTINGS, name, ignore_permissions=True, force=True)
+		if frappe.db.exists("User", user):
+			frappe.delete_doc("User", user, ignore_permissions=True, force=True)
+		# Frappe makes a Contact for a new User and keeps it after the delete.
+		for name in frappe.get_all("Contact", filters={"email_id": user}, pluck="name"):
+			frappe.delete_doc("Contact", name, ignore_permissions=True, force=True)
+		frappe.db.commit()
 
 
 class TestR1bLifecycle(TestCase):

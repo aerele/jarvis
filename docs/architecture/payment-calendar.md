@@ -753,6 +753,14 @@ or 900 seconds as failures repeat. The `:count` key tracks failures and expires 
 (`COMPUTE_FAIL_COUNT_TTL_S`). A successful job clears both keys. Correct the cause and retry the read
 after the delay.
 
+- **A User save or delete shows Not Saved.** A database error stopped the change, so the User did not
+  change. The Error Log title starts with `(1020,`, `(1213,` or `(1205,`. A lost or killed database
+  connection shows the same message, with error 2006, 2013, 2055, 1927 or 4031. For a bulk edit, the
+  title is `Bulk action failed`, and the traceback shows the number. Save again. A bulk edit of 20 or more
+  users runs as a background job and shows no message, so check those users in the User list. Before this
+  fix, a save could report success and be lost. Check that the users that you disabled earlier are still
+  disabled.
+
 ### Open selector and Build Summary
 
 A full pass builds every voucher of the company. The open selector is a read-only step of the rebuild. It reads the
