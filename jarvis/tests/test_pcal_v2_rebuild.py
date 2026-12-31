@@ -620,8 +620,9 @@ class RebuildStartCase(RebuildBase):
 			patch.object(frappe, "logger") as logger,
 		):
 			self.slice_once()
-		kwargs = logger.return_value.warning.call_args_list[0].kwargs
-		self.assertIsInstance(kwargs.get("exc_info"), RuntimeError)
+		calls = logger.return_value.warning.call_args_list
+		[error] = [call.kwargs["exc_info"] for call in calls if call.kwargs.get("exc_info")]
+		self.assertIsInstance(error, RuntimeError)
 
 	def test_propagating_error_is_alerted_before_the_raise(self):
 		"""OPS-M2: a timeout or a lost connection ends the chain: queue the alert, then re-raise."""
