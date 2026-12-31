@@ -933,6 +933,12 @@ _merge_doc_event(_star_doc_events, "on_update", "jarvis.intake.capture.on_record
 # "On Submit" Record rules read every attachment of the record once it is submitted.
 _merge_doc_event(_star_doc_events, "on_submit", "jarvis.intake.capture.on_record_submit")
 
+# A file sent in a chat is deleted with the chat. A record that uses it in a row of a child
+# table gets a File of its own here; core does that for the record's own Attach fields only,
+# on these two events. No query unless a child row holds a private file.
+for _upload_event in ("on_update", "on_update_after_submit"):
+	_merge_doc_event(_star_doc_events, _upload_event, "jarvis.chat.chat_uploads.keep_with_record")
+
 # Write-risk guard (round 2, jarvis.tools._write_risk): while a Jarvis tool call
 # runs, a ROOT write of a structure / sensitive document is refused unless the card
 # the user confirmed named it; saves a document's own controller makes pass, as from

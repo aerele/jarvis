@@ -33,6 +33,7 @@ from jarvis.tests.test_tool_reentry_guards import _InDispatch
 BYSTANDER = "clear-history-bystander@example.com"
 RUN = "Jarvis Macro Run"
 FAILED_LOG = "jarvis.chat.clear_history.conversation_failed"
+NO_FILE_LOG = "chat upload: no File made for the record"
 
 
 def setUpModule():
@@ -528,6 +529,70 @@ class TestUploadsGoWithTheirChat(_ChatsTestCase):
 		self.assertEqual(chat_api.clear_chat_history(), _result(deleted=1))
 		self.assertTrue(frappe.db.exists("File", theirs.name))
 		self.assertTrue(frappe.db.exists("File", on_a_record.name))
+
+	def _page(self, **values) -> str:
+		"""A record with an Attach field of its own (``meta_image``) and one in a row of a
+		child table (``page_blocks``), saved by the session user."""
+		page = frappe.get_doc(
+			{"doctype": "Web Page", "title": f"clr {frappe.generate_hash(length=8)}", **values}
+		).insert(ignore_permissions=True)
+		frappe.db.commit()
+		self.addCleanup(self._drop_page, page.name)
+		return page.name
+
+	@staticmethod
+	def _drop_page(name) -> None:
+		frappe.delete_doc("Web Page", name, ignore_permissions=True, force=True, ignore_missing=True)
+		frappe.db.commit()
+
+	def _files_of(self, page) -> list[str]:
+		return frappe.get_all(
+			"File", filters={"attached_to_doctype": "Web Page", "attached_to_name": page}, pluck="name"
+		)
+
+	def test_a_record_that_uses_the_upload_keeps_it_when_the_chat_is_deleted(self):
+		# Frappe gives a record its own File for an Attach field of the record itself
+		# only. A row of a child table is the case it leaves out.
+		for where in ("field of the record", "row of a child table"):
+			with self.subTest(where=where):
+				content = f"receipt {frappe.generate_hash(length=12)}"
+				upload = self._upload(content)
+				self._send(self._mk_conv(), {"file_id": upload.name, "file_url": upload.file_url})
+				if where == "field of the record":
+					page = self._page(meta_image=upload.file_url)
+				else:
+					page = self._page(page_blocks=[{"background_image": upload.file_url}])
+				self.assertEqual(chat_api.clear_chat_history(), _result(deleted=1))
+				self.assertFalse(frappe.db.exists("File", upload.name), "the chat's own File stays")
+				(kept,) = self._files_of(page)
+				self.assertEqual(frappe.get_doc("File", kept).get_content(), content)
+
+	def test_another_users_record_gets_no_file_from_my_chat(self):
+		# Naming my upload in a row must not open it to the readers of someone else's record.
+		# Recent Frappe also refuses such a File; the owner rule does not wait for that, so
+		# nothing is tried and nothing is logged.
+		upload = self._upload()
+		self._send(self._mk_conv(), {"file_id": upload.name, "file_url": upload.file_url})
+		frappe.set_user("Administrator")
+		ensure_user(BYSTANDER)
+		frappe.set_user(BYSTANDER)
+		try:
+			with patch("frappe.log_error") as log:
+				page = self._page(page_blocks=[{"background_image": upload.file_url}])
+		finally:
+			frappe.set_user(TEST_USER)
+		self.assertEqual(self._files_of(page), [])
+		self.assertEqual(_logged(log, NO_FILE_LOG), [])
+
+	def test_a_file_that_cannot_be_made_is_logged_and_the_record_is_still_saved(self):
+		upload = self._upload()
+		self._send(self._mk_conv(), {"file_id": upload.name, "file_url": upload.file_url})
+		os.remove(upload.get_full_path())  # core refuses a File whose bytes are not on disk
+		with patch("frappe.log_error") as log:
+			page = self._page(page_blocks=[{"background_image": upload.file_url}])
+		self.assertTrue(frappe.db.exists("Web Page", page))
+		self.assertEqual(self._files_of(page), [])
+		self.assertEqual(len(_logged(log, NO_FILE_LOG)), 1)
 
 	def test_by_url_the_newest_of_two_identical_uploads_is_the_one_taken(self):
 		content = f"the same scan twice {frappe.generate_hash(length=12)}"
