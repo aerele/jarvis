@@ -7,6 +7,9 @@ Writes are fenced (A5). `begin_write` opens the writer transaction: it checks th
 `FOR UPDATE` and compares `writer_epoch` with the epoch of the grant. `save` is an UPDATE guarded by the same
 epoch that must change exactly one row. Neither ever inserts: a purged state is never created again by a
 writer that was already running (only `create` makes a row, and only a reader of a missing state calls it).
+
+MariaDB with `innodb_snapshot_isolation` ON refuses a lock or an insert on a row that another connection
+committed after the snapshot of this transaction (#3324). Both go through `txn.replay_on_conflict`.
 """
 
 import json
@@ -16,6 +19,7 @@ from datetime import datetime, timedelta
 import frappe
 from frappe.utils import now_datetime
 
+from jarvis.chat import txn
 from jarvis.payment_calendar.open_index import metrics
 from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_STATE,
@@ -216,28 +220,36 @@ def create(company: str) -> bool:
 
 	A company that does not exist gets no state (False): a job or a read that runs after the company was deleted
 	must not make an orphan row that no purge would remove (SEC-m3).
+
+	If another connection changed the row after this transaction's snapshot, a transaction that holds only reads
+	is ended, and the company check and the insert run again. With a pending write or callback,
+	`frappe.QueryDeadlockError` goes to the caller.
 	"""
-	if not company_exists(company):
-		return False
-	stamp = now_datetime()
-	frappe.db.sql(
-		f"INSERT IGNORE INTO `{TABLE}` (name, company, index_format, system_timezone, precisions, cache_token, "
-		"writer_epoch, build_version, building_version, window_set, creation, modified, owner, modified_by) "
-		"VALUES (%s, %s, %s, %s, %s, %s, 0, 0, 0, 0, %s, %s, %s, %s)",
-		(
-			company,
-			company,
-			INDEX_FORMAT,
-			system_timezone(),
-			precisions(company),
-			new_cache_token(),
-			stamp,
-			stamp,
-			STAMP_USER,
-			STAMP_USER,
-		),
-	)
-	return _rows_changed() == 1
+
+	def insert() -> bool:
+		if not company_exists(company):
+			return False
+		stamp = now_datetime()
+		frappe.db.sql(
+			f"INSERT IGNORE INTO `{TABLE}` (name, company, index_format, system_timezone, precisions, cache_token, "
+			"writer_epoch, build_version, building_version, window_set, creation, modified, owner, modified_by) "
+			"VALUES (%s, %s, %s, %s, %s, %s, 0, 0, 0, 0, %s, %s, %s, %s)",
+			(
+				company,
+				company,
+				INDEX_FORMAT,
+				system_timezone(),
+				precisions(company),
+				new_cache_token(),
+				stamp,
+				stamp,
+				STAMP_USER,
+				STAMP_USER,
+			),
+		)
+		return _rows_changed() == 1
+
+	return txn.replay_on_conflict(insert, label="pcal2_state_create")
 
 
 def company_exists(company: str) -> bool:
@@ -246,13 +258,23 @@ def company_exists(company: str) -> bool:
 
 
 def begin_write(lock: Lock) -> IndexState:
-	"""Open the writer transaction: lock the state row and check the epoch (A5). Raises `LockLost`."""
+	"""Open the writer transaction: lock the state row and check the epoch (A5). Raises `LockLost`.
+
+	The lock grant commits to the row on its own connection, so an older snapshot cannot lock it. A transaction
+	that holds only reads is then ended and the row is locked again, so data read before the lock can be old:
+	check it against the returned row. With a pending write or callback, `frappe.QueryDeadlockError` goes to
+	the caller.
+	"""
 	lock.assert_held()
-	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- TABLE and STATE_COLUMNS are constants, company is bound
-		f"SELECT {_column_list()} FROM `{TABLE}` WHERE name = %s FOR UPDATE",
-		(lock.company,),
-		as_dict=True,
-	)
+
+	def lock_row() -> list:
+		return frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- TABLE and STATE_COLUMNS are constants, company is bound
+			f"SELECT {_column_list()} FROM `{TABLE}` WHERE name = %s FOR UPDATE",
+			(lock.company,),
+			as_dict=True,
+		)
+
+	rows = txn.replay_on_conflict(lock_row, label="pcal2_begin_write")
 	if not rows or rows[0].writer_epoch != lock.epoch:
 		raise LockLost(f"The writer fence of {lock.name} no longer matches the Index State row.")
 	_mark_fenced(lock.company)

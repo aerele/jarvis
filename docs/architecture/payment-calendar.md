@@ -504,6 +504,42 @@ bench --site "$SITE" set-config pcal_v2_jobs_disabled None
   auto retry after `RESUME_RETRY_AFTER` (6 h), at most once in 24 h. The retry resets `resumes` and
   emits `rebuild_failed reason=auto_retry`. Check that the resumed slice advances. If a queued chain
   job stopped at the gate and left a `chain_stopped` marker, its next resume uses no resume count.
+- **Snapshot isolation fault.** With `innodb_snapshot_isolation` ON, MariaDB can stop an index build with
+  error 1020. The calendar stays on **Preparing**.
+  - **Signals.** A company with no build gets an Error Log row
+    `jarvis.payment_calendar.v2.triggers.first_fill`. Its traceback shows 1020, and `error_code` stays empty.
+    A tick adds `jarvis.payment_calendar.schedule_visit`. For a build that already started, page-open
+    recovery can add `jarvis.payment_calendar.recover`. These two show
+    `Scheduled step failed: QueryDeadlockError`, not 1020. For a build that fails in its replay phase,
+    `error_code` is `WriteConflict@replay`, and the `jarvis.payment_calendar.rebuild_failed` row shows
+    `class=WriteConflict phase=replay`.
+  - **Check.** Run this query. The value 1 means ON, which is the default from MariaDB 11.6.2.
+
+    ```sql
+    SELECT @@innodb_snapshot_isolation;
+    ```
+
+  - **Repair.** Install the release with the fix for #3324. Open the page, then wait for the next
+    `pcal_tick`. A build that never started needs a page open in the last 7 days. A `ResumeCap` build waits
+    6 h, with at most one auto retry in 24 h.
+  - **Confirm.** In the Index State, `build_version` is more than 0, `building_version` is 0 and
+    `error_code` is empty. The page leaves **Preparing**. The tick and recovery rows occur at most once in
+    24 h, so the absence of a new row does not prove recovery.
+  - **Temporary workaround.** Use it only until you install the fix. OFF hides lost updates, and it affects
+    all databases on the server. Run the statement, and add the line to the option file so that OFF stays
+    after a database restart. Then restart the workers, because a connection takes the value when it opens.
+
+    ```sql
+    SET GLOBAL innodb_snapshot_isolation = OFF;
+    ```
+
+    ```ini
+    [mariadbd]
+    innodb_snapshot_isolation = OFF
+    ```
+
+    After the upgrade, run `SET GLOBAL innodb_snapshot_isolation = ON;`, remove the option file line and
+    restart the workers.
 - **Stale DuckDB build.** Check `duck_build_status`, `duck_build_progress` and the job recorded in
   `duck_pending`. A QUEUED or STARTED continuation is alive. A writer retry has a 30 s grace period
   while the job is sent to RQ. If the job is gone and the heartbeat
