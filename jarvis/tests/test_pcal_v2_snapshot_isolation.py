@@ -7,6 +7,10 @@ setting OFF behave the same. The rows are committed: they carry the `_JPC2_` pre
 `FenceReplayCase` pins the replay, the `Armed*PathCase` classes prove each blocked path, `ArmedPageOpenCase`
 opens the calendar in a real request and `ArmedBuildCase` runs whole builds.
 
+A Company delete and a preferences save cannot use that replay as they are. `AllowStaleViewLocksCase`,
+`ArmedCompanyDeleteCase` and `ArmedPurgeCase` pin the purge's session switch and its blank-out of a sample that
+a flip commits during the delete; `ArmedPreferencesCase` pins the fresh view of the save.
+
 Run: bench --site test_jarvis run-tests --module jarvis.tests.test_pcal_v2_snapshot_isolation
 """
 
@@ -21,20 +25,39 @@ from uuid import uuid4
 import frappe
 from frappe.utils import add_days, now_datetime
 
-from jarvis.chat import txn
-from jarvis.payment_calendar import api_v2
-from jarvis.payment_calendar.open_index import bench_slots, rebuild, rebuild_flip, reconcile, state, writer
-from jarvis.payment_calendar.open_index.constants import REBUILD_SLICE_S
+from jarvis.chat import txn, usage
+from jarvis.payment_calendar import api_v2, lifecycle, preferences
+from jarvis.payment_calendar.open_index import (
+	bench_slots,
+	build_summary,
+	purge,
+	rebuild,
+	rebuild_flip,
+	reconcile,
+	state,
+	writer,
+)
+from jarvis.payment_calendar.open_index.constants import REBUILD_SLICE_S, SELECTOR_VERSION
 from jarvis.payment_calendar.open_index.lock import writer_lock
-from jarvis.payment_calendar.v2 import overview, schedule, states, switches, triggers
+from jarvis.payment_calendar.v2 import constants, overview, prefs, schedule, states, switches, triggers
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
+from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.race_harness import (
 	assert_fix_closes_race,
+	open_read_view,
 	other_connection,
 	snapshot_isolation_off,
 	snapshot_isolation_on,
 )
 from jarvis.tests.test_pcal_v2_index_oracle import _signature
+from jarvis.tests.test_pcal_v2_lifecycle import (
+	BUILDING,
+	MONTH_TABLE,
+	NEW,
+	SUMMARY_TABLE,
+	LifecycleBase,
+	_count,
+)
 from jarvis.tests.test_pcal_v2_rebuild import (
 	RebuildBase,
 	_sql_set,
@@ -46,6 +69,9 @@ from jarvis.tests.test_pcal_v2_rebuild_flip import NEW_BUILD, OLD_BUILD, FlipBas
 from jarvis.tests.test_pcal_v2_state import PREFIX, STATE_TABLE, _company, _seeded
 
 OPENED = datetime(2026, 12, 5, 12, 0, 0)
+SAMPLE = '["Sales Invoice|SINV-1"]'
+RESTORE = "SET SESSION innodb_snapshot_isolation=ON"
+SETTINGS_TABLE = f"tab{preferences.DOCTYPE}"
 
 
 @contextlib.contextmanager
@@ -525,3 +551,447 @@ class ArmedBuildCase(FlipBase):
 			row = self.run_to_flip()
 		self.assert_built_by_the_selector(row)
 		self.assertEqual(row.build_version, version)
+
+
+def _isolation() -> int:
+	return int(frappe.db.sql("SELECT @@session.innodb_snapshot_isolation")[0][0])
+
+
+@contextlib.contextmanager
+def _recorded_sql(refuse: str | None = None):
+	"""The statements of the block. One that holds `refuse` fails as on a lost connection."""
+	real = frappe.db.sql
+	seen = []
+
+	def record(query, *args, **kwargs):
+		seen.append(str(query))
+		if refuse and refuse in str(query):
+			raise frappe.db.OperationalError(2013, "Lost connection")
+		return real(query, *args, **kwargs)
+
+	with patch.object(frappe.db, "sql", record):
+		yield seen
+
+
+def _set_statements(seen: list[str]) -> list[str]:
+	return [query for query in seen if query.startswith("SET ")]
+
+
+class AllowStaleViewLocksCase(TestCase):
+	def tearDown(self):
+		frappe.db.rollback()
+
+	def test_off_in_the_body_and_on_after_it(self):
+		with snapshot_isolation_on():
+			with txn.allow_stale_view_locks():
+				self.assertEqual(_isolation(), 0)
+			self.assertEqual(_isolation(), 1)
+
+	def test_on_again_after_an_error(self):
+		with snapshot_isolation_on():
+			with self.assertRaises(ValueError), txn.allow_stale_view_locks():
+				raise ValueError
+			self.assertEqual(_isolation(), 1)
+
+	def test_the_inner_call_of_a_nested_use_does_nothing(self):
+		with snapshot_isolation_on(), txn.allow_stale_view_locks():
+			with _recorded_sql() as seen, txn.allow_stale_view_locks():
+				pass
+			self.assertEqual(_set_statements(seen), [])
+			self.assertEqual(_isolation(), 0)
+
+	def test_setting_off_runs_no_set(self):
+		with snapshot_isolation_off(), _recorded_sql() as seen, txn.allow_stale_view_locks():
+			pass
+		self.assertEqual(_set_statements(seen), [])
+
+	def test_server_without_the_variable_runs_no_set(self):
+		with patch.object(frappe.db, "sql", return_value=()) as sql, txn.allow_stale_view_locks():
+			pass
+		sql.assert_called_once()  # the SHOW
+
+	def test_other_database_runs_no_statement(self):
+		with (
+			patch.object(frappe.db, "db_type", "postgres"),
+			patch.object(frappe.db, "sql") as sql,
+			txn.allow_stale_view_locks(),
+		):
+			pass
+		sql.assert_not_called()
+
+	def test_a_failed_restore_is_reported(self):
+		with snapshot_isolation_on(), _recorded_sql(refuse=RESTORE):
+			with self.assertRaises(frappe.db.OperationalError), txn.allow_stale_view_locks():
+				pass
+
+	def test_a_failed_restore_does_not_hide_the_first_error(self):
+		with snapshot_isolation_on(), _recorded_sql(refuse=RESTORE):
+			with self.assertRaises(ValueError), txn.allow_stale_view_locks():
+				raise ValueError
+
+
+def _make_company() -> str:
+	"""A real Company with the cost centers that ERPNext's `on_trash` removes, committed."""
+	name = f"{PREFIX}del{uuid4().hex[:8]}"
+	company = frappe.new_doc(
+		"Company",
+		company_name=name,
+		abbr=name,
+		default_currency="INR",
+		country="United States",
+		enable_perpetual_inventory=0,
+	)
+	with (
+		patch.dict(frappe.flags, {"ignore_chart_of_accounts": True}),
+		patch.object(company, "create_default_departments"),
+	):
+		company.insert()
+	frappe.db.commit()
+	return company.name
+
+
+def _drop_company(company: str) -> None:
+	frappe.db.rollback()
+	if frappe.db.exists("Company", company):
+		frappe.delete_doc("Company", company)
+	frappe.db.delete("Deleted Document", {"deleted_doctype": "Company", "deleted_name": company})
+	frappe.db.delete("ToDo", {"description": company})
+	frappe.db.commit()  # `_wipe` starts with a rollback
+	_wipe(company)
+
+
+class ArmedCompanyDeleteCase(TestCase):
+	"""A real Company delete after a calendar job committed to the Index State row that the delete removes."""
+
+	def setUp(self):
+		require_calendar_test_site()
+		frappe.db.rollback()
+		patcher = patch.object(frappe, "enqueue")
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
+	def delete_after_a_job_commit(self):
+		company = _make_company()
+		self.addCleanup(_drop_company, company)
+		state.create(company)
+		frappe.db.commit()
+		self.assertTrue(frappe.db.count("Cost Center", {"company": company}))
+		with armed():
+			try:
+				state.get(company)  # the delete has its view before the job commits
+				earlier = frappe.get_doc({"doctype": "ToDo", "description": company}).insert()
+				_commit_elsewhere(
+					f"UPDATE `{STATE_TABLE}` SET last_opened = %s WHERE name = %s", (OPENED, company)
+				)
+				frappe.delete_doc("Company", company)
+				frappe.db.commit()
+				return (
+					frappe.db.exists("Company", company),
+					frappe.db.count("Cost Center", {"company": company}),
+					state.get(company),
+					bool(frappe.db.exists("ToDo", earlier.name)),
+					_isolation(),
+				)
+			finally:
+				frappe.db.rollback()
+
+	def test_company_delete_after_a_job_commit(self):
+		outcome = assert_fix_closes_race(self, self.delete_after_a_job_commit)
+		self.assertEqual(outcome, (None, 0, None, True, 1))
+
+
+def _samples(company: str) -> list:
+	frappe.db.rollback()
+	rows = frappe.db.sql(f"SELECT sample FROM `{SUMMARY_TABLE}` WHERE company = %s", (company,))
+	return [row[0] for row in rows]
+
+
+def _state_rows(company: str) -> int:
+	frappe.db.rollback()
+	return frappe.db.sql(f"SELECT COUNT(*) FROM `{STATE_TABLE}` WHERE name = %s", (company,))[0][0]
+
+
+INSERT_SUMMARY = (
+	f"INSERT INTO `{SUMMARY_TABLE}` (name, company, build_version, selector_version, sample, creation, modified) "
+	"VALUES (%s, %s, %s, %s, %s, NOW(6), NOW(6))"
+)
+
+
+def _summary_values(company: str, version: int, sample: str | None) -> tuple:
+	return (build_summary.summary_name(company, version), company, version, SELECTOR_VERSION, sample)
+
+
+def _insert_summary_elsewhere(company: str, *, sample: str | None = SAMPLE) -> None:
+	_commit_elsewhere(INSERT_SUMMARY, _summary_values(company, NEW, sample))
+
+
+def _flip_elsewhere(company: str) -> None:
+	"""What a flip commits in one transaction: the new build of the state row and the summary row of that build."""
+	with other_connection() as db:
+		db.sql(f"UPDATE `{STATE_TABLE}` SET build_version = %s WHERE name = %s", (BUILDING, company))
+		db.sql(INSERT_SUMMARY, _summary_values(company, BUILDING, SAMPLE))
+		db.commit()
+
+
+def _trash(company: str) -> None:
+	lifecycle.on_company_trash(frappe._dict(name=company))
+
+
+class ArmedPurgeCase(LifecycleBase):
+	def blank_without_a_state_row(self):
+		company = self.company()
+		self.seed_summary(company, NEW, sample=SAMPLE)
+		with armed():
+			try:
+				open_read_view()
+				_commit_elsewhere(
+					f"UPDATE `{SUMMARY_TABLE}` SET verdict = 'miss' WHERE company = %s", (company,)
+				)
+				purge.purge_in_transaction(company, blank_sample=True)
+				self.commit()
+				return _samples(company)
+			finally:
+				frappe.db.rollback()
+
+	def test_sample_blank_out_without_a_state_row(self):
+		self.assertEqual(assert_fix_closes_race(self, self.blank_without_a_state_row), [None])
+
+	def test_setting_is_on_after_a_purge_and_after_a_failed_one(self):
+		company = self.company()
+		self.full(company)
+		with snapshot_isolation_on():
+			with (
+				patch.object(purge, "_versions", side_effect=RuntimeError),
+				self.assertRaises(RuntimeError),
+			):
+				purge.purge_in_transaction(company)
+			self.assertEqual(_isolation(), 1)
+			self.assertEqual(purge.purge_in_transaction(company), [NEW])
+			self.assertEqual(_isolation(), 1)
+
+	def test_purge_without_work_runs_no_switch_statement(self):
+		company = self.company()
+		with snapshot_isolation_on(), _recorded_sql() as seen:
+			self.assertIsNone(purge.purge_in_transaction(company, blank_sample=True))
+		self.assertEqual([query for query in seen if "innodb_snapshot_isolation" in query], [])
+
+	def after_a_flip(self, delete, end) -> tuple[int, list]:
+		"""State rows and samples after `delete` and `end`, when a flip committed after the view of the delete."""
+		company = self.company()
+		self.full(company)
+		with armed():
+			try:
+				state.get(company)  # the delete has its view before the flip commits
+				_flip_elsewhere(company)
+				delete(company)
+				end()
+				return _state_rows(company), _samples(company)
+			finally:
+				frappe.db.rollback()
+
+	def test_sample_of_a_flip_during_the_delete_goes_with_the_commit(self):
+		with patch.object(purge, "_after_commit"):  # no step after the commit, and no job
+			outcome = assert_fix_closes_race(self, lambda: self.after_a_flip(_trash, self.commit))
+		self.assertEqual(outcome, (0, [None]))
+
+	def test_rollback_of_the_delete_keeps_the_sample_of_a_flip(self):
+		self.assertEqual(self.after_a_flip(_trash, frappe.db.rollback), (1, [SAMPLE]))
+
+	def test_purge_that_keeps_samples_keeps_the_sample_of_a_flip(self):
+		# the retention drop and the survivor of a merge
+		self.assertEqual(self.after_a_flip(purge.purge_in_transaction, self.commit), (0, [SAMPLE]))
+
+	def test_name_of_the_current_build_goes_in_only_when_the_view_has_no_row(self):
+		for label, build_version, has_row, updates in (
+			("no row of the build", NEW, False, 1),
+			("a row of the build", NEW, True, 0),
+			("no build", 0, False, 0),
+		):
+			with self.subTest(label):
+				company = self.company()
+				self.seed_state(company, build_version=build_version)
+				if has_row:
+					_insert_summary_elsewhere(company, sample=None)
+				with snapshot_isolation_on(), _recorded_sql() as seen:
+					purge.purge_in_transaction(company, blank_sample=True)
+				written = [q for q in seen if q.startswith("UPDATE") and SUMMARY_TABLE in q]
+				self.assertEqual(len(written), updates)
+
+	def purge_after_a_change_of_the_month_rows(self) -> tuple[int, int]:
+		company = self.company()
+		self.full(company)
+		with armed():
+			try:
+				state.get(company)  # the delete has its view before the change commits
+				_commit_elsewhere(
+					f"UPDATE `{MONTH_TABLE}` SET generation = generation + 1 WHERE company = %s", (company,)
+				)
+				purge.purge_in_transaction(company)
+				self.commit()
+				return _state_rows(company), _count(MONTH_TABLE, company)
+			finally:
+				frappe.db.rollback()
+
+	def test_purge_after_a_change_of_the_month_rows(self):
+		self.assertEqual(assert_fix_closes_race(self, self.purge_after_a_change_of_the_month_rows), (0, 0))
+
+	def test_state_row_made_during_the_delete_is_left_to_the_tick(self):
+		"""No state row in the view: the delete blanks only what it sees. A flip needs a state row, so a new sample
+		comes with one, which the delete leaves; the tick purges the row of a company that is gone, with the
+		blank-out."""
+		company = self.company()
+		with armed():
+			open_read_view()
+			_commit_elsewhere(
+				f"INSERT INTO `{STATE_TABLE}` (name, company, last_opened) VALUES (%s, %s, NOW(6))",
+				(company, company),
+			)
+			_insert_summary_elsewhere(company)
+			lifecycle.on_company_trash(frappe._dict(name=company))
+			self.commit()
+		self.assertEqual((_state_rows(company), _samples(company)), (1, [SAMPLE]))
+		now = now_datetime()
+		visited = rebuild.active_or_building_rows(now - schedule.ACTIVE_FOR, now - constants.DELTA_ACTIVE)
+		self.assertIn(company, [name for name, _parked in visited])
+		with patch.object(state, "company_exists", return_value=False):
+			schedule._Tick()._visit(company, None)
+		self.assertEqual((_state_rows(company), _samples(company)), (0, [None]))
+
+
+def _selection(accounts: list[str]) -> str:
+	return json.dumps({"company": ArmedPreferencesCase.values["company"], "accounts": accounts})
+
+
+def _stored_selection(user: str) -> dict | None:
+	stored = frappe.db.get_value(preferences.DOCTYPE, {"user": user}, preferences.FIELD)
+	return json.loads(stored) if stored else None
+
+
+def _drop_user(user: str) -> None:
+	frappe.db.rollback()
+	frappe.set_user("Administrator")
+	frappe.db.delete(preferences.DOCTYPE, {"user": user})
+	frappe.delete_doc("User", user, ignore_permissions=True, force=True, delete_permanently=True)
+	# What the insert and the delete of a User leave: its Contact, the permission log, the settings it removed.
+	for contact in frappe.get_all("Contact Email", {"email_id": user}, pluck="parent"):
+		frappe.delete_doc("Contact", contact, ignore_permissions=True, force=True, delete_permanently=True)
+	frappe.db.delete("Permission Log", {"for_doctype": "User", "for_document": user})
+	frappe.db.delete("Deleted Document", {"deleted_name": user})
+	frappe.db.commit()
+
+
+class ArmedPreferencesCase(TestCase):
+	"""`set_preferences` with the real access check, which leaves cache callbacks pending."""
+
+	values = {"company": f"{PREFIX}company", "view": "posting", "amount_basis": "net", "currency": "party"}
+
+	def setUp(self):
+		frappe.db.rollback()
+		self.addCleanup(frappe.set_user, frappe.session.user)
+		patcher = patch.object(prefs.permissions, "require_company")
+		self.require_company = patcher.start()
+		self.addCleanup(patcher.stop)
+
+	def make_user(self, accounts: list[str] | None = None) -> str:
+		"""A committed Jarvis user as the session user; without `accounts` it has no settings row."""
+		frappe.set_user("Administrator")
+		user = (
+			frappe.get_doc(
+				doctype="User",
+				email=f"{PREFIX}{uuid4().hex}@example.com",
+				first_name="Snapshot",
+				send_welcome_email=0,
+				user_type="System User",
+				roles=[{"role": "Jarvis User"}],
+			)
+			.insert()
+			.name
+		)
+		self.addCleanup(_drop_user, user)
+		frappe.db.delete(preferences.DOCTYPE, {"user": user})
+		if accounts is not None:
+			name = usage.get_or_create_user_settings(user).name
+			frappe.db.set_value(preferences.DOCTYPE, name, preferences.FIELD, _selection(accounts))
+		frappe.db.commit()
+		frappe.set_user(user)
+		return user
+
+	def save_armed(self) -> dict:
+		with armed():
+			try:
+				return api_v2.set_preferences(**self.values)
+			finally:
+				frappe.db.rollback()
+
+	def assert_saved(self, response: dict) -> None:
+		self.assertEqual(response, {"ok": True, "data": self.values})
+
+	def save_while_another_session_writes(self, moment: str):
+		user = self.make_user(["Old account"])
+
+		def write(*_args):
+			_commit_elsewhere(
+				f"UPDATE `{SETTINGS_TABLE}` SET {preferences.FIELD} = %s, modified = NOW(6) WHERE user = %s",
+				(_selection(["Newest account"]), user),
+			)
+
+		real = usage.get_or_create_user_settings
+
+		def read_then_write(name):
+			doc = real(name)
+			write()
+			return doc
+
+		self.require_company.side_effect = write if moment == "before the fresh view" else None
+		reader = read_then_write if moment == "between the two reads" else real
+		with armed(), patch.object(usage, "get_or_create_user_settings", reader):
+			try:
+				return api_v2.set_preferences(**self.values), _stored_selection(user)["accounts"]
+			finally:
+				frappe.db.rollback()
+
+	def test_save_when_another_session_changed_the_row(self):
+		def check(outcome):
+			response, accounts = outcome
+			self.assert_saved(response)
+			self.assertEqual(accounts, ["Newest account"])
+
+		for moment in ("before the fresh view", "between the two reads"):
+			with self.subTest(moment):
+				assert_fix_closes_race(self, lambda: self.save_while_another_session_writes(moment), check)
+
+	def first_save_while_another_session_makes_the_row(self) -> dict:
+		user = self.make_user()
+		self.require_company.side_effect = lambda _company: _commit_elsewhere(
+			f"INSERT INTO `{SETTINGS_TABLE}` (name, user, owner, creation, modified) "
+			"VALUES (%s, %s, %s, NOW(6), NOW(6))",
+			(user, user, user),
+		)
+		return self.save_armed()
+
+	def test_first_save_when_another_session_made_the_row(self):
+		assert_fix_closes_race(self, self.first_save_while_another_session_makes_the_row, self.assert_saved)
+
+	def test_pending_write_is_not_committed(self):
+		user = self.make_user([])
+		marker = uuid4().hex
+		with armed():
+			frappe.db.set_value("User", user, "bio", marker)
+			response = api_v2.set_preferences(**self.values)
+			frappe.db.rollback()
+		self.assert_saved(response)
+		self.assertNotEqual(frappe.db.get_value("User", user, "bio"), marker)
+		self.assertEqual(_stored_selection(user), json.loads(_selection([])))
+
+	def test_error_after_the_fresh_view_keeps_the_envelope(self):
+		user = self.make_user(["Old account"])
+		for error in (frappe.ValidationError, frappe.PermissionError, frappe.QueryDeadlockError):
+			with self.subTest(error.__name__), patch.object(prefs, "legacy_accounts", side_effect=error):
+				with patch.object(txn, "fresh_snapshot", return_value=False):
+					today = self.save_armed()
+				with patch.object(txn, "fresh_snapshot", wraps=txn.fresh_snapshot) as fresh:
+					response = self.save_armed()
+				fresh.assert_any_call(owned=True)
+				self.assertEqual(response, today)
+				self.assertFalse(response["ok"])
+				self.assertEqual(_stored_selection(user)["accounts"], ["Old account"])

@@ -505,14 +505,18 @@ bench --site "$SITE" set-config pcal_v2_jobs_disabled None
   emits `rebuild_failed reason=auto_retry`. Check that the resumed slice advances. If a queued chain
   job stopped at the gate and left a `chain_stopped` marker, its next resume uses no resume count.
 - **Snapshot isolation fault.** With `innodb_snapshot_isolation` ON, MariaDB can stop an index build with
-  error 1020. The calendar stays on **Preparing**.
+  error 1020. The calendar stays on **Preparing**. It can also stop a Company delete and a save of the calendar
+  preferences.
   - **Signals.** A company with no build gets an Error Log row
     `jarvis.payment_calendar.v2.triggers.first_fill`. Its traceback shows 1020, and `error_code` stays empty.
     A tick adds `jarvis.payment_calendar.schedule_visit`. For a build that already started, page-open
     recovery can add `jarvis.payment_calendar.recover`. These two show
     `Scheduled step failed: QueryDeadlockError`, not 1020. For a build that fails in its replay phase,
     `error_code` is `WriteConflict@replay`, and the `jarvis.payment_calendar.rebuild_failed` row shows
-    `class=WriteConflict phase=replay`.
+    `class=WriteConflict phase=replay`. A Company delete fails with the message **Deadlock Occurred**, and the
+    Error Log gets a row with a title that starts with `(1020,`. A preferences save shows **Your selection could
+    not be saved.** The response of `set_preferences` has the code `temporarily_unavailable`, and the Error Log
+    gets no row.
   - **Check.** Run this query. The value 1 means ON, which is the default from MariaDB 11.6.2.
 
     ```sql
@@ -1183,11 +1187,32 @@ column and the rows. A Transaction Deletion Record for the whole site also empti
 another company has Index State or any row still has a `sample`.
 
 The purge empties the `sample` column of one company after it locks and deletes the Index State row of the company. A
-flip writes the Index State row first and then the summary row, so the purge takes the same order. The table has the index
+flip locks the Index State row first, then inserts the summary row, and updates the Index State row last. The purge also
+locks the Index State row first. The table has the index
 `company_version` (`company`, `selector_version`). It serves the hold read, the budget read and the health counts. The empty-out first
-reads the names of the rows that have a `sample` (a read that takes no lock) and then updates them by name, in chunks of
-`DELETE_CHUNK`. So the write locks only the rows of the company, and no gap lock spans the rows of another company until
-the transaction commits. If a company has no Index State row, the empty-out is the last write of the purge.
+reads the rows of the company (a read that takes no lock). Then it updates the rows that have a `sample`, by name, in
+chunks of `DELETE_CHUNK`. So the write locks no row of another company. If a company has no Index State row, the
+empty-out is the last write of the purge.
+
+A Company delete reads data before the purge starts. Thus its view can be older than a commit of a calendar job. With
+`innodb_snapshot_isolation` ON, MariaDB then refuses the purge with error 1020 and stops the full delete. For this reason
+the purge sets the variable OFF with `SET SESSION` while it locks and writes rows, and then sets it ON again. The global
+value does not change. The database user of the site needs no special right for `SET SESSION` on this variable.
+
+The view of the delete does not show a summary row that a flip commits during the delete. For this reason, the purge
+also updates the summary row of the current build, by its name. It gets the build version from the locked Index State
+row. This is a part of the delete: if the delete rolls back, the sample stays. If the current build has no summary row,
+this update takes a gap lock. Then a flip of another company can wait, and after the lock wait timeout its slice rolls
+back and runs again. If all attempts fail, `error_code` is `WriteConflict@replay`, and `pcal_tick` resumes the build
+later. In a Company merge, this lock can deadlock with a flip of the surviving company. If the merge fails, it changed
+nothing, so do the merge again.
+
+In two cases a sample can stay until the 400-day retention deletes its row. In the first case, two flips of the company
+commit during one delete, and the older sample stays. In the second case, a flip commits during the delete, and then a
+different purge removes the Index State row before this purge locks it.
+
+If the view of the delete has no Index State row, the purge empties only the rows that the view shows. The tick purges a
+later Index State row of a deleted company, and that purge empties the new sample.
 
 To read the latest rows of a company, run this in `bench --site "$SITE" console`. The query leaves out `sample`.
 

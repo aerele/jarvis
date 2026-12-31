@@ -8,6 +8,8 @@ Index State row and the company's Book Month rows, and captures the build versio
 commit it queues `purge_rows_job` for those versions, always (the job also clears the company's Redis keys, so no
 Redis scan runs in a request). The commit also removes the captured DuckDB file families under their file locks.
 A database error in the transaction propagates, so the caller fails as one unit and nothing is queued.
+The caller's transaction cannot be replayed, and its view can be older than a calendar commit to the rows it
+removes, so the lock and the writes run inside `txn.allow_stale_view_locks()` (#3324).
 
 The rows of the big tables (Open Item, Open Day, Outlier Term, Open Candidate) go in the job, by (company,
 build_version in the captured versions) and never by company alone: a company created again before the job runs has
@@ -16,7 +18,9 @@ A lost job is covered by the orphan sweep of the janitor (`janitor_job`, T12).
 
 The Build Summary rows (the hold of the company and the measurement of its builds) outlive the company: the purge
 keeps them and blanks their `sample` column (the one column that holds voucher names). `drop_old_summaries` deletes the rows older than
-`SUMMARY_KEEP_DAYS`.
+`SUMMARY_KEEP_DAYS`. A flip can commit a summary row during the delete, outside the view of the delete, so the
+blank-out also names the row of the build of the locked state row (`build_summary.summary_name`). The lock stops the
+next flip.
 
 `purge_rows_job` has a time budget (`PURGE_SLICE_S`): past it the job queues itself again for the same versions and
 stops (every delete is idempotent). In maintenance mode it returns at once, or after the chunk in hand, and queues
@@ -38,8 +42,9 @@ from frappe.query_builder.functions import Coalesce
 from frappe.utils import now_datetime
 from redis.exceptions import RedisError
 
+from jarvis.chat import txn
 from jarvis.payment_calendar.errors import TIMEOUTS
-from jarvis.payment_calendar.open_index import jobs, keys, metrics, state
+from jarvis.payment_calendar.open_index import build_summary, jobs, keys, metrics, state
 from jarvis.payment_calendar.open_index.constants import (
 	DELETE_CHUNK,
 	DOCTYPE_BOOK_MONTH,
@@ -73,9 +78,10 @@ def purge_in_transaction(company: str, *, recheck=None, blank_sample: bool = Fal
 	A recheck receives the locked row's activity stamp and building version.
 	`blank_sample` is True only for a Company delete or a Transaction Deletion: the Build Summary rows stay, but their
 	`sample` column (voucher names) goes. The retention drop of an inactive company that still exists keeps it.
-	The blank-out runs AFTER the Index State row is locked and deleted (a flip writes the state row first, then its
-	summary row: the writer order), and at the end when there is no state row. It reads the `company_version` index
-	of the Build Summary, so it locks the rows of this company only.
+	The blank-out runs AFTER the Index State row is locked and deleted (a flip also locks that row first, then inserts
+	its summary row and updates the state row last), and at the end when there is no state row. Its read of the Build
+	Summary takes no lock and its UPDATE names rows by primary key. For a build that has no summary row, that UPDATE
+	can take a gap lock on the primary key (`_blank_summary_samples`).
 	"""
 	if not company:
 		return None
@@ -85,29 +91,28 @@ def purge_in_transaction(company: str, *, recheck=None, blank_sample: bool = Fal
 		f"SELECT name FROM `{STATE_TABLE}` WHERE name = %s", (company,)
 	):
 		return _nothing_to_purge(company, blank_sample)
-	locked = frappe.db.sql(
-		f"SELECT build_version, building_version, IFNULL(last_opened, creation), "  # nosemgrep: frappe-sql-format-injection -- constant table name
-		"duck_file_a, duck_file_b, duck_build_file, duck_build_file2 "
-		f"FROM `{STATE_TABLE}` WHERE name = %s FOR UPDATE",
-		(company,),
-	)
-	if not locked:
-		return _nothing_to_purge(
-			company, blank_sample
-		)  # gone between the read and the lock: another purge won
-	build_version, building_version, last_activity, *duck_files = locked[0]
-	if recheck is not None and not recheck(last_activity, building_version):
-		return None
-	versions = _versions(company, (build_version, building_version))
-	names = tuple(name for name in duck_files if name)
-	frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- MONTH_TABLE is constant, company is bound
-		f"DELETE FROM `{MONTH_TABLE}` WHERE company = %s", (company,)
-	)
-	frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE is constant, company is bound
-		f"DELETE FROM `{STATE_TABLE}` WHERE name = %s", (company,)
-	)
-	if blank_sample:
-		_blank_summary_samples(company)
+	with txn.allow_stale_view_locks():
+		locked = frappe.db.sql(
+			f"SELECT build_version, building_version, IFNULL(last_opened, creation), "  # nosemgrep: frappe-sql-format-injection -- constant table name
+			"duck_file_a, duck_file_b, duck_build_file, duck_build_file2 "
+			f"FROM `{STATE_TABLE}` WHERE name = %s FOR UPDATE",
+			(company,),
+		)
+		if not locked:  # gone between the read and the lock: another purge won
+			return _nothing_to_purge(company, blank_sample)
+		build_version, building_version, last_activity, *duck_files = locked[0]
+		if recheck is not None and not recheck(last_activity, building_version):
+			return None
+		versions = _versions(company, (build_version, building_version))
+		names = tuple(name for name in duck_files if name)
+		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- MONTH_TABLE is constant, company is bound
+			f"DELETE FROM `{MONTH_TABLE}` WHERE company = %s", (company,)
+		)
+		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- STATE_TABLE is constant, company is bound
+			f"DELETE FROM `{STATE_TABLE}` WHERE name = %s", (company,)
+		)
+		if blank_sample:
+			_blank_summary_samples(company, build_version)
 	frappe.db.after_commit.add(lambda: _after_commit(company, versions, names))
 	return versions
 
@@ -118,25 +123,38 @@ def _nothing_to_purge(company: str, blank_sample: bool) -> None:
 		_blank_summary_samples(company)
 
 
-def _blank_summary_samples(company: str) -> None:
+def _blank_summary_samples(company: str, build_version: int = 0) -> None:
 	"""Keep the company's Build Summary rows and clear their `sample` column, in the caller's transaction.
 
-	The names are read first (a read that takes no lock, on the `company_version` index) and the UPDATE names its rows,
-	in primary-key chunks of `DELETE_CHUNK`: no statement locks a range of the index, so no gap lock spans the rows of
-	another company until this transaction commits (a flip of another company inserts its row at once).
+	The rows are read first (a read that takes no lock, on the `company_version` index) and the UPDATE names them,
+	in primary-key chunks of `DELETE_CHUNK`: no statement locks a range of the `company_version` index, so the UPDATE
+	of the rows that the read shows locks no row of another company (a flip of another company inserts its row at once).
+
+	`build_version` is that of the locked state row. A flip can commit the summary row of this build after the
+	caller's view, so the read does not show it: its name goes into the UPDATE too. A name that no row has takes a
+	gap lock on the primary key until the commit, and an insert into that gap waits. So a name that the view shows is
+	not added again: only a build without a summary row takes this lock.
 	"""
 	if not frappe.db.table_exists(DOCTYPE_BUILD_SUMMARY):
 		return
 	summary = frappe.qb.DocType(DOCTYPE_BUILD_SUMMARY)
-	names = (
+	rows = (
 		frappe.qb.from_(summary)
-		.select(summary.name)
-		.where((summary.company == company) & summary.sample.notnull())
-		.run(pluck=True)
+		.select(summary.name, summary.sample.notnull())
+		.where(summary.company == company)
+		.run()
 	)
-	for start in range(0, len(names), DELETE_CHUNK):
-		chunk = names[start : start + DELETE_CHUNK]
-		frappe.qb.update(summary).set(summary.sample, None).where(summary.name.isin(chunk)).run()
+	names = [name for name, has_sample in rows if has_sample]
+	if build_version:
+		current = build_summary.summary_name(company, build_version)
+		if current not in {name for name, _ in rows}:
+			names.append(current)
+	if not names:
+		return
+	with txn.allow_stale_view_locks():
+		for start in range(0, len(names), DELETE_CHUNK):
+			chunk = names[start : start + DELETE_CHUNK]
+			frappe.qb.update(summary).set(summary.sample, None).where(summary.name.isin(chunk)).run()
 
 
 def has_summary_samples() -> bool:
@@ -434,7 +452,8 @@ def _versions(company: str, pointers) -> list[int]:
 	"""The build versions of the company: both pointers (but 0) and every version that has an index row.
 
 	The pointers come from the locked row. The row versions come from the leading `(company, build_version)` of
-	the indexes (no scan of other companies).
+	the indexes (no scan of other companies). That is a plain read, so it can miss a build that was committed
+	after the caller's view; `sweep_orphans` deletes the rows of such a build.
 	"""
 	versions = {int(version) for version in pointers if version}
 	for table in present(INDEX_TABLES):
