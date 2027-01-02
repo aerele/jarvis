@@ -162,8 +162,8 @@ def tell_user_not_saved(doctype: str, name: str | None) -> None:
 	tracebacks are on. The message counts as an error, so a bulk action lists the record as
 	failed."""
 	record = [doctype, str(name or "")]
-	log = frappe.local.message_log
-	if any(m.get(_NOTICE) == record for m in log):
+	log = _message_log()
+	if log is None or any(m.get(_NOTICE) == record for m in log):
 		return
 	if name:
 		text = _("{0} {1} was not changed because of a database conflict. Please try again.").format(
@@ -178,6 +178,11 @@ def tell_user_not_saved(doctype: str, name: str | None) -> None:
 	for entry in log[before:]:  # nothing is logged when messages are muted
 		entry["raise_exception"] = 1
 		entry[_NOTICE] = record
+
+
+def _message_log() -> list | None:
+	"""The messages that wait for the user. None where frappe.local holds no request state."""
+	return getattr(frappe.local, "message_log", None)
 
 
 def owns_transaction() -> bool:
@@ -284,7 +289,7 @@ def replay_on_conflict(
 	if fresh:
 		fresh_snapshot()
 	safe = replay_is_safe()
-	messages_before = len(frappe.local.message_log)
+	messages_before = len(_message_log() or [])
 	attempt = 1
 	while True:
 		try:
@@ -367,5 +372,6 @@ def _lost_transaction() -> frappe.QueryDeadlockError:
 
 def _withdraw_not_saved_notices(since: int) -> None:
 	"""The attempt that logged them is replayed, so they are no longer true."""
-	log = frappe.local.message_log
-	log[since:] = [m for m in log[since:] if _NOTICE not in m]
+	log = _message_log()
+	if log:
+		log[since:] = [m for m in log[since:] if _NOTICE not in m]

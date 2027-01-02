@@ -13,6 +13,7 @@ import re
 import threading
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import SkipTest
 from unittest.mock import patch
 
@@ -56,10 +57,14 @@ SERIES = "ACC-JV-%"
 DOCTYPE = ""  # a submittable test doctype, for the saves that need no ledger
 STARTED = ""
 SERIES_BEFORE = ()
+SESSION = ()
 
 
 def setUpModule():
-	global DOCTYPE, STARTED, SERIES_BEFORE
+	global DOCTYPE, STARTED, SERIES_BEFORE, SESSION
+	# An earlier module can leave the session without data, and saving a Version needs it.
+	SESSION = (frappe.session.user, frappe.local.session.sid, frappe.local.session.data)
+	frappe.set_user("Administrator")
 	STARTED = now()
 	SERIES_BEFORE = frappe.db.sql("SELECT name FROM `tabSeries` WHERE name LIKE %s", SERIES, pluck=True)
 	DOCTYPE = new_doctype(custom=1, is_submittable=1).insert(ignore_permissions=True).name
@@ -77,6 +82,9 @@ def tearDownModule():
 			frappe.db.sql("DELETE FROM `tabSeries` WHERE name=%s", name)
 	frappe.db.commit()
 	frappe.db.sql_ddl(f"DROP TABLE IF EXISTS `tab{DOCTYPE}`")
+	user, sid, data = SESSION
+	frappe.set_user(user)
+	frappe.local.session.sid, frappe.local.session.data = sid, data
 
 
 def _read(query: str, *values):
@@ -623,6 +631,21 @@ class TestStoppedSave(_Case):
 
 		txn.replay_on_conflict(unit, label="lost-transaction")
 		self.assertEqual(len(_notices()), 1)
+
+	def test_a_context_with_no_message_list_still_replays(self):
+		calls = []
+
+		def unit():
+			calls.append(1)
+			txn.tell_user_not_saved("ToDo", "zz-jt")
+			if len(calls) == 1:
+				raise frappe.QueryDeadlockError("again")
+
+		# some callers run with a frappe.local that holds no request state
+		with patch.object(frappe.db, "rollback"), patch.object(frappe, "logger"):
+			with patch.object(frappe, "local", SimpleNamespace()):
+				txn.replay_on_conflict(unit, label="lost-transaction")
+		self.assertEqual(len(calls), 2)
 
 	def _through_a_tool(self, event: str) -> None:
 		name, todo = self._row(), self._todo()
