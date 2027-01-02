@@ -7,9 +7,13 @@ rows. Two action kinds:
   * Script — the trigger's managed (always-disabled) Server Script runs
     SYNCHRONOUSLY inside the transaction via ``execute_doc``. A
     ``frappe.ValidationError`` raised by the script blocks the save (that is
-    the feature); any other exception is fail-open. Core's server-script map
-    skips the managed script (``disabled = 1``), so the engine is the only
-    dispatcher and it fires exactly once.
+    the feature); any other exception is fail-open. Three are not, on any
+    event: a lost transaction (a write conflict or a deadlock, also one the
+    script caught: the save stops with ``QueryDeadlockError``, because going on
+    would save only a part of it), a failure of that check itself, and a job
+    deadline. Core's server-script map skips the managed script
+    (``disabled = 1``), so the engine is the only dispatcher and it fires
+    exactly once.
   * LLM — queued per-request and flushed on ``frappe.db.after_commit`` into a
     background job (``jarvis.triggers.llm_action.run_llm_action``), mirroring
     frappe's webhook ``_add_webhook_to_queue`` / flush pattern including the
@@ -26,13 +30,17 @@ no DB query, no imports.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
+from collections.abc import Iterator
 
 import frappe
 from frappe.utils import cint
+from rq.timeouts import JobTimeoutException
 
 from jarvis import compat
+from jarvis.chat import txn
 from jarvis.tools._sandbox_attrs import runtime_hint
 
 TRIGGER = "Jarvis Trigger"
@@ -145,7 +153,10 @@ def _error_summary(prefix: str, e: BaseException) -> str:
 	target doc, and raw exception text can carry record values (e.g.
 	``KeyError(<value>)``). The text goes to ``detail`` (managers only). One
 	fixed hint is added for the sandbox's blocked ``.format`` / ``.format_map``
-	(#818); it is built from a constant, never from the exception text."""
+	(#818); it is built from a constant, never from the exception text.
+
+	"save not blocked" holds only for an error that kept the transaction. A lost
+	transaction has its own row (``_report_stopped_save``)."""
 	hint = ""
 	if isinstance(e, SyntaxError):
 		m = _UNSAFE_ATTR_RE.fullmatch(str(e))
@@ -322,8 +333,14 @@ def _run_script_action(row: dict, doc, method: str, depth: int) -> None:
 	and the error re-raises to the caller with an identifying ``[Automation: …]``
 	prefix. On any other event, or for any non-ValidationError exception, the
 	action is FAIL-OPEN — a Failed activity is recorded and the user's save
-	proceeds. Success/Failed activity is recorded via ``_record_activity``,
-	which defers the DB insert + realtime publish to after the save COMMITS
+	proceeds.
+
+	Three errors are never fail-open, on any event: a lost database transaction
+	(see ``txn.raise_if_transaction_lost``), a failure of that check itself (a
+	lost connection), and a job deadline (the job must end).
+
+	Success/Failed activity is recorded via ``_record_activity``, which defers
+	the DB insert + realtime publish to after the save COMMITS
 	(``enqueue_after_commit``), keeping the user's save transaction lean and
 	never publishing a firing that later rolls back."""
 	flags = frappe.local.flags
@@ -344,7 +361,10 @@ def _run_script_action(row: dict, doc, method: str, depth: int) -> None:
 	flags._jarvis_trigger_depth = depth + 1
 	try:
 		script = frappe.get_doc("Server Script", script_name)
-		script.execute_doc(doc)
+		with txn.raise_if_transaction_lost():
+			script.execute_doc(doc)
+	except JobTimeoutException:
+		raise
 	except frappe.ValidationError as e:
 		duration_ms = int((time.monotonic() - t0) * 1000)
 		if method in BLOCKABLE_EVENTS:
@@ -375,6 +395,11 @@ def _run_script_action(row: dict, doc, method: str, depth: int) -> None:
 			duration_ms=duration_ms,
 		)
 	except Exception as e:
+		if txn.is_transaction_lost(e):
+			_report_stopped_save(base, doc, e, int((time.monotonic() - t0) * 1000))
+			raise
+		if txn.is_check_failure(e):
+			raise
 		_record_activity(
 			base,
 			status="Failed",
@@ -593,7 +618,8 @@ def _record_activity(
 	the dispatch (or the save it rides on).
 
 	Blocked activities do NOT use this path — they must survive the rollback the
-	block causes, so they enqueue immediately (see _run_script_action)."""
+	block causes, so they enqueue immediately (see _run_script_action). The same
+	holds for a stopped save (``_report_stopped_save``)."""
 	if frappe.flags.in_test:
 		# Synchronous inline insert in tests: keeps the run deterministic and
 		# preserves the test transaction (no enqueue worker, no commit).
@@ -622,6 +648,57 @@ def _record_activity(
 			pass
 
 
+def _report_stopped_save(base: dict, doc, error: Exception, duration_ms: int) -> None:
+	"""Say that the save was stopped, in ways that outlive its rollback: an activity row
+	pushed to Redis now (not after commit), one log line and a message to the user. The
+	script's own error goes only to ``detail`` (managers only).
+
+	A refused commit has already dropped the rollback callbacks (Frappe resets them as a
+	commit starts). The LLM queue is cleared here; a limit: the other callbacks do not run
+	(File cleanup, document unlock, cache clears)."""
+	_drop_llm_queue()
+	queued = False
+	with _best_effort():
+		frappe.enqueue(
+			"jarvis.triggers.engine.write_activity",
+			queue="default",
+			**base,
+			status="Failed",
+			summary="database conflict (save stopped, try again)",
+			detail=txn.hidden_error_trace(error),
+			duration_ms=duration_ms,
+		)
+		queued = True
+	with _best_effort():
+		frappe.logger("jarvis.triggers").error(
+			"save stopped, database transaction lost: trigger=%s doctype=%s name=%s event=%s activity_queued=%s",
+			base["trigger"],
+			base["target_doctype"],
+			base["target_docname"],
+			base["doc_event"],
+			queued,
+		)
+	with _best_effort():
+		# A nested automation is silent when the one around it stops too: that one names
+		# the document the user saves. A new document has a name already, but it will not
+		# exist. ``is_new()`` cannot tell: ``db_insert`` clears it before these events.
+		if not txn.an_open_block_will_raise():
+			inserting = base["doc_event"] == "after_insert" or doc.flags.in_insert
+			txn.tell_user_not_saved(doc.doctype, None if inserting else doc.name)
+
+
+@contextlib.contextmanager
+def _best_effort() -> Iterator[None]:
+	"""A report step can fail (Redis down): it must not replace the error that stops the
+	save. A job deadline still ends the job."""
+	try:
+		yield
+	except JobTimeoutException:
+		raise
+	except Exception:
+		pass
+
+
 def write_activity(
 	trigger: str = "",
 	trigger_label: str = "",
@@ -637,8 +714,9 @@ def write_activity(
 	trigger_owner: str = "",
 ) -> None:
 	"""Background-job target for all activity writes (the enqueue_after_commit
-	Success/Failed path AND the immediate Blocked path). Inserts the row + the
-	realtime publish, then commits — it owns its own transaction."""
+	Success/Failed path AND the immediate Blocked and stopped-save paths).
+	Inserts the row + the realtime publish, then commits — it owns its own
+	transaction."""
 	_insert_activity(
 		trigger=trigger,
 		trigger_label=trigger_label,

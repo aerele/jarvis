@@ -29,14 +29,44 @@ Every defence against this race goes through this module (call sites use
 ``txn.fresh_snapshot()`` / ``txn.replay_on_conflict(...)``, never a local copy), so
 the race tests can switch the whole defence off and prove each one is load-bearing
 (``jarvis.tests.race_harness.fix_disabled``).
+
+The other half of the policy is for code that runs inside someone else's write and
+swallows errors: ``raise_if_transaction_lost`` stops the write when the server dropped
+its transaction, so that the later part is never committed on its own.
 """
 
-from collections.abc import Callable
+import contextlib
+import traceback
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import TypeVar
 
 import frappe
+from frappe import _
+from frappe.utils import escape_html
+from rq.timeouts import JobTimeoutException
 
 T = TypeVar("T")
+
+_NO_SUCH_SAVEPOINT = 1305  # MariaDB ER_SP_DOES_NOT_EXIST
+
+# Marks on the errors raised here. Attributes, not subclasses: Desk and API clients go by
+# the class name (``exc_type``). The leading underscore keeps a sandboxed script from
+# setting them, because the sandbox refuses such a name.
+_LOST = "_jarvis_transaction_lost"
+_CHECK_FAILED = "_jarvis_check_failed"
+_HIDDEN = "_jarvis_hidden_error"
+_NOTICE = "jarvis_not_saved"  # key of our message; its value is the record
+
+
+@dataclass(eq=False)
+class _Run:
+	"""One open ``raise_if_transaction_lost`` block."""
+
+	savepoint: str
+	checked: bool = False
+	lost: Exception | None = None  # what the release said when the savepoint was gone
+
 
 _WRITE_CONFLICT_ERRORS: tuple[type[BaseException], ...] = (frappe.QueryDeadlockError,)
 
@@ -52,6 +82,107 @@ def is_write_conflict(e: BaseException) -> bool:
 	Matching the class rather than the errno keeps an older server that reports the
 	same lost race as a plain 1213 on this branch too."""
 	return isinstance(e, _WRITE_CONFLICT_ERRORS)
+
+
+@contextlib.contextmanager
+def raise_if_transaction_lost() -> Iterator[None]:
+	"""The block ends in the transaction it started in, or it raises.
+
+	A write conflict (1020) or a deadlock (1213) drops the WHOLE transaction. A block that
+	swallows that error lets the caller's write go on in a new one, which commits only its
+	later part. So this asks the server, not the error: a savepoint set before the block
+	must still be there at the end, and just before a commit (which drops every savepoint).
+	If it is gone, ``QueryDeadlockError`` is raised, whatever the block did with the error,
+	and ``is_transaction_lost`` is true for it. A job deadline passes unchanged. A lock wait
+	timeout (1205) undoes one statement and passes, unless ``innodb_rollback_on_timeout``
+	is ON: then it is a real loss.
+
+	Not seen: what the block does after its own commit (also an outer block, after a commit
+	in a nested one); a commit after a full rollback in the block, or after the block ran
+	``frappe.db.before_commit.run()`` itself. A commit that skips ``before_commit`` reads as
+	a loss (rare: DDL sent through ``frappe.db.sql``, or run while a fence has replaced
+	``commit``). MariaDB only: Postgres refuses every statement after an error."""
+	db = frappe.db
+	if db.db_type != "mariadb":
+		yield
+		return
+	control = getattr(db, "_disable_transaction_control", None)  # not in version-15
+	run = _Run(f"jarvis_txn_{frappe.generate_hash(length=10)}")
+	db.savepoint(run.savepoint)
+	runs = _open_runs()
+	runs.append(run)
+	if _check_before_commit not in db.before_commit._functions:
+		db.before_commit.add(_check_before_commit)
+	try:
+		yield
+	except JobTimeoutException:
+		raise  # the job must end, and its rollback undoes everything
+	except Exception as e:
+		_check(run, hidden=e)
+		raise
+	else:
+		_check(run)
+	finally:
+		runs.remove(run)
+		if not runs:
+			with contextlib.suppress(ValueError):
+				db.before_commit._functions.remove(_check_before_commit)
+		# A schema change that fails leaves this counter wrong, and then nothing commits.
+		if control is not None:
+			db._disable_transaction_control = control
+
+
+def is_transaction_lost(e: BaseException) -> bool:
+	"""Did ``raise_if_transaction_lost`` raise ``e`` because the transaction is gone?"""
+	return getattr(e, _LOST, False)
+
+
+def is_check_failure(e: BaseException) -> bool:
+	"""Did the check itself fail (a lost connection, for example)? The caller must not
+	treat that as an error of the code in the block."""
+	return getattr(e, _CHECK_FAILED, False)
+
+
+def hidden_error_trace(e: BaseException) -> str:
+	"""The block's own error behind a lost transaction, as a traceback. It can carry record
+	values, so it is for managers only."""
+	hidden = getattr(e, _HIDDEN, None)
+	return "".join(traceback.format_exception(hidden)) if hidden else ""
+
+
+def an_open_block_will_raise() -> bool:
+	"""Asked after a block raised for a loss: will a block around it raise too? One that is
+	not checked yet will (its savepoint is older, so it is gone). One that was checked at a
+	commit, before the loss, will not."""
+	return any(not run.checked or run.lost is not None for run in _open_runs())
+
+
+def tell_user_not_saved(doctype: str, name: str | None) -> None:
+	"""Say it once for each record. Desk shows its own deadlock dialog only where error
+	tracebacks are on. The message counts as an error, so a bulk action lists the record as
+	failed."""
+	record = [doctype, str(name or "")]
+	log = _message_log()
+	if log is None or any(m.get(_NOTICE) == record for m in log):
+		return
+	if name:
+		text = _("{0} {1} was not changed because of a database conflict. Please try again.").format(
+			_(doctype), escape_html(str(name))
+		)
+	else:
+		text = _("A new {0} was not saved because of a database conflict. Please try again.").format(
+			_(doctype)
+		)
+	before = len(log)
+	frappe.msgprint(text, title=_("Not Saved"), indicator="red")
+	for entry in log[before:]:  # nothing is logged when messages are muted
+		entry["raise_exception"] = 1
+		entry[_NOTICE] = record
+
+
+def _message_log() -> list | None:
+	"""The messages that wait for the user. None where frappe.local holds no request state."""
+	return getattr(frappe.local, "message_log", None)
 
 
 def owns_transaction() -> bool:
@@ -158,10 +289,11 @@ def replay_on_conflict(
 	if fresh:
 		fresh_snapshot()
 	safe = replay_is_safe()
+	messages_before = len(_message_log() or [])
 	attempt = 1
 	while True:
 		try:
-			return fn()
+			result = fn()
 		except Exception as e:
 			lost_race = is_write_conflict(e) or (bool(also) and isinstance(e, also))
 			if not lost_race or not safe or attempt >= attempts:
@@ -169,9 +301,77 @@ def replay_on_conflict(
 			# MariaDB has already aborted the transaction; this resets Frappe's side
 			# (value cache, callbacks) and starts the fresh one the replay reads from.
 			frappe.db.rollback()
+			_withdraw_not_saved_notices(since=messages_before)  # the next attempt speaks for itself
 			frappe.logger("jarvis.txn").warning(
 				"write conflict in %s (attempt %d of %d), replaying: %s", label, attempt, attempts, e
 			)
 			if before_replay is not None:
 				before_replay()
 			attempt += 1
+		else:
+			return result
+
+
+def _open_runs() -> list[_Run]:
+	"""The open blocks of this request or job, oldest first. They nest: a script can save
+	a document that runs another script."""
+	runs = getattr(frappe.local, "jarvis_transaction_runs", None)
+	if runs is None:
+		runs = frappe.local.jarvis_transaction_runs = []
+	return runs
+
+
+def _check(run: _Run, hidden: Exception | None = None) -> None:
+	if not run.checked:
+		run.checked, run.lost = True, _release(run.savepoint)
+	if run.lost is not None:
+		error = _lost_transaction()
+		setattr(error, _HIDDEN, hidden)
+		# The traceback of this error can reach the saving user; the block's own must not.
+		raise error from None
+
+
+def _check_before_commit() -> None:
+	queue = frappe.db.before_commit
+	runs = _open_runs()
+	if not any(run.lost is not None for run in runs):  # a known loss is refused at once
+		if queue._functions:
+			queue.add(_check_before_commit)  # go last: a conflict in another callback counts too
+			return
+		unchecked = [run for run in runs if not run.checked]
+		if not unchecked:
+			return
+		lost = _release(unchecked[0].savepoint)  # the oldest one: its release drops the later ones
+		for run in unchecked:
+			run.checked, run.lost = True, lost
+		if lost is None:
+			return
+	queue.add(_check_before_commit)  # stay, so that every later commit is refused too
+	raise _lost_transaction() from None
+
+
+def _release(savepoint: str) -> Exception | None:
+	"""Release ``savepoint``. Returns the server's answer when it no longer exists."""
+	try:
+		frappe.db.release_savepoint(savepoint)
+	except Exception as e:
+		if e.args and e.args[0] == _NO_SUCH_SAVEPOINT:
+			return e
+		setattr(e, _CHECK_FAILED, True)
+		raise
+	return None
+
+
+def _lost_transaction() -> frappe.QueryDeadlockError:
+	# No full stop in this text: Desk takes the class name from the last traceback line
+	# by splitting on full stops.
+	error = frappe.QueryDeadlockError("Database transaction lost, the save was stopped, try again")
+	setattr(error, _LOST, True)
+	return error
+
+
+def _withdraw_not_saved_notices(since: int) -> None:
+	"""The attempt that logged them is replayed, so they are no longer true."""
+	log = _message_log()
+	if log:
+		log[since:] = [m for m in log[since:] if _NOTICE not in m]
