@@ -79,7 +79,8 @@ from jarvis.exceptions import PreviewSandboxLost
 
 # Jobs that exist to OUTLIVE a rollback, by method. A Jarvis Trigger that blocks
 # a save enqueues its Blocked audit row immediately, on purpose, because the
-# block rolls the save back (triggers/engine.py, _run_script_action). A chat
+# block rolls the save back (triggers/engine.py, _run_script_action). The Failed
+# row of a save it had to stop (database transaction lost) goes the same way. A chat
 # create / update is dry-run at park, the trigger raises inside the sandbox, and
 # a dropped job would leave the blocked attempt recorded nowhere. So this one is
 # sent for real - but only when it is enqueued IMMEDIATELY: the same method
